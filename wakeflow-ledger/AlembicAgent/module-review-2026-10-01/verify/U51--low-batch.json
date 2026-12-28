@@ -1,0 +1,60 @@
+{
+  "verdicts": [
+    {
+      "findingId": "U51-F5",
+      "verdict": "confirmed",
+      "reasoning": "AgentProfileCompiler.ts:176-178 把 fanout 模板直接编译为 undefined，且无注释、无日志；AgentService.ts:59 只依据 canCoordinate(compiledProfile)（即 concurrency 存在且 mode!=='none'）进入协调分支。generate.profile.ts 与 ScopedModuleMiningProfile.ts 两个 fanout profile 都在 strategy 与 concurrency 中重复写了 childProfile/partitioner/merge，strategy 侧这三项从未被读取。当前两个内置 profile 两处一致，所以没有现行故障；漏写 concurrency 时会静默退化为 basePreset 默认管线，这一点属实。属于声明契约漂移，低严重度。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "在 compileStrategy 或 #compileDefinition 中：fanout 模板缺少 concurrency 或 concurrency.mode==='none' 时 throw Error（说明扇出必须由协调器执行）；并校验 strategy 与 concurrency 的 childProfile/partitioner/merge 一致，不一致时 throw。为 return undefined 补简体中文注释，说明扇出由 AgentRunCoordinator 执行、父 profile 自身不带策略。不改导出，两个内置 profile 均满足校验，宿主行为不变；补一条非法 fanout 定义的单测。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U51-F6",
+      "verdict": "confirmed",
+      "reasoning": "AgentStageFactoryRegistry.ts:182-183 在 produce 阶段 promptBuilder 里调用 memoryCoordinator.allocateBudget('producer')。MemoryCoordinator.allocateBudget（214-226）改写实例级 #allocationMode、重算 #totalBudget、清空所有 scope 的 #promptBudgets。AgentRuntime.ts:983-988 调用 buildDynamicMemoryPrompt 时总是显式传 mode，所以 #allocationMode 的改写对现有调用链无作用；但清空 #promptBudgets 会丢掉并发维度已记录的静态记忆快照与 surplus，使其后续动态预算计算回退为按模式重算（丢失 surplus），这是真实但很小的跨维度副作用。整体属于无效且有共享状态副作用的调用，低严重度。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "删除 produce 阶段 promptBuilder 中的 allocateBudget('producer') 调用及仅为它存在的 memoryCoordinator 局部变量（运行时已按 pipelinePhase 显式传 mode）。若将来需要按阶段切换配额，应按 scopeId 粒度实现并记录诊断，不改共享实例的全局模式。补一条测试：并发两个 scope 时 produce 阶段 prompt 构建不改变另一 scope 的预算快照。不改公开面。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U51-F7",
+      "verdict": "confirmed",
+      "reasoning": "AgentProfileCompiler.ts:210-212 按 id 硬编码 signal-analysis 在 auto 模式下授予 suggest_skills 与 create_skill。rg 显示 signal-analysis 只出现在 signal.profile.ts 定义、definitions/index.ts 汇总和此处；仓内 test、宿主 ../Alembic/lib 与 bin 都没有运行入口，也没有测试。该分支是无调用方的隐式权限扩大路径，属死代码。由于 signal profile 经 BUILTIN_PROFILES 公开导出，删除它属于公开面收窄。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "依赖待决事项②（公开面收窄）：用户决定前不删除 signal.profile.ts。可先做的模块内改动：把该按 id 分支改为声明式（例如在 profile 定义中加 actionSpaceByMode），或在用户确认无宿主计划后连同 profile 一并删除；无论哪种都需补测试锁定 auto 模式的动作空间。",
+      "behaviorChange": "public-api"
+    },
+    {
+      "findingId": "U51-F8",
+      "verdict": "confirmed",
+      "reasoning": "#compileOverride（79 行）对任意 basePreset 硬编码 serviceKind='system-analysis'，#compilePresetRef（99 行）用 serviceKindForPreset(preset)，定义路径（133 行）取 definition.serviceKind，三条路径对同一 preset 推导不一致（{basePreset:'chat'} 得 system-analysis，{preset:'chat'} 得 conversation）。rg 显示 src 运行时代码与宿主 ../Alembic 都不读取 CompiledAgentProfile 的 serviceKind/lifecycle/projection，lifecycle 为 deprecated 也无告警。当前无行为影响，是元数据契约漂移与死字段。CompiledAgentProfile 是公开导出类型。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "两选一：(a) 模块内修正语义一致性——override 路径改用 serviceKindForPreset(basePreset)，lifecycle==='deprecated' 时输出 Logger 警告；此改动不改导出名，只改变当前无人读取的字段值。(b) 若确认无消费者，则在待决事项②（公开面收窄）中移除这些字段，用户决定前不动类型。",
+      "behaviorChange": "public-api"
+    },
+    {
+      "findingId": "U51-F9",
+      "verdict": "confirmed",
+      "reasoning": "AgentStageFactoryRegistry.ts:72 把任何非 'summarize' 的 task 静默当作 'extract'，无日志；ScanAgentRun.ts:45-48 对未知 task 抛 'Unknown scan task'，两处入口行为不一致。迭代上限 12/24 在 AgentStageFactoryRegistry.ts:83 与 ScanAgentRun.ts:53 重复硬编码，后者用于 systemRunContext budget，二者必须一致，单改一处会造成 tracker 预算与阶段预算错位。宿主只经 ScanAgentRun 进入，当前一致，属重复实现与静默降级，低严重度。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "在 SCAN_TASK_CONFIGS 每项加入 analyzeMaxIterations（summarize 12、extract 24），factory 与 ScanAgentRun 共同读取；factory 遇到不在 SCAN_TASK_CONFIGS 中的 task 时 throw Error，消息与 ScanAgentRun 的 'Unknown scan task' 保持一致（注意 scan-extract/scan-summarize 的 defaultParamsForProfile 会提供 task，缺省情况不受影响）。补一条拼写错误 task 的单测。不改公开面。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U51-F10",
+      "verdict": "confirmed",
+      "reasoning": "diff 显示 src/evaluation.ts 与 src/production.ts 第 1-13 行完全一致，都从 DurableSemanticReviewRuntime.js 再导出同一组绑定。宿主 StrictSemanticReviewRuntimeFactory.ts 从 @alembic/agent/production 取 createDurableSemanticReviewRuntime；从 @alembic/agent/evaluation 只取 createFrozenEvidenceProjection、IndependentValueReviewer、InvestigatedEmptyReviewer 等其他绑定。同一能力有两个冻结入口属实，当前无运行时错误。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "依赖待决事项②（公开面收窄）：用户决定前不改动。决定后保留 production 入口（宿主现用），从 evaluation facade 删除这 11 个重复绑定或先标 deprecated 并写明移除条件，同步更新 config/agent-public-api-signatures.json。",
+      "behaviorChange": "public-api"
+    },
+    {
+      "findingId": "U51-F11",
+      "verdict": "confirmed",
+      "reasoning": "test/ 中 rg 'evolution-audit' 无命中；resolvePolicyDeclarations 的 evolution-audit 预算公式（recipes*4+10，上限 120）由 EvolutionAgentRun.ts:86 的真实调用链使用，却无测试锁定。resolveConcurrencyPlan 的 params.concurrency 覆盖（取整、非正数回退定义值）也无专门用例。测试缺口属实，低严重度。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "在 test/agent-surface-floor.test.ts 增加：compile({id:'evolution-audit', params:{recipes: 30 条}}) 的 budget 策略 maxIterations=120、0 条为 10、5 条为 30；compile({id:'module-mining-session' 或 generate-session, params:{concurrency:3.7}}) 得 concurrency.concurrency=3，0、负数、NaN 保持定义值；未注册 id 与未知 policy 声明的期望行为待 F1/F2 修复结论确定后补齐。只加测试。",
+      "behaviorChange": "none"
+    }
+  ]
+}

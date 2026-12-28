@@ -1,0 +1,11 @@
+import path from 'node:path';
+import {pathToFileURL} from 'node:url';
+import {registerHooks} from 'node:module';
+registerHooks({resolve(s,c,n){try{return n(s,c)}catch(e){if(s.endsWith('.js')&&(s.startsWith('.')||s.startsWith('/')))return n(s.slice(0,-3)+'.ts',c);throw e}}});
+const {ProposalExecutor}=await import(pathToFileURL(path.resolve('src/service/sustain/ProposalExecutor.ts')));
+const proposal={id:'p1',type:'update',targetRecipeId:'r1',relatedRecipeIds:[],confidence:0.9,source:'host-agent',evidence:[{suggestedChanges:'{"patchVersion":1,"changes":[{"field":"doClause","action":"replace","newValue":"new"}]}'}],status:'observing',proposedAt:0,expiresAt:0};
+const writes=[],transitions=[];
+const repo={findById:()=>proposal,markExecuted:(...args)=>{writes.push({kind:'executed',args});return true},markRejected:(...args)=>{writes.push({kind:'rejected',args});return true}};
+const executor=new ProposalExecutor({findById:async()=>({id:'r1',lifecycle:'active',stats:{guardHits:1},quality:{overall:0.8}})},repo,{transition:async req=>{transitions.push(req.targetState);return {success:true,fromState:'active',toState:req.targetState}}},{applyProposal:async()=>{const error=new Error('simulated durable file write failure');error.name='FileWriteError';throw error}},{});
+const result=await executor.executeOne('p1');
+console.log(JSON.stringify({probe:'proposal-patch-write-failure',transitions,proposalWrites:writes,result}));

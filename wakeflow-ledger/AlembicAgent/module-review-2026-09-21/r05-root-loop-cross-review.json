@@ -1,0 +1,114 @@
+{
+  "schemaVersion": 1,
+  "date": "2026-09-21",
+  "scope": "Independent read-only review of the in-progress root loop terminal-summary/ExitController/retry consolidation. Root is concurrently adding PCV counters; this report is not approval of those later changes.",
+  "head": "2ca6f0a0b177aa94b54f3fd2a7c4c287126a2d43",
+  "files": [
+    {
+      "path": "src/agent/runtime/AgentRuntime.ts",
+      "reviewedSha256": "159cfd889f3f8c30aea334b5801e095d06c0e6b20e0955bb195b501f9432e288",
+      "sha256AtReport": "00c4b248289c4bc66407d6c9bd22958f896105a6eb03ed53cc128b1018318d1a"
+    },
+    {
+      "path": "src/agent/runtime/ExitController.ts",
+      "reviewedSha256": "e7e79563b55eeda298837315e0e544593fa5f6b522a3eb8bb453641363a20fef",
+      "sha256AtReport": "e7e79563b55eeda298837315e0e544593fa5f6b522a3eb8bb453641363a20fef"
+    },
+    {
+      "path": "src/agent/runtime/forcedSummary.ts",
+      "reviewedSha256": "cc7333d75709bf66ac08dff780b2b3e4f61f2c4e0d84a72e66b57644b93db64a",
+      "sha256AtReport": "cc7333d75709bf66ac08dff780b2b3e4f61f2c4e0d84a72e66b57644b93db64a"
+    },
+    {
+      "path": "test/AgentRuntime.test.ts",
+      "reviewedSha256": "1211771fa41317390a507858c65f9a1fcfad225f5f56f129f2ea75653513cee4",
+      "sha256AtReport": "1211771fa41317390a507858c65f9a1fcfad225f5f56f129f2ea75653513cee4"
+    }
+  ],
+  "findings": [
+    {
+      "id": "R05-CROSS-LOOP-01",
+      "priority": 2,
+      "status": "confirmed-red-root-already-planning-repair",
+      "title": "Unified terminal summary dropped actual tool evidence from model input",
+      "file": "src/agent/runtime/forcedSummary.ts",
+      "relatedFile": "src/agent/runtime/AgentRuntime.ts",
+      "trigger": "Non-tracker code.read completes at maxIterations=1; reply body contains OBSERVED_MARKER_4289 and exact retryLimit=7.",
+      "beforeChange": "Old #processToolCalls summary supplied messages.toMessages(), including the returned tool body.",
+      "observed": "New unified helper passes messages=[] and builds only parameter/file-name categories; the entire second model request has no observed marker/content. Meta/terminal/note_finding values are also absent from the helper categorizer. Retaining result.toolCalls does not retain evidence in the summary input.",
+      "minimumFix": "Build a bounded summary packet from actual normalized receipts, retaining success/failure/partial status and explicit note_finding content and references. Continue one summary request and do not infer evidence from attempted request parameters. Preserve real truth in fallback as well.",
+      "probe": "includes actual tool evidence in the unified terminal summary input",
+      "rawLog": "tmp/agent-runtime-review-2026-09-21/root-loop-cross-probe.log"
+    },
+    {
+      "id": "R05-CROSS-LOOP-02",
+      "priority": 2,
+      "status": "confirmed-red",
+      "title": "Iteration cap now takes priority over an expired stage deadline and permits another model request",
+      "file": "src/agent/runtime/ExitController.ts",
+      "reviewedLines": [
+        119,
+        153
+      ],
+      "trigger": "source=system,maxIterations=1,timeoutMs=10; first provider call advances the controlled clock by100ms and ignores toolChoice none by returning a tool call.",
+      "observed": "Second pre-iteration gate selects iteration_exhausted before checking stage_timeout. Finalize makes a second model summary request; final diagnostics have no timedOutStages/cancelReason and return unexpected summary after timeout.",
+      "minimumFix": "Keep cancellation and actual expired deadline authoritative before a summary-eligible iteration/tracker exit, or recheck deadline before finalize starts any summary. Preserve allowed tracker grace when no deadline has expired.",
+      "probe": "keeps expired stage time authoritative when the iteration limit also fires",
+      "rawLog": "tmp/agent-runtime-review-2026-09-21/root-loop-cross-probe.log"
+    },
+    {
+      "id": "R05-CROSS-LOOP-03",
+      "priority": 2,
+      "status": "confirmed-red",
+      "title": "Summary consolidation replaces explicit maxTokens with fixed8192",
+      "file": "src/agent/runtime/forcedSummary.ts",
+      "reviewedLines": [
+        192,
+        199
+      ],
+      "relatedFile": "src/agent/runtime/AgentRuntime.ts",
+      "trigger": "reactLoop budgetOverride={maxIterations:1,maxTokens:128} and a successful final tool round.",
+      "observed": "Captured provider requests have maxTokens [128,8192]. Old inline summary passed ctx.budget.maxTokens, so this is a64x request-budget regression for the same caller.",
+      "minimumFix": "Pass the explicit loop output budget into the shared helper through an optional setting; keep default behavior for existing direct helper consumers. Consider temperature consistency while designing the single summary options boundary, without duplicating the old prompt branch.",
+      "probe": "keeps an explicit per-call output budget in the terminal summary request",
+      "rawLog": "tmp/agent-runtime-review-2026-09-21/root-summary-budget-probe.log"
+    }
+  ],
+  "positiveVerification": [
+    {
+      "claim": "Late cancelled summary cannot contaminate a later execute token accumulator",
+      "probe": "late cancelled summary cannot rewrite the next run token accumulator",
+      "result": "PASS: first execute returns abort_signal with its confirmed receipt, second execute reports input9/output4/reasoning3/cacheHit2. Releasing old summary with usage111/222/333/444 and obsolete text leaves both second runtime accumulator and replies unchanged.",
+      "reason": "BudgetController captures the run token object; new execute replaces that object. The changed finalize uses the captured controller instead of mutating whichever this.tokenUsage is current."
+    },
+    {
+      "claim": "Real tracker terminal grace remains compatible with new naked-loop cap",
+      "probe": "preserves tracker terminal grace independently of the naked loop limit",
+      "result": "PASS with actual ExplorationTracker/STRATEGY_ANALYST forceTerminal; first terminal tick empty response gets retry, second gets exit, despite naked maxIterations1."
+    },
+    {
+      "claim": "Root six RED-to-GREEN assertions reviewed",
+      "result": "Read root-loop-red.log and root-loop-green.log: six initial failures map to ignored-tool budget, empty/error retry cancellation, summary error/empty/late cancellation. Green is6pass14skipped. Additional independent probes expose summary-input/config and deadline coverage gaps."
+    },
+    {
+      "claim": "Explicit retry cancellation and usage accounting logic",
+      "result": "delay from node:timers/promises takes ctx.abortSignal, rejection converts to stopped continuation only on actual aborted signal. Summary resolves account input/output/reasoning/cacheHit before discarding cancelled text; current summary errors/empty responses route to one fallback and preserve ctx.toolCalls."
+    },
+    {
+      "claim": "Removed legacy shouldExit fallback is unreachable in normal construction",
+      "result": "#initLoop unconditionally installs createExitController before #performReactLoop; no actual custom-hook context exposes a legal reset of it in the reviewed chain. Removing duplicate logic does not remove a real configured route."
+    }
+  ],
+  "validation": {
+    "probeSource": "tmp/agent-runtime-review-2026-09-21/root-loop-cross-probe.test.ts",
+    "probeConfig": "tmp/agent-runtime-review-2026-09-21/root-loop-cross-probe.config.ts",
+    "command": "PATH=\"$PWD/tmp/npm-cache/_npx/52027bd8fc0022aa/node_modules/.bin:$PATH\" node node_modules/vitest/vitest.mjs run --config tmp/agent-runtime-review-2026-09-21/root-loop-cross-probe.config.ts",
+    "initialResult": "4tests:2RED2PASS,exit1",
+    "additionalCommand": "same command with -t \"explicit per-call output budget\"",
+    "additionalResult": "1RED4skipped,exit1",
+    "scopeLimit": "Only controlled providers/clock and existing real runtime/controller/strategy code; no live API, shell tool or external state mutation."
+  },
+  "testOwnerRecommendation": "Integrate summary-input, explicit output-budget and deadline priority regressions into test/AgentRuntime.test.ts runtime loop boundaries. Existing tracker tests and root fullcheck own broader phase semantics; temporary probes are not a proposed extra permanent test file.",
+  "noCommitReason": "Read-only cross-review assignment; no product or tracked test modifications.",
+  "nextStep": "Root fixes the3reviewed gaps and runs the same probe(s) GREEN, then includes final hashes and full verification. Do not treat this in-progress review as final source approval."
+}

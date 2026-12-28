@@ -1,0 +1,279 @@
+{
+  "reviewType": "read-only advisory code review",
+  "region": "R06 persistence/session",
+  "baselineCommit": "b2221132ee5289d9218f5d5f6619f00c17f908dd",
+  "scope": "8 assigned full files; no product source, tracked tests, Git commits, build, adjacent repository edits or Wakeflow state changes",
+  "files": [
+    {
+      "path": "src/agent/memory/MemoryStore.ts",
+      "reviewedWholeFile": true,
+      "lines": 686,
+      "sha256": "788ffa1f5a996c3d712c49a407b848bcd3570b204b78de5681ff66564a2f88fc",
+      "role": "Agent同步raw SQLite adapter：消费Core semantic_memories schema，保留现有同步CRUD、相似候选与容量维护契约；SD-4决定前不搬迁实现。",
+      "consumers": [
+        "src/agent/memory/PersistentMemory.ts",
+        "src/agent/memory/MemoryConsolidator.ts",
+        "src/agent/memory/MemoryRetriever.ts",
+        "src/agent/memory/index.ts",
+        "test/memory-context.test.ts"
+      ],
+      "findingIds": [],
+      "conclusion": "Schema tripwire/Core public package imports retained. Compaction and enforceCapacity each separate API; do not assume add enforces global maximum. No schema or cross-repository edit advised.",
+      "testOwner": "test/memory-context.test.ts"
+    },
+    {
+      "path": "src/agent/memory/MemoryEmbeddingStore.ts",
+      "reviewedWholeFile": true,
+      "lines": 288,
+      "sha256": "f99845570278501ba20c9d255f0ab5c7f7b85ee9f8e5afd648bfcc15b0428f8c",
+      "role": "以SQLite正文为事实源的可重建向量sidecar，按profileId与content hash隔离缓存；原子rename、dirty重试、向量校验及副本返回。",
+      "consumers": [
+        "src/agent/memory/MemoryRetriever.ts",
+        "src/agent/memory/PersistentMemory.ts",
+        "../Alembic/lib/recipe-pipeline/generate/execution/RuntimeInitializer.ts",
+        "../Alembic/lib/recipe-pipeline/generate/completion/CompletionSteps.ts",
+        "test/memory-context.test.ts"
+      ],
+      "findingIds": [],
+      "conclusion": "No additional confirmed correctness defect. Profile mismatch skips legacy/stale cache without deleting SQLite facts; failed flush retains dirty state and files are atomically renamed. Public id-only legacy getter does not prove usable current-content embedding.",
+      "testOwner": "test/memory-context.test.ts"
+    },
+    {
+      "path": "src/agent/memory/SessionStore.ts",
+      "reviewedWholeFile": true,
+      "lines": 965,
+      "sha256": "3b58c55227d235f133b97168460b1b8252febe3f43b95834429c61aa31d55e9c",
+      "role": "Bootstrap会话报告、文件证据、维度引用/反思、只读工具缓存与checkpoint façade；目前输入、读出及序列化仍缺统一snapshot ownership。",
+      "consumers": [
+        "src/agent/memory/MemoryCoordinator.ts",
+        "src/agent/memory/EpisodicConsolidator.ts",
+        "../Alembic/lib/recipe-pipeline/generate/execution/RuntimeInitializer.ts",
+        "../Alembic/lib/recipe-pipeline/generate/execution/consumers/DimensionResultConsumer.ts",
+        "../Alembic/lib/recipe-pipeline/generate/execution/DimensionRestoreState.ts",
+        "../Alembic/lib/recipe-pipeline/generate/skill-delivery/SkillConsumer.ts",
+        "test/memory-context.test.ts",
+        "test/llm-input-layering.test.ts"
+      ],
+      "findingIds": [
+        "PERSIST-03",
+        "PERSIST-04",
+        "PERSIST-05",
+        "PERSIST-07"
+      ],
+      "conclusion": "Seven controlled probes include checkpoint overwrite, report/evidence drift, aliasing and dropped Main constructor metadata. Read/cache interfaces remain public; no deletion authorized.",
+      "testOwner": "test/memory-context.test.ts"
+    },
+    {
+      "path": "src/agent/memory/SessionStoreSchema.ts",
+      "reviewedWholeFile": true,
+      "lines": 256,
+      "sha256": "b0ae35d79bae0b5ec67297adc535e3b0c0d8ca55180daab5132e3709a5dec3f7",
+      "role": "会话恢复边界：校验nested report/findings/digest/reflection并structuredClone，在替换运行中状态前建立可用形状。",
+      "consumers": [
+        "src/agent/memory/SessionStore.ts",
+        "test/memory-context.test.ts"
+      ],
+      "findingIds": [],
+      "conclusion": "Restore deep cloning already prevents caller-owned input mutation. completedAt finite validation and invalid projectContext shape are possible hardening observations, not independently promoted findings here.",
+      "testOwner": "test/memory-context.test.ts"
+    },
+    {
+      "path": "src/agent/memory/PersistentMemory.ts",
+      "reviewedWholeFile": true,
+      "lines": 254,
+      "sha256": "7712a13290e8482e654f3aa8931534d56990bf605a4fe43f7987b369e13b7faa",
+      "role": "项目级语义记忆 façade，组装同步store、异步read、rule-based consolidator；保留宿主注入的独立embedding。",
+      "consumers": [
+        "src/agent/memory/index.ts",
+        "../Alembic/lib/recipe-pipeline/generate/execution/RuntimeInitializer.ts",
+        "../Alembic/lib/recipe-pipeline/generate/completion/CompletionSteps.ts",
+        "test/memory-context.test.ts"
+      ],
+      "findingIds": [
+        "PERSIST-01",
+        "PERSIST-02"
+      ],
+      "conclusion": "Facade stays thin but fully functional. Atomic full replacement belongs within existing consolidation transaction options or explicit capability. Optional logs must not erase successful write/compact receipts.",
+      "testOwner": "test/memory-context.test.ts"
+    },
+    {
+      "path": "src/agent/memory/MemoryRetriever.ts",
+      "reviewedWholeFile": true,
+      "lines": 540,
+      "sha256": "595b93a5fadc2ae22444ca755f7acb16d16a05bb900c47317d16fdfb18c2c67c",
+      "role": "Agent相关性/热度/预算策略，lexical+optional independent embedding召回和旧load/append入口。",
+      "consumers": [
+        "src/agent/memory/PersistentMemory.ts",
+        "src/agent/memory/index.ts",
+        "test/memory-context.test.ts"
+      ],
+      "findingIds": [],
+      "conclusion": "Existing cancellation/deadline uses shared read policy; re-reads current rows after embedding awaits; current-content hash gates vectors. Partial backfill and stale-result rejection covered by existing tests. setEmbeddingFunction has no current production Main consumer beyond constructor injection.",
+      "testOwner": "test/memory-context.test.ts"
+    },
+    {
+      "path": "src/agent/memory/MemoryConsolidator.ts",
+      "reviewedWholeFile": true,
+      "lines": 430,
+      "sha256": "c5e8855c580ce0771a5f0cc6eeb631a5be321c1d369fa86e02930f0614f4f6e9",
+      "role": "按内容合并、矛盾替换和legacy迁移的规则编排；单次事务包住写入与capacity，但事务前整批冲突规划漏掉批内矛盾。",
+      "consumers": [
+        "src/agent/memory/PersistentMemory.ts",
+        "src/agent/memory/index.ts",
+        "test/memory-context.test.ts"
+      ],
+      "findingIds": [
+        "PERSIST-02",
+        "PERSIST-06"
+      ],
+      "conclusion": "Move conflict handling into same sequential per-candidate transaction. Use observer isolation for all logs, including final post-COMMIT stats and legacy migration. Legacy malformed records/rename failure reporting remain narrower follow-up observations; do not hide confirmed migration writes as zero.",
+      "testOwner": "test/memory-context.test.ts"
+    },
+    {
+      "path": "src/agent/memory/EpisodicConsolidator.ts",
+      "reviewedWholeFile": true,
+      "lines": 493,
+      "sha256": "59e8e6240946c35bc39432f9f9b4dd35f71bc27b78b4240ebb75b01f6815ae38",
+      "role": "从SessionStore findings/reflection/analysis规则提取并提交PersistentMemory；全量替换目前删除与consolidate分成两次提交。",
+      "consumers": [
+        "src/agent/domain/index.ts",
+        "../Alembic/lib/recipe-pipeline/generate/completion/CompletionSteps.ts",
+        "test/contract-surface.test.ts"
+      ],
+      "findingIds": [
+        "PERSIST-01",
+        "PERSIST-02"
+      ],
+      "conclusion": "True Main completion uses clearPrevious:true, making data loss reachable on ordinary disk/DB write errors. Extract first, then atomically replace only bootstrap-source rows while preserving user/system memories.",
+      "testOwner": "test/memory-context.test.ts"
+    }
+  ],
+  "findings": [
+    {
+      "id": "PERSIST-01",
+      "severity": "P1",
+      "path": "src/agent/memory/EpisodicConsolidator.ts",
+      "line": 165,
+      "title": "clearPrevious deletes durable bootstrap state before replacement transaction",
+      "trigger": "Main CompletionSteps consolidateSemanticMemory always passes clearPrevious:true; replacement INSERT later fails.",
+      "observed": "SQLite fixture BEFORE INSERT RAISE reproduced: consolidation throws and the old bootstrap row is permanently absent.",
+      "fix": "Extract all candidates before destructive changes and put bootstrap-only clear + all candidate writes + capacity within one existing SQLite transaction. Keep user/system rows and rollback both clear/inserts. Do not silently fall back to the destructive non-atomic sequence for custom adapters.",
+      "probe": "preserves prior bootstrap memory when a replacement INSERT fails"
+    },
+    {
+      "id": "PERSIST-02",
+      "severity": "P2",
+      "path": "src/agent/memory/MemoryConsolidator.ts",
+      "line": 155,
+      "title": "Observer exceptions turn committed memory writes into apparent failures",
+      "trigger": "Optional logger.info throws after transaction commit. PersistentMemory.compact/clear and EpisodicConsolidator also call optional logging immediately after writes.",
+      "observed": "DB count is 1 while consolidate throws logger unavailable instead of returning added:1.",
+      "fix": "Use existing safe observer utility around optional logging in memory writers; preserve original DB failures and actual successful receipts.",
+      "probe": "preserves a committed consolidation receipt if final logger fails"
+    },
+    {
+      "id": "PERSIST-03",
+      "severity": "P2",
+      "path": "src/agent/memory/SessionStore.ts",
+      "line": 216,
+      "title": "Replacing a dimension report leaves obsolete evidence and cross-reference state",
+      "trigger": "Rerun/restored dimension stored again under the same dimId via MemoryCoordinator or Main DimensionResultConsumer.",
+      "observed": "Report contains only new conclusion but searchEvidence returns new and old conclusion.",
+      "fix": "Atomically replace report-owned evidence and crossrefs for the dimension, preserve unrelated dimensions and independently-added evidence unless explicitly superseded. Test repeat writes, changed file and cleared digest refs.",
+      "probe": "replaces old dimension evidence rather than accumulating both generations"
+    },
+    {
+      "id": "PERSIST-04",
+      "severity": "P2",
+      "path": "src/agent/memory/SessionStore.ts",
+      "line": 770,
+      "title": "Session snapshots and getters expose mutable internal graph",
+      "trigger": "Host modifies toJSON returned nested report findings; storeDimensionReport/addDimensionDigest/input projectContext also preserve nested aliases.",
+      "observed": "Modifying snapshot.dimensionReports.runtime.findings[0].finding changes live store without a write.",
+      "fix": "Validate/own incoming snapshots and return detached read snapshots across report, evidence, reflection, distilled and serialized interfaces. Preserve null/missing compatibility.",
+      "probe": "snapshot edits do not mutate the current session"
+    },
+    {
+      "id": "PERSIST-05",
+      "severity": "P2",
+      "path": "src/agent/memory/SessionStore.ts",
+      "line": 713,
+      "title": "A partial checkpoint overwrite destroys the previous resumable checkpoint",
+      "trigger": "An in-place fs.writeFileSync succeeds partly then errors (simulated ENOSPC).",
+      "observed": "Previous valid session-store.json becomes partially-written invalid JSON and saveCheckpoint resolves after warn.",
+      "fix": "Same-directory staging file with unique name, atomic rename after write, cleanup staging on failure; report failure without discarding old checkpoint. Verify direct FS and WriteZone path, no timeout race for started writes.",
+      "probe": "failed checkpoint write leaves the last valid checkpoint readable"
+    },
+    {
+      "id": "PERSIST-06",
+      "severity": "P2",
+      "path": "src/agent/memory/MemoryConsolidator.ts",
+      "line": 98,
+      "title": "Contradictory candidates in one batch bypass conflict resolution",
+      "trigger": "Empty DB with positive and later negative statements in the same incoming candidate array.",
+      "observed": "The entire prepass sees empty DB; after first add, second statement scores as similar and only importance changes, leaving the opposite earlier content.",
+      "fix": "Resolve conflict just before each candidate ADD/UPDATE/MERGE inside the same transaction, so it sees previous accepted candidates and last contradictory candidate updates content. Preserve rollback evidence.",
+      "probe": "resolves contradictory candidates within the same incoming batch"
+    },
+    {
+      "id": "PERSIST-07",
+      "severity": "P2",
+      "path": "src/agent/memory/SessionStore.ts",
+      "line": 180,
+      "title": "Documented constructor metadata accepted from Main is silently discarded",
+      "trigger": "Main RuntimeInitializer passes projectName, primaryLang, fileCount, modules to new SessionStore.",
+      "observed": "toJSON().projectContext is {} instead of the passed metadata.",
+      "fix": "Normalize documented convenience fields into an owned projectContext, with explicit precedence for supplied projectContext; exclude runtime TTL/cleanup settings.",
+      "probe": "preserves Main bootstrap constructor metadata in the session snapshot"
+    }
+  ],
+  "validation": {
+    "command": "PATH=\"$PWD/tmp/npm-cache/_npx/52027bd8fc0022aa/node_modules/.bin:$PATH\" node_modules/.bin/vitest run --config tmp/agent-context-review-2026-09-26/persistence-probe.config.ts",
+    "config": "tmp/agent-context-review-2026-09-26/persistence-probe.config.ts",
+    "probes": "tmp/agent-context-review-2026-09-26/persistence-probe.test.ts",
+    "log": "tmp/agent-context-review-2026-09-26/persistence-red-complete.log",
+    "result": "7 expected RED failures; assertions are proposed behavioral regression tests, not proof of fix",
+    "environment": "Real better-sqlite3 in-memory DB; local disposable filesystem fixture; controlled observer and FS fault injection; no provider/API calls"
+  },
+  "testConsolidation": {
+    "owner": "test/memory-context.test.ts",
+    "proposal": [
+      "Keep persistence/session/embedding correctness in the existing memory-context owner, grouped under semantic consolidation / SessionStore checkpoint / embedding read boundaries.",
+      "Initial describe MemoryStore currently includes retriever/embedding/consolidator behaviors; rename/regroup describes rather than duplicate fixtures into new per-class files.",
+      "Retain public export-only assertions in contract-surface and actual Runtime input projection in llm-input-layering; they guard different seams.",
+      "Reuse controlled DB cleanup fixture and table-driven mutation/path variations for snapshot and checkpoint cases; never drop existing cancellation, timeout, stale-result or partial-backfill assertions."
+    ]
+  },
+  "boundaries": {
+    "core": "Core owns schema and shared similarity math. Existing Agent MemoryStore raw sync adapter is protected by SD-4; fix composition in Agent without moving/copying schema.",
+    "embedding": "Main RuntimeInitializer injects getEmbeddingProvider and embeddingProfileId independently of LLM; MemoryEmbeddingStore profile + content hash already prevents stale-space/current-content reuse.",
+    "host": "Main CompletionSteps invokes default PersistentMemory and EpisodicConsolidator with clearPrevious:true. Agent changes can repair real default call chain without editing Main.",
+    "projectIsolation": "Each supplied DB/root remains host-owned per-project. No multi-tenant identity layer is inferred from Tencent."
+  },
+  "tencentReference": {
+    "repository": "TencentDB-Agent-Memory",
+    "commit": "5017e2bb927c65bd8302af2d984b04db46303f1b",
+    "readOnly": true,
+    "path": "MemoryCore/src/core/store/sqlite/memory-store.ts",
+    "lines": [
+      408,
+      425,
+      1232,
+      1304,
+      1307
+    ],
+    "learned": [
+      "Metadata/vector writes share a BEGIN/COMMIT/ROLLBACK transaction rather than deleting durable facts outside the replacement operation.",
+      "Embedding provider/model/dimension identity is recorded independently and mismatch triggers explicit needsReindex. Alembic already has profileId/contentHash gating; do not transplant Tencent DB/vector implementation."
+    ],
+    "notCopied": [
+      "Tencent optional post-COMMIT debug can also return false after successful commit through outer catch. Preserve true receipts instead.",
+      "Tencent empty-on-error and multi-tenancy IDs are not new Alembic requirements."
+    ]
+  },
+  "remainingObservations": [
+    "SessionStoreSchema accepts non-finite completedAt and coerces malformed projectContext to {}, but no additional verified damaging production scenario is promoted.",
+    "MemoryStore capacity enforcement is currently consolidation-owned; compact comment mentions capacity though code does not call it. Any cap change should be assessed against public add/append receipt semantics.",
+    "MemoryEmbeddingStore.gc and legacy getters/setEmbeddingFunction have sparse/no current production callers; do not remove without R09 consumer migration."
+  ]
+}

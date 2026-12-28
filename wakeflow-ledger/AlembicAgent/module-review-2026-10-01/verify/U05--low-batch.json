@@ -1,0 +1,25 @@
+{
+  "verdicts": [
+    {"findingId": "U05-F3", "verdict": "confirmed", "adjustedSeverity": "low", "behaviorChange": "internal",
+     "reasoning": "属实。ModelQuirks.ts:40 V4_NAME_RE=/deepseek.*v4|deepseek-v4/i 第二分支被第一分支覆盖；DeepSeekTransport.ts:18 V4_PATTERN=/deepseek-(?:v4|flash|pro)/i，:43/:69-70 按此静默丢弃 toolChoice 与 temperature，不读注册表也无日志。对未登记名 'deepseek-pro-xxx'/'deepseek-flash' 两处判定不一致（quirks 判非 V4，transport 判 V4）。已登记的 deepseek-v4-flash/pro 三处一致，属潜在漂移，低严重度。",
+     "fixGuidance": "在 src/ai 内提供单一 V4 判定（优先注册表声明 parameterConstraints.toolChoice.allowed===false，未命中再用一条共享名字正则），ModelQuirks 与 DeepSeekTransport 共用；删除 V4_NAME_RE 冗余分支；transport 丢弃 toolChoice/temperature 时补一条 debug 诊断。保持已登记模型行为不变，并加测试覆盖已登记与未登记名两种形态。"},
+    {"findingId": "U05-F4", "verdict": "confirmed", "adjustedSeverity": "low", "behaviorChange": "none",
+     "reasoning": "属实。deepseekToolCallCompat.ts:83 手写 `call_deepseek_compat_${n}`，不导入 ModelQuirks.ts:31 的 TEXT_COMPAT_CALL_ID_PREFIX；AgentRuntime 依赖 isTextCompatToolCallId 区分来源。注释“同宿”不实（常量在 registry，生成在 deepseekToolCallCompat）。测试各自写死字面量，前缀一侧被改时不会报错。",
+     "fixGuidance": "deepseekToolCallCompat.ts 从 ./registry/ModelQuirks.js 导入常量生成 id（或常量下沉到 deepseekToolCallCompat.ts 由 ModelQuirks 再导出，注意 registry 不应反向依赖 transport 辅助模块以外的东西）；修正注释；新增测试断言 parseDeepSeekTextToolCalls 产出的 id 满足 isTextCompatToolCallId。"},
+    {"findingId": "U05-F5", "verdict": "confirmed", "adjustedSeverity": "low", "behaviorChange": "internal",
+     "reasoning": "属实。usesTextToolCallCompat 在 src 与宿主 ../Alembic 中无读取，仅 test/ai-provider.test.ts:296/304 断言。'openai:deepseek-v4-flash' 时 get/findByApiModelId 均未命中，回退 /deepseek/i 得 true，而 LLMGateway 按前缀走 OpenAI transport，无兼容桥，语义不符。ModelQuirkProfile 经 src/ai/index.ts 是否导出需确认，但 resolveModelQuirks 未出现在公开签名清单中。",
+     "fixGuidance": "删除 usesTextToolCallCompat 字段与对应测试断言；若未来需要，应由实际选用的 transport 推导而非名字正则。删除前用 rg 再确认无宿主读取。"},
+    {"findingId": "U05-F6", "verdict": "confirmed", "adjustedSeverity": "low", "behaviorChange": "public-api",
+     "reasoning": "属实。resolve/resolveOrCreate 不做别名归一，createDynamicDef(provider as ProviderId) 可造出非法 provider。ContextWindow.resolveTokenBudget 唯一调用方 SystemRunContextFactory.ts:31 不传 provider，只能取 ALEMBIC_AI_PROVIDER；configuration.ts:293 与宿主 SetupService.ts:286 默认值为 'auto'，此时 resolve('auto', model) 必然未命中，注册表在预算中失效、回退正则表。LLMGateway 先经 configuredProvider 归一，故生产调用 resolveOrCreate 未触发非法值。ModelRegistry/getModelRegistry 在公开签名清单中，收紧 resolveOrCreate 属公开行为变化。",
+     "fixGuidance": "依赖决定②（公开面收窄）：在 resolve/resolveOrCreate 入口用 configuration.canonicalProvider 归一，未知 provider 时 resolve 返回 undefined、resolveOrCreate 抛 Error，去掉 as 强转。不依赖决定的部分（ContextWindow 在 providerHint 缺失或为 auto 时改用 findByApiModelId）属 ContextWindow 单元，可先行。"},
+    {"findingId": "U05-F7", "verdict": "confirmed", "adjustedSeverity": "low", "behaviorChange": "public-api",
+     "reasoning": "属实。listByProvider/listActive/findByCapability/getContextWindow/register/size 在 src 与 ../Alembic/lib、bin 中零调用（rg 命中的 register 均为其它注册表）；resolve 的遍历回退对内置条目不可达；头注释称替代 ContextWindow 正则表与 Host UI 列表，但 ContextWindow.ts:173-215 仍保留完整正则表且在 provider 缺失/auto 时实际生效。",
+     "fixGuidance": "先修正头注释为真实消费方（LLMGateway、ModelQuirks、ContextWindow 预算在 provider 可用时、ParameterGuard）；无消费者方法的删除依赖决定②，决定前不改导出；ContextWindow 正则表收敛到注册表归 ContextWindow 单元处理。"},
+    {"findingId": "U05-F8", "verdict": "confirmed", "adjustedSeverity": "low", "behaviorChange": "public-api",
+     "reasoning": "基本属实。capabilities.toolCalling 全仓无执行期读取（仅 findByCapability 无消费者）；deprecated 仅被无消费者的列表方法读取，retireDate 2026-06-15/07-14/07-24 均已过期且无告警；requiresContentPassback 与 effortLevels 无读取；defaultEffort 仅在 ParameterGuard.ts:182 于 reasoningEffort 规则存在且值不在 allowedValues 时作为替代值使用，google 定义没有 reasoningEffort 规则，因此其 defaultEffort 不生效——描述“在无 reasoningEffort 规则时永远不生效”准确，但 defaultEffort 本身并非全无消费者。",
+     "fixGuidance": "低成本先做 (b)：在 ModelDefs.ts 对 capabilities、deprecated、effortLevels、requiresContentPassback 标注“描述性元数据，不参与执行”；(a) 在 LLMGateway#resolveModel 命中 deprecated 时 warn 一次、toolCalling=false 时剥离 tools 并记诊断，属宿主可见行为变化需单独确认；删除字段随决定②。"},
+    {"findingId": "U05-F9", "verdict": "confirmed", "adjustedSeverity": "low", "behaviorChange": "none",
+     "reasoning": "属实。ModelRegistry 构造时 Map.set 静默覆盖重复 id，findByApiModelId 取首个匹配；test/ai-provider.test.ts 中 resolveModelQuirks 用例全为裸 ref（deepseek-v4-flash、deepseek-chat、gemini-2.5-pro 等），未覆盖 AgentRuntime 生产使用的 'provider:apiModelId' 前缀形态；无数据不变量测试。",
+     "fixGuidance": "仅测试改动：新增注册表不变量用例（id 唯一且等于 provider:apiModelId、apiModelId 全局唯一、migrateToId 可 get、defaultEffort 落在 allowedValues 内（若有规则））；为 resolveModelQuirks 增加 'deepseek:deepseek-v4-flash'、'google:gemini-2.5-pro' 前缀用例。ProviderConfig.defaultModelId 一项需先确认该字段实际存在再加。"}
+  ]
+}

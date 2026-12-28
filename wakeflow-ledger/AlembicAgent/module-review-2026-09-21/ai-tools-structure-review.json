@@ -1,0 +1,162 @@
+{
+  "date": "2026-09-21",
+  "kind": "bounded-structural-review-candidates",
+  "scope": "src/ai and src/tools directory/import/entrypoint evidence plus adjacent Main real public consumers. This is not an exhaustive per-file semantic review.",
+  "agentCommit": "447b625752db599d136d952772bffc68ea6dbdf1",
+  "mainCommit": "b6b0ecede712c54dc4c2f69666b616502f64f13b",
+  "readonly": true,
+  "note": "The initial Agent tree was clean; root/other agents subsequently changed runtime/shared and observer wiring in parallel. No AI/Tools source was edited by this review. Structural references below retain their initial review scope.",
+  "overall": "AI configuration, reliability gateway and vendor protocol adapters remain appropriately owned by Agent. Tool contracts, catalogs, runtime execution and host-injected services have distinguishable responsibilities. The inspected import edges contain no direct AI/Tools runtime import of Agent runtime. Two observed reverse edges are type-only contract placement issues, not proven runtime cycles.",
+  "publicEntryEvidence": [
+    "package.json exposes root, ./ai and ./tools/runtime; it does not expose ./tools/kernel or ./tools/catalog as package subpaths.",
+    "src/index.ts:4-5 reexports AI and Tools; src/ai/index.ts exports Provider/Factory/Manager/Gateway and transports; src/tools/index.ts exports catalog and kernel vocabulary plus runtime.",
+    "Consequently no Main use of a specific class or method does not establish deletion safety for the published API."
+  ],
+  "candidates": [
+    {
+      "region": "AI configuration, provider facade and manager lifecycle",
+      "assessment": "Current configuration.ts and management/ separation is justified. Next examine legacy helper/public convenience ownership, rather than repeat an obsolete claim that defaults remain scattered everywhere.",
+      "evidence": [
+        "src/ai/configuration.ts:180",
+        "src/ai/AiProvider.ts:396",
+        "src/ai/AiFactory.ts:76",
+        "src/ai/AiFactory.ts:128"
+      ],
+      "consumer": [
+        "../Alembic/lib/injection/modules/AiModule.ts:40",
+        "../Alembic/lib/injection/modules/AiModule.ts:64",
+        "../Alembic/lib/injection/modules/AiModule.ts:109",
+        "../Alembic/lib/injection/modules/AiModule.ts:114",
+        "../Alembic/lib/injection/modules/AiModule.ts:122",
+        "../Alembic/lib/http/routes/ai.ts:318"
+      ],
+      "nextReview": "Inspect the large _detectLanguageProfile helper and public fallback/embed convenience methods against all published consumers. Bounded Agent/Main text search found definitions but no current production invocation of those conveniences; that is a review lead, not deletion authority.",
+      "constraints": "Preserve public reexports, lazy provider/gateway loading, first enablement and DI switching compensation, inflight usage attribution, and Main's independently configured Core embedding provider.",
+      "tests": [
+        "test/ai-configuration.test.ts",
+        "test/ai-provider-manager.test.ts",
+        "test/provider-facades.test.ts",
+        "public signature/strict-consumer smokes"
+      ]
+    },
+    {
+      "region": "AI Gateway to SDK protocol DTOs and continuation",
+      "assessment": "Gateway reliability and vendor adaptation are distinct and should stay distinct. Repeated neutral DTOs and a type-only dependency knot are the concrete next review candidates.",
+      "evidence": [
+        "src/ai/contracts.ts:107",
+        "src/ai/contracts.ts:115",
+        "src/ai/transport/LLMTransport.ts:134",
+        "src/ai/transport/LLMTransport.ts:141",
+        "src/ai/gateway/LLMGateway.ts:469",
+        "src/ai/transport/sdkContinuation.ts:5",
+        "src/ai/transport/sdkProtocol.ts:13"
+      ],
+      "nextReview": "TransportFunctionCall repeats FunctionCallResult; Gateway manually projects it. sdkProtocol imports continuation implementation while sdkContinuation type-imports SdkCallContext. Check whether a shared neutral type/alias can prevent drift without adding another abstraction layer.",
+      "constraints": "Keep currently exported transport names and request/nullability contracts, one owner for retries, real cancellation propagation, known usage on parse failure, invalid tool-call rejection and provider/model/connection-scoped continuation. Do not replace Agent execution with an SDK agent runtime.",
+      "tests": [
+        "test/openai-sdk.test.ts",
+        "test/native-provider-sdk.test.ts",
+        "test/transport-proxy.test.ts",
+        "test/LLMGateway.test.ts"
+      ]
+    },
+    {
+      "region": "Tool kernel and catalog declarative vocabulary",
+      "assessment": "kernel currently has type-only reverse dependencies on catalog. This warrants a small contract-location review, not a runtime-cycle claim or blind catalog merge.",
+      "evidence": [
+        "src/tools/kernel/toolSchema.ts:1",
+        "src/tools/kernel/toolSchema.ts:5",
+        "src/tools/kernel/request.ts:7",
+        "src/tools/catalog/CapabilityCatalog.ts:7",
+        "src/tools/catalog/CapabilityManifest.ts:89",
+        "src/tools/catalog/CapabilityManifest.ts:108"
+      ],
+      "consumer": [
+        "../Alembic/lib/injection/modules/AgentModule.ts:29",
+        "../Alembic/lib/injection/modules/AgentModule.ts:61",
+        "../Alembic/lib/tools/adapters/DashboardOperations.ts:1",
+        "../Alembic/lib/tools/adapters/SkillCapabilities.ts:1"
+      ],
+      "nextReview": "Assess moving only declarative manifest/projection vocabulary to a neutral contract home with compatibility reexports. Review UnifiedToolCatalog map synchronization and legacy wrappers while retaining its flat/per-model schema behavior.",
+      "constraints": "RuntimeCapabilityCatalog projects built-in tool/action availability; Main's UnifiedToolCatalog stores Dashboard/Skill manifests. Similar names are not evidence of interchangeable responsibilities. AI ToolSchema is also not automatically equivalent to governance-bearing tool manifests.",
+      "tests": [
+        "test/tool-schema-projection.test.ts",
+        "test/tool-v2-contract.test.ts",
+        "public signature/strict-consumer smokes"
+      ]
+    },
+    {
+      "region": "Runtime registry, schema query, availability and admission",
+      "assessment": "The current execution and availability split is appropriate; registry.ts still co-locates definitions and sizeable pure schema projection algorithms.",
+      "evidence": [
+        "src/tools/runtime/registry.ts:743",
+        "src/tools/runtime/registry.ts:918",
+        "src/tools/runtime/selection.ts:75",
+        "src/tools/runtime/availability.ts:27",
+        "src/tools/runtime/admission.ts:5",
+        "src/tools/catalog/schemaQuery.ts:1"
+      ],
+      "consumer": [
+        "../Alembic/lib/tools/ToolContextFactory.ts:130",
+        "../Alembic/lib/injection/modules/AgentModule.ts:33",
+        "../Alembic/lib/http/routes/ai.ts:720"
+      ],
+      "nextReview": "Read the complete definitions-to-query-to-router slice for drift in omitted versus empty selection, effective allowed actions, parameter restrictions, and legacy query wrappers; only then decide whether pure projection helpers merit their own file.",
+      "constraints": "Availability queries must not create a scope or execute probe tools. Published schema is not permission; execute-time checks must remain, including after queueing or host-port changes.",
+      "tests": [
+        "test/tool-schema-projection.test.ts",
+        "test/tool-availability.test.ts",
+        "../Alembic/test/unit/MainToolAvailability.test.ts",
+        "../Alembic/test/unit/ToolContextFactory.test.ts"
+      ]
+    },
+    {
+      "region": "Knowledge orchestration and evidence helpers",
+      "assessment": "queries/management/submission submodules now have plausible boundaries. Knowledge-specific sibling helpers and source/evidence processing overlap are review candidates, not demonstrated redundant implementations.",
+      "evidence": [
+        "src/tools/runtime/handlers/knowledge.ts:2",
+        "src/tools/runtime/handlers/knowledge/sources.ts",
+        "src/tools/runtime/handlers/recipeAuthoringGate.ts:46",
+        "src/tools/runtime/handlers/recipeProductionAdapter.ts:82",
+        "src/tools/runtime/handlers/recipeProductionAdapter.ts:198",
+        "src/tools/runtime/handlers/submitEvidenceExpansion.ts:50",
+        "src/tools/runtime/recipeProductionContract.ts:1"
+      ],
+      "consumer": [
+        "../Alembic/lib/tools/ToolContextFactory.ts:140",
+        "../Alembic/lib/tools/KnowledgeServiceAdapter.ts:1"
+      ],
+      "nextReview": "Trace each source path, hash/freshness and evidence normalization responsibility across helpers before extracting common pure logic or changing file placement. Keep shared toolset prompt contracts above handlers.",
+      "constraints": "Preserve handle/compatibility exports, Core-owned authoring/lifecycle rules, controlled service ports, cancellation and confirmed/unknown write receipts. Do not copy Core publication or storage logic into Agent.",
+      "tests": [
+        "test/recipe-production-profile-adapter.test.ts",
+        "test/SubmitEvidenceExpansion.test.ts",
+        "../Alembic/test/unit/KnowledgeServiceAdapter.test.ts"
+      ]
+    },
+    {
+      "region": "Code/terminal handlers, cache visibility and host resource lifetime",
+      "assessment": "Agent owns IO orchestration and transformation; Main owns actual scope lifetime. The broad code.ts should be reviewed by behavior before choosing helper extraction.",
+      "evidence": [
+        "src/tools/runtime/handlers/code.ts",
+        "src/tools/runtime/handlers/terminal.ts",
+        "src/tools/runtime/cache/DeltaCache.ts:49",
+        "src/tools/runtime/cache/DeltaCache.ts:65",
+        "src/tools/runtime/compressor/OutputCompressor.ts:29"
+      ],
+      "consumer": [
+        "../Alembic/lib/tools/ToolScopeResources.ts:1",
+        "../Alembic/lib/tools/ToolContextFactory.ts:111",
+        "../Alembic/lib/tools/ToolContextFactory.ts:164"
+      ],
+      "nextReview": "Read search/read/outline/write paths with compression and delta admission as a bounded slice; distinguish shareable pure helpers from per-run resource ownership.",
+      "constraints": "DeltaCache.set starts visible=false intentionally. Preserve actual-visible-content accounting, ranged/truncated read semantics, read-before-write freshness, path safety, cancellation and finally cleanup. Do not merge cache algorithms with host lifetime management merely to reduce files.",
+      "tests": [
+        "test/tool-resource-scope.test.ts",
+        "../Alembic/test/unit/ToolContextScope.test.ts",
+        "../Alembic/test/unit/ToolContextFactory.test.ts"
+      ]
+    }
+  ],
+  "validation": "File and import reads only for this structural task; no tests/build/API calls were made to establish these six candidates. Diagnostics implementation is a separately authorized subtask recorded in diagnostics-review.json."
+}

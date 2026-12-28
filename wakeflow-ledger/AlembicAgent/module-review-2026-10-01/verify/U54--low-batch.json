@@ -1,0 +1,68 @@
+{
+  "verdicts": [
+    {
+      "findingId": "U54-F4",
+      "verdict": "confirmed",
+      "reasoning": "ScanRunProjection.ts:29 声明 onParseError，但 41-46 解构未取；buildScanDiagnostics 的 parseError 默认 null 且两处调用都未传值，146 恒输出 null。ScanAgentRun.ts:86 透传 onParseError，宿主 ../Alembic/lib/http/routes/ai.ts:432 与 extract.ts:45 均传入 warn 回调，永不触发。注意 TranslationAgentRun 的 onParseError（79 行）仍有效，不在此列。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "决定前先在 ScanProjectionOptions.onParseError 与 RunScanAgentTaskOptions.onParseError 上加 @deprecated 注释说明投影只认 persisted 回执、不再解析文本，该回调不会被调用；删除内部 parseError 诊断字段可在本地完成（诊断 JSON 形状变化，宿主未读取）。删除公开选项及宿主两处传参依赖待决事项②（公开面收窄），需在 ../Alembic 同步。",
+      "behaviorChange": "public-api"
+    },
+    {
+      "findingId": "U54-F5",
+      "verdict": "confirmed",
+      "reasoning": "AgentService.ts:153-161 的 runtimeBuilder.build/setFileCache/buildAgentMessage 位于 try 之外；CapabilityRegistry.create（src/tools/runtime/toolsets/CapabilityRegistry.ts:26）对未知能力抛错，getPreset 与 policy 工厂亦可抛错。此时只留下 'run start' 日志而无失败日志，与 execute 失败 resolve 为 status=error 的语义不一致。内置 preset 下触发概率低，但属于真实的可观测性缺口。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "把 build、setFileCache、buildAgentMessage 包进独立 try/catch (err: unknown)，记录 '[AgentService] runtime build failed' warn（含 trace、durationMs、错误消息）后原样重新抛出 Error 实例，保持 reject 语义；是否统一成 status=error 结果属宿主可见变更，另行确认。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U54-F6",
+      "verdict": "confirmed",
+      "reasoning": "AgentService.ts:91-99 用完整 timeoutMs 包住 shouldAbort 预检，buildRuntimeOptions（272 行）又把原始 timeoutMs 交给 runtime，预检耗时未扣除，总时长上限约 2×timeoutMs。但 ../Alembic/lib 中没有向 agentService.run 的 execution 传 shouldAbort（宿主 shouldAbort 只在 CompletionFinalizer/SkillConsumer 内同步使用），AgentRunCoordinator 的预检在其自身循环中，因此当前生产路径基本不可达，失败场景中的 590s 预检属假设。作为期限契约偏差仍值得以低成本修正。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "记录预检开始时间，传给 runtime 的 timeoutMs 改为 max(1, timeoutMs - 预检耗时)；剩余预算耗尽时走现有 preflight timeout 分支，并在 diagnostics 中记录预检耗时。仅在异步 shouldAbort 明显耗时时行为变化。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U54-F7",
+      "verdict": "confirmed",
+      "reasoning": "rg 证实 responseShape 只被写入（TranslationAgentRun.ts:38、ScanAgentRun.ts:78 等），src 与 ../Alembic/lib 无读取；AgentProfile 接口（AgentRunContracts.ts:72）无任何引用；CompiledAgentProfile 的 projection/serviceKind/lifecycle 只由 AgentProfileCompiler 复制，service/coordination/runtime 均不读取。属于描述性元数据被误当作行为开关的契约漂移风险。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "先在 responseShape、projection、serviceKind、lifecycle 上加注释，说明它们仅是描述性元数据、运行时不消费（本地即可完成）；可选地在 AgentService 的 run start trace 中输出 serviceKind/projection，使其有可观测用途。删除 responseShape 与 AgentProfile 类型属公开类型面收窄，依赖待决事项②。",
+      "behaviorChange": "public-api"
+    },
+    {
+      "findingId": "U54-F8",
+      "verdict": "confirmed",
+      "reasoning": "AgentRuntimeBuilder.ts:79-81 每次 build 都调用 CapabilityRegistry.create，后者 `return new Cls(opts)`，并非跨运行复用，115 行注释与代码不符。96-97 行 `as never` 绕过 AgentRuntime 构造参数类型（#aiProvider 声明为 unknown），且无原因注释，违反“避免 as any、不得已需注释”的仓库规则精神。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "把注释改为“每次 build 新建 capability 实例，只注入与运行无关的构造配置；per-run 状态（如记忆协调器）经运行上下文进入循环”；为 #aiProvider/#toolRegistry 声明与 AgentRuntime RuntimeConfig 对齐的最小结构类型以去掉 as never，若暂不能做则就地注明宿主注入对象的边界原因。",
+      "behaviorChange": "none"
+    },
+    {
+      "findingId": "U54-F9",
+      "verdict": "confirmed",
+      "reasoning": "ScanRunProjection.ts:129 统计所有 tool 名为 knowledge 的调用，148 行却命名为 collectScanRecipeCallCount，沿用已删除的 collect_scan_recipe 语义，易被误读。rg 显示 src、test、../Alembic/lib 均无读取该键。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "改名为 knowledgeCallCount（或新增该键并暂留旧键标注 deprecated）；仅改变诊断 JSON 形状，宿主未读取。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U54-F10",
+      "verdict": "confirmed",
+      "reasoning": "TranslationAgentRun.ts:10-39 入参只有 agentService/summary/usageGuide/onParseError，调用 agentService.run 时未设置 execution，宿主 ai.ts:463 的 /translate 路由无法传入请求取消信号或更短期限，只能等 profile 的 120s 超时。属真实但影响有限的取消能力缺口。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "增加可选 abortSignal?: AbortSignal 与 timeoutMs?: number 并透传到 execution；属向后兼容的公开类型扩展（运行时绑定名不变），宿主可后续选择传入 req close 信号。是否扩展公开入参与待决事项②（公开面收窄）方向相关，需确认后再做。",
+      "behaviorChange": "public-api"
+    },
+    {
+      "findingId": "U54-F11",
+      "verdict": "confirmed",
+      "reasoning": "runtimeSourceFor（AgentService.ts:292-300）中间 if 与末尾返回同值，属冗余。coordinated 为空的分支：AgentRunCoordinator.run 仅在 concurrency 缺失或 mode='none' 时返回 null，与 canCoordinate 条件互补；Merger 类型声明返回 AgentRunResult（非空），内置两个 merger 也不会返回空，宿主 ../Alembic/lib 未调用 registerMerger。因此“自定义 merger 返回 undefined 导致静默重跑”的失败场景在类型层面不可达，该分支实为死代码，而非真实的静默降级。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "删除 runtimeSourceFor 的冗余 if；对 coordinated 分支，按“不可达的防御”处理：若 canCoordinate 为真而 run 返回空值，记录 warn 并抛出 Error（例如 'Agent coordinator returned no result for profile <id>'），不要落到单 runtime 路径。正常路径行为不变。",
+      "behaviorChange": "internal"
+    }
+  ]
+}

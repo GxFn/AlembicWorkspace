@@ -1,0 +1,393 @@
+{
+  "unitId": "U15",
+  "moduleSummary": "U15 覆盖 tools/runtime/handlers 下 6 个 handler/辅助文件：graph（宿主图谱查询编排）、knowledge（知识五动作分派）、memory（会话记忆与 note_finding/前序证据桥接）、meta（schema 自省/计划/复查）、recipeAuthoringGate（向 Core validateAgainst 注入 in-process fs 来源解析端口）、recipeProductionAdapter（把模型撰写的检索 profile 转成 Core 线协议并约束 coreCode）。整体分层正确（只依赖 kernel/shared/@alembic/core），参数形状由 router 的 Ajv 校验兜底，取消与宿主异步读取已处理。主要问题集中在三处：①graph 的备用端口顺序沿用旧宿主形态，在唯一生产宿主上每次 graph.query(search) 都被标成 fallbackUsed 并写入运行级诊断（已用探针复现）；②recipeProductionAdapter 把 sourceRefs 规范化成 path:start-end 后放进 provenance.evidenceRefs，而事实的 provenanceRefs 仍是原写法，Core readiness 判 fact-ungrounded（已复现）；同时它按 '\\n' 切行，CRLF 文件的多行 coreCode 被误删，而同一引用在门禁里是通过的（已复现）；③memory.get_previous_evidence 把未接线/检索失败都报成“没有前序证据”。其余为死代码（旧宿主备用读取、字符串回执兼容、无人消费的重导出）、注释漂移和小的可观测性缺口。",
+  "files": [
+    {
+      "path": "src/tools/runtime/handlers/graph.ts",
+      "readCompletely": true,
+      "lines": 205,
+      "responsibility": "graph 工具的 overview/query 两个 action：按 query type 选出宿主端口方法（projectGraph / codeEntityGraph），在 runOperation 下顺序调用（主端口返回空才试备用端口），把取消/超时/错误转成 fail，并在用到备用端口时打 GRAPH_QUERY_FALLBACK 诊断。不拥有图算法、实体解析或索引新鲜度（属宿主 ProjectGraphPorts 与 Core project-context）。",
+      "interface": [
+        {
+          "name": "handle",
+          "kind": "async function",
+          "contract": "handle(action: 'overview'|'query'|string, params, ctx) => Promise<ToolResult>。overview 调 projectGraph.getOverview，null → ok({message:'Project graph is empty or not built yet'})，非对象 → fail；query 要求 params.type ∈ 9 种、entity 非空字符串，limit 默认 20 上限 100（负数原样透传，宿主再兜底）。端口全缺 → fail('Graph <stage> host method is not available')；取消/超时 → fail 且 _meta.resultStatus=aborted|timeout；宿主抛错 → fail('Graph <stage> error: ...')；选到 index>0 的读取器 → _meta.fallbackUsed=true + GRAPH_QUERY_FALLBACK 警告。无部分结果语义。"
+        }
+      ],
+      "consumers": [
+        "src/tools/runtime/registry.ts（GRAPH_SPEC.overview/query 的 handler）",
+        "src/tools/runtime/availability.ts（不 import，但按同一组方法名判定 query type 是否可用，与 queryReaders 必须保持一致）",
+        "../Alembic/lib/tools/ProjectGraphPorts.ts + ToolContextFactory.ts（宿主提供 projectGraph{getOverview,getClassInfo,getProtocolInfo,getClassHierarchy,getCallers,getCallees,searchEntities} 与 codeEntityGraph{impactAnalysis}，经 ToolRouterAdapter 间接调用本 handler）"
+      ],
+      "dependencies": [
+        "#shared/operation.js（runOperation：取消/超时终态）",
+        "#tools/kernel/registry.js（ok/fail/estimateTokens/ToolContext/ToolResult）"
+      ],
+      "failureHandling": "runOperation 绑定 ctx.abortSignal，取消时立即结束等待并在进入下一个读取器前重查 signal（不合作的宿主读取可能继续运行但结果被丢弃）；无 timeoutMs（依赖上层期限）。宿主抛错整体 fail，不再尝试备用端口。projection 抛错由外层 catch(err: unknown) 转 fail。",
+      "testCoverage": "test/tool-system.test.ts 'graph and plan host outcomes'：异步 overview 保留宿主事实、异步失败、class/callers/callees/search 主端口空时走备用端口、端口缺失 vs 空结果、取消时不启动备用端口。缺口：没有按唯一生产宿主形态（codeEntityGraph 只有 impactAnalysis）验证 search 不应被标 fallbackUsed；没有覆盖 overrides/extensions/impact/hierarchy/protocol 正常路径与非对象 overview 拒绝。",
+      "layerFit": "合适：tools 层 handler，只做宿主端口编排。但 queryReaders 中 codeEntityGraph.queryEntity/queryCallGraph/search 与 projectGraph.getMethodOverrides/getCategoryMap 只对应旧宿主形态，当前生产宿主不提供（单宿主假设待决定③）。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/tools/runtime/handlers/knowledge.ts",
+      "readCompletely": true,
+      "lines": 33,
+      "responsibility": "knowledge 工具的入口分派：最先检查取消（abortedKnowledgeResult），再把 search/prime/submit/detail/manage 分派到 handlers/knowledge/* 子模块；另外重导出 Core 的 applyStyleWaiver/isSoftAuthoringViolation。不含任何业务规则。",
+      "interface": [
+        {
+          "name": "handle",
+          "kind": "async function",
+          "contract": "handle(action, params, ctx) => Promise<ToolResult>。signal 已取消 → fail('Knowledge <action> aborted before the next operation') 并写 warn 日志；未知 action → fail；其余结果、错误与部分写入语义由子模块决定。"
+        },
+        {
+          "name": "applyStyleWaiver",
+          "kind": "re-export (function, from @alembic/core/knowledge)",
+          "contract": "原样转出 Core 函数；本仓 src 无人经此路径消费，非公开子路径。"
+        },
+        {
+          "name": "isSoftAuthoringViolation",
+          "kind": "re-export (function, from @alembic/core/knowledge)",
+          "contract": "同上。"
+        }
+      ],
+      "consumers": [
+        "src/tools/runtime/registry.ts（KNOWLEDGE_SPEC 五个 action 的 handler）",
+        "test/recipe-authoring-inprocess-flatten.test.ts（仅断言两个重导出与 Core 同一引用）",
+        "宿主 ../Alembic/lib 无直接 import，经 ToolRouterAdapter 间接调用"
+      ],
+      "dependencies": [
+        "./knowledge/management.js、./knowledge/queries.js、./knowledge/submission.js、./knowledge/operation.js",
+        "@alembic/core/knowledge（重导出）"
+      ],
+      "failureHandling": "只做调用前取消短路；不 try/catch，子模块各自处理错误（submission.ts 有 try/catch，router 外层也兜底）。",
+      "testCoverage": "间接覆盖：test/SubmissionSanitize.test.ts、test/scan-run-production-integration.test.ts、test/recipe-production-profile-adapter.test.ts 通过 handle('submit') 走真实链。缺口：未见对“取消时 handle 直接返回”与未知 action 的直接断言（低风险）。",
+      "layerFit": "合适。重导出是无消费者的兼容残留。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/tools/runtime/handlers/memory.ts",
+      "readCompletely": true,
+      "lines": 289,
+      "responsibility": "memory 工具四个 action：save/recall 读写宿主 sessionStore；note_finding 校验 evidenceRefs 必须能在证据台账解析、把台账条目机械展开成 evidence 文本并拼上 Core DEPTH_DIMENSIONS 深度槽，再交给 MemoryCoordinator.noteFinding 写入 ActiveContext；get_previous_evidence 桥接 MemoryCoordinator.searchEvidence 并格式化前 8 条。不拥有台账、ActiveContext 或跨维度证据存储。",
+      "interface": [
+        {
+          "name": "handle",
+          "kind": "async function",
+          "contract": "handle(action, params, ctx) => Promise<ToolResult>。save：缺 key/content 或无 sessionStore → fail；await sessionStore.save 后 ok({saved,size})。recall：无 sessionStore → fail；同步 recall，空 → ok({count:0,items:[],message})。note_finding：无 evidenceRefs → fail（带旧 evidence 参数提示）；无 memoryCoordinator → fail；有台账时任一 ref 无法解析 → fail（附近期条目）；有台账时返回 {…result, verified}，无台账时 verified 缺省且 evidence 文本带 '(unverified: no evidence ledger in this run)'；coordinator 回执 recorded=false 或 target≠activeContext → fail。get_previous_evidence：缺 query → fail；无 coordinator.searchEvidence 或零命中 → ok({count:0,items:[],message:'没有找到…'})；命中 → ok({count, summary})。未知 action → fail。"
+        }
+      ],
+      "consumers": [
+        "src/tools/runtime/registry.ts（MEMORY_SPEC 四个 action）",
+        "../Alembic/lib/tools/ToolContextFactory.ts（注入 ToolScopeResources.sessionStore 与 runtime.memoryCoordinator，经 ToolRouterAdapter 调用）",
+        "src/tools/runtime/availability.ts（按 sessionStore/memoryCoordinator 方法判定 save/recall/note_finding 可用性；get_previous_evidence 永远可用）"
+      ],
+      "dependencies": [
+        "@alembic/core/knowledge（DEPTH_DIMENSIONS）",
+        "#tools/kernel/registry.js（MemoryCoordinatorLike、MemoryNoteFindingResult、ok/fail/estimateTokens）",
+        "ctx.runtime.evidenceLedger（EvidenceLedgerStore.get/listRecent）"
+      ],
+      "failureHandling": "save 等待宿主写入完成；recall/searchEvidence/noteFinding 都是同步调用且不 try/catch（MemoryCoordinator 自身吞异常并返回结构化回执或空结果）。无取消检查（router 在 handler 前已检查）。get_previous_evidence 把未接线、存储缺失和检索失败都折叠成“没有前序证据”的成功结果。",
+      "testCoverage": "test/ActiveContext.test.ts 'memory.note_finding ActiveContext contract'、test/analysis-quality-gates.test.ts（深度槽序列化）、test/evidence-recording-phase-chain.test.ts、test/ExplorationStrategies.test.ts、test/tool-system.test.ts（save 等待持久化）。缺口：get_previous_evidence 的格式化/降级分支、recall、无台账降级分支没有直接断言。",
+      "layerFit": "合适：tools 层桥接，通过 kernel 的 *Like 接口依赖 agent 侧实现，不反向 import agent。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/tools/runtime/handlers/meta.ts",
+      "readCompletely": true,
+      "lines": 138,
+      "responsibility": "meta 工具：tools 渲染 router 注入的已按选择集/可用性收窄的注册表视图（一行摘要或某工具的参数 schema）；plan 把计划存入 sessionStore（无存储时返回 recorded:false + degraded 诊断）；review 从 sessionStore 召回带 'submission' 标签的提交做统计。不执行任何工具、不做规划决策。",
+      "interface": [
+        {
+          "name": "handle",
+          "kind": "async function",
+          "contract": "handle(action, params, ctx) => Promise<ToolResult>。tools：无 toolRegistry → fail；无 name → ok(全部摘要文本)；未知 name → fail(列出可用工具)；否则 ok(参数 schema 文本)。plan：缺 steps/strategy → fail；有 sessionStore → await save('_plan') 后 ok({recorded:true,…})；无 → ok({recorded:false,…}, degraded + META_PLAN_NOT_PERSISTED)。review：无 sessionStore → ok({message})（无降级标记）；无提交 → ok({message,count:0})；否则 ok({count, submissions[{key,preview}], suggestion})。"
+        }
+      ],
+      "consumers": [
+        "src/tools/runtime/registry.ts（META_SPEC 三个 action）",
+        "src/tools/runtime/router.ts（execute 时注入 createToolRegistryView 结果作为 ctx.toolRegistry）",
+        "src/tools/runtime/handlers/knowledge/submissionResult.ts（写入 tags:['submission'] 的提交记录，供 review 读取）"
+      ],
+      "dependencies": [
+        "#tools/kernel/registry.js"
+      ],
+      "failureHandling": "无 try/catch；sessionStore.save 被 await，抛错由 router 外层转 fail。",
+      "testCoverage": "test/tool-system.test.ts（plan 是否真实持久化、save 等待）、test/tool-availability.test.ts（meta.tools 视图收窄）、test/tool-runtime-contract.test.ts（tools/review 调用）、test/ExplorationStrategies.test.ts。缺口：review 无 sessionStore 分支、tools 参数渲染细节（required 星号、enum）未断言。",
+      "layerFit": "合适。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/tools/runtime/handlers/recipeAuthoringGate.ts",
+      "readCompletely": true,
+      "lines": 183,
+      "responsibility": "in-process 知识提交的权威门禁接线：用 Core resolveAuthoringProfile 选档位（有 dimensionId → cold-start，否则 opportunistic），调用 Core validateAgainst(stage:'all', path:'in-process')，并注入本模块实现的 fs 来源解析端口（越界/不存在/行号越界判定 + 返回 rangeText）；另提供违规列表到 fail 文本的格式化。门禁规则、阈值、文案全部归 Core，本文件不拥有。",
+      "interface": [
+        {
+          "name": "createInProcessSourceRefResolver",
+          "kind": "function (factory)",
+          "contract": "() => RecipeSourceRefResolver。输入 {projectRoot, sourcePath, startLine, endLine, sourceRef, itemIndex, title}；返回 {violation: SOURCE_REF_INVALID|SOURCE_REF_NOT_FOUND|SOURCE_REF_LINE_OUT_OF_RANGE} 或 {evidence:{filePath(realpath), raw, rangeText, sourcePath}}。同步读文件，按 /\\r?\\n/ 切行；readFileSync 的 IO 异常（如 EACCES）不捕获、向上抛。"
+        },
+        {
+          "name": "runInProcessRecipeAuthoringGate",
+          "kind": "function",
+          "contract": "(item: Record<string,unknown>, {projectRoot, dimensionId?}) => RecipeAuthoringViolation[]，空数组=通过；同步；异常来自 Core 或 resolver 原样上抛。"
+        },
+        {
+          "name": "formatRecipeAuthoringViolations",
+          "kind": "function",
+          "contract": "(violations) => string，每条 'CODE (locator): message nextAction'，以 '; ' 连接；空数组 → ''。"
+        }
+      ],
+      "consumers": [
+        "src/tools/runtime/handlers/knowledge/sources.ts（evaluatePreparedItem：初次、graphRefs 注入、风格修复后的三次门禁）",
+        "src/tools/runtime/handlers/knowledge/authoring.ts（拒绝时用 formatRecipeAuthoringViolations 组 fail 文本）",
+        "宿主 ../Alembic/lib 无直接 import；AlembicPlugin 有一份并行的 createSourceRefResolver（host-agent 路径）"
+      ],
+      "dependencies": [
+        "node:fs、node:path",
+        "@alembic/core/knowledge（validateAgainst、resolveAuthoringProfile、类型）",
+        "#shared/projectPath.js（resolveProjectPath：符号链接越界判定）"
+      ],
+      "failureHandling": "路径越界、不存在、行号越界都转成结构化违规；resolveProjectPath 抛错被 catch 成 SOURCE_REF_INVALID（裸 catch，无日志）；readFileSync 异常不捕获，由 handleSubmit 的 try/catch 兜底成整个提交失败。无取消语义（同步）。",
+      "testCoverage": "test/recipe-authoring-inprocess-flatten.test.ts（与直接调用 Core 的裁决一致、NOT_FOUND/越界、档位差异、格式化、resolver 直接调用）、test/evidence-collector-fidelity.test.ts（采集证据经门禁 0 违规）。缺口：CRLF 文件、符号链接越界、读权限错误路径未覆盖。",
+      "layerFit": "基本合适，但只服务 handlers/knowledge/*，放在 handlers/ 顶层而非 handlers/knowledge/ 下；与 recipeProductionAdapter、knowledge/sources.ts 各自实现一套来源引用读取。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/tools/runtime/handlers/recipeProductionAdapter.ts",
+      "readCompletely": true,
+      "lines": 239,
+      "responsibility": "把提交参数转成 Core CreateRecipeItem：读取 sourceRefs ∪ reasoning.sources 中项目内有界引用（≤160 行），作为 retrievalProfile.provenance.evidenceRefs；只有当 coreCode 逐字包含在某条非文档、非整文件的有界代码范围内且不超 120 行/12000 字时才保留 coreCode，否则清空；补齐 schemaVersion、sourceContentHash（Core 公开函数）与 generator。不实现 Core readiness，也不把源码片段写进候选。",
+      "interface": [
+        {
+          "name": "PreparedRecipeProductionItem",
+          "kind": "interface",
+          "contract": "{ item: CreateRecipeItem; codeEvidence: { accepted: boolean; reason: 'absent'|'bounded-match'|'unbounded-or-unrelated'; provenanceRef?: string } }"
+        },
+        {
+          "name": "prepareRecipeProductionItem",
+          "kind": "function",
+          "contract": "(rawItem, projectRoot) => PreparedRecipeProductionItem。同步、不抛（所有 fs 错误被吞成“该引用无效”）；无 retrievalProfile 输入时 item.retrievalProfile=null；coreCode 不合格时清空并返回 accepted:false；不报告哪些引用被丢弃以及原因。"
+        }
+      ],
+      "consumers": [
+        "src/tools/runtime/handlers/knowledge/authoring.ts（初次 prepare、风格修复后 re-prepare，并据 codeEvidence 打 unsafe_core_code_removed 日志）",
+        "src/tools/runtime/handlers/knowledge/sources.ts、knowledge/submissionResult.ts（仅类型）",
+        "Core 消费其产物：../AlembicCore/src/service/knowledge/RecipeRetrieval.ts evaluateRecipeRetrievalReadiness / projectRecipeRetrievalDocumentSet"
+      ],
+      "dependencies": [
+        "node:fs、node:path",
+        "@alembic/core（CreateRecipeItem、computeRecipeSourceContentHash、RECIPE_RETRIEVAL_PROFILE_SCHEMA_VERSION）"
+      ],
+      "failureHandling": "readProjectSourceEvidence 对格式不符、越界、超 160 行、超出文件、realpath/读取异常一律返回 null（裸 catch，无日志或诊断）；coreCode 清除只通过 codeEvidence.reason 粗粒度暴露，由调用方记日志。",
+      "testCoverage": "test/recipe-production-profile-adapter.test.ts（大量 Core 端到端用例：文档证据、整文件、越界/绝对路径、符号链接别名）、test/SubmissionSanitize.test.ts（拒绝/接受 coreCode）。缺口：CRLF 文件、单行引用 path:N 与 './' 前缀引用在 fact provenanceRefs 中的对齐、超 160 行引用被丢弃的可见性、排序确定性均未覆盖。",
+      "layerFit": "基本合适（tools 层把模型输入归一化为 Core 线协议）；同样只服务 knowledge 提交，可下沉到 handlers/knowledge/。",
+      "verdict": "needs-fix"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U15-F1",
+      "file": "src/tools/runtime/handlers/graph.ts",
+      "line": 87,
+      "severity": "medium",
+      "category": "observability",
+      "title": "生产宿主上每次 graph.query(search) 都被标成 fallbackUsed 并写入运行级诊断",
+      "evidence": "graph.ts:87 `return [entities('search', [entity, limit]), project('searchEntities', [entity, limit])];`；graph.ts:138 `const fallbackUsed = selected > 0;` 与 :150 `reason=${readers[0] ? 'primary-returned-no-result' : 'primary-unavailable'}`。唯一生产宿主 ../Alembic/lib/tools/ProjectGraphPorts.ts:196-198 的 codeEntityGraph 只有 `impactAnalysis`，没有 `search`。探针（宿主形态 projectGraph.searchEntities + codeEntityGraph.impactAnalysis）实测 _meta = {fallbackUsed:true, diagnosticWarnings:[{code:'GRAPH_QUERY_FALLBACK', message:'path=projectGraph.searchEntities; reason=primary-unavailable'}]}。ToolRouterAdapter.diagnosticsFromResult 把它抬到调用信封，DiagnosticsCollector.merge 再调用 markFallbackUsed()。",
+      "failureScenario": "Agent 在生产宿主里调用一次 graph.query({type:'search'})：结果本身正确，但该次调用和整次运行的 AgentDiagnostics.fallbackUsed 变成 true 并多一条 GRAPH_QUERY_FALLBACK 警告。运行诊断失去区分度：真正的降级（如终端无沙箱回退）被这条恒真的假信号淹没，排障时会误判图谱主路径失效。若所有读取器都返回 null，selected 也停在最后一个下标，同样被标 fallback。",
+      "suggestedFix": "只在“排在前面的可用读取器确实被调用且返回空”时记 fallback：在循环里记录 attemptedBefore（已调用且返回 null 的读取器数量），fallbackUsed = attemptedBefore > 0；主端口不存在时不算回退（必要时只写 debug 日志）。或把 search 的读取器顺序改为 projectGraph.searchEntities 优先。删除旧宿主备用端口本身依赖决定③（见 U15-F10）。同步修改 test/tool-system.test.ts 中依赖 search 旧优先级的用例，并补一条按生产宿主形态断言 fallbackUsed=false 的用例。不改公开导出，宿主可见变化仅为诊断不再误报。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U15-F2",
+      "file": "src/tools/runtime/handlers/recipeProductionAdapter.ts",
+      "line": 128,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "evidenceRefs 被规范化成 path:start-end，事实的 provenanceRefs 仍是原写法，Core readiness 判 fact-ungrounded",
+      "evidence": "recipeProductionAdapter.ts:87 `const relative = path.posix.normalize(match[1].replaceAll('\\\\', '/'));`、:97 `const end = match[3] ? Number(match[3]) : start;`、:128 `ref: `${relative}:${start}-${end}`,`；:227 把这些规范化后的 ref 写进 provenance.evidenceRefs，而 :175-183 的 concepts/scenarios/exclusions 原样透传、不改写 provenanceRefs。Core RecipeRetrieval.ts:718-727 要求每个事实的 provenanceRefs 都精确属于 evidenceRefs ∪ sourceFieldRefs，否则 'retrieval.profile.fact-ungrounded'。提示词合同 recipeProductionContract.ts:4 要求事实引用“already present in reasoning.sources”的写法。探针：sourceRefs ['src/b.ts:2','./src/b.ts:2-3'] → evidenceRefs ['src/b.ts:2-2','src/b.ts:2-3']，事实引用 'src/b.ts:2' 与 './src/b.ts:2-3' 两条都被 Core 判 fact-ungrounded。",
+      "failureScenario": "模型按合同在 reasoning.sources 写单行引用 `src/x.swift:42`（Core 允许的 path:line 形式）或带 `./`/反斜杠的路径，并在事实 provenanceRefs 中原样引用。提交被存成候选，但 Core 在发布/生命周期 readiness 时判 fact-ungrounded，候选永远无法发布；模型和用户看到的原因是“事实未接地”，与它们的真实输入不符，难以自行修复。",
+      "suggestedFix": "在 buildRetrievalProfile 内建立“原始引用 → 规范引用”的映射（readProjectSourceEvidence 同时返回 declared 原文），并用同一映射改写 concepts/scenarios/exclusions 中的 provenanceRefs；或者 evidenceRefs 同时保留原写法。至少让单行引用保持 `path:N` 原样，而不是补成 `path:N-N`。补 test/recipe-production-profile-adapter.test.ts 用例：单行引用与 './' 前缀引用的事实可以通过 Core readiness。不改公开导出；会改变写入 Core 的 profile 内容（变为能通过 readiness）。",
+      "confidence": "high",
+      "scope": "cross-layer"
+    },
+    {
+      "id": "U15-F3",
+      "file": "src/tools/runtime/handlers/recipeProductionAdapter.ts",
+      "line": 66,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "按 '\\n' 切行，CRLF 文件的多行 coreCode 被当成“不相关”删除，而门禁对同一引用判通过",
+      "evidence": "recipeProductionAdapter.ts:65-71 `const lines = content.split('\\n'); ...`，:121 `const lines = logicalLines(fs.readFileSync(realFile, 'utf8'));`，:215 `codeEvidence.find((entry) => entry.content.includes(requestedCoreCode))`——CRLF 文件每行保留 '\\r'。同一条引用在 recipeAuthoringGate.ts:112 `.split(/\\r?\\n/)` 下得到不含 '\\r' 的 rangeText。探针：CRLF 文件 src/a.ts:2-3 的两行 coreCode → codeEvidence {accepted:false, reason:'unbounded-or-unrelated'}；同内容 LF 文件 → bounded-match；同一候选的门禁结果里没有 SNIPPET_MISMATCH。",
+      "failureScenario": "项目里有 CRLF 换行的源文件（Windows 作者或 .gitattributes eol=crlf），模型从 code.read 引用 `file:10-14` 并逐字给出多行 coreCode（以 '\\n' 分行）。adapter 静默清空 coreCode，authoring.ts 打出误导性的 'unsafe coreCode removed with diagnostic=unbounded-or-unrelated' 警告，并计入 unsafe_core_code_removed 统计；知识库丢掉本应合法的代码片段，统计把正确提交算成不安全输入。",
+      "suggestedFix": "logicalLines 改为 `content.split(/\\r?\\n/)` 并保留“末尾换行不产生空行”的逻辑，使 adapter、门禁和 Core 的片段比较使用同一换行语义；最好抽一个共享的“读取有界来源范围”函数（见 U15-F15）。补 CRLF 用例。不改公开面；宿主可见变化是 CRLF 项目的合法 coreCode 不再被删除。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U15-F4",
+      "file": "src/tools/runtime/handlers/recipeProductionAdapter.ts",
+      "line": 136,
+      "severity": "medium",
+      "category": "observability",
+      "title": "不合格的 profile 证据引用被静默丢弃（裸 catch、超 160 行、越界），没有任何日志或原因",
+      "evidence": "recipeProductionAdapter.ts:98-106 超过 `MAX_EVIDENCE_RANGE_LINES`(160) 直接 `return null`；:109-111、:115-120、:122-124 越界/非文件/超出行数都 `return null`；:136-138 `} catch { return null; }`。:206-208 `.filter((entry): entry is ProjectSourceEvidence => entry !== null)` 之后不留痕。PreparedRecipeProductionItem 只暴露 coreCode 的 reason，不暴露 profile 证据丢弃。门禁对同一条 161-200 行的引用是接受的（recipeAuthoringGate 无行数上限），recipeProductionContract.ts 的提示也没提 160 行上限。",
+      "failureScenario": "模型引用 `src/Big.swift:10-200`（门禁通过），事实的 provenanceRefs 指向它。adapter 静默把它排除出 provenance.evidenceRefs，若没有其它引用，Core readiness 在发布时报 provenance-missing / fact-ungrounded。日志里没有任何“哪条引用因为什么被丢弃”的记录，模型拿不到修复线索，人工排查只能读代码。readFileSync 的权限错误也同样被吞。违反仓库规则“跳过/降级必须有可定位的日志或诊断”。",
+      "suggestedFix": "readProjectSourceEvidence 返回 {evidence} | {rejected:{ref, reason:'format'|'outside-root'|'range-too-long'|'out-of-file'|'not-file'|'read-error', detail}}；prepareRecipeProductionItem 在结果里新增 profileEvidence.rejected 列表（内部接口，非公开面），authoring.ts 用 Logger.warn 记录，并在拒绝/readiness 提示中带上被丢弃的引用与原因；catch 改为 `catch (err: unknown)` 并记录错误码。同时在 RECIPE_PRODUCTION_PROFILE_PROMPT 中写明 160 行上限，或改用与门禁一致的范围规则。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U15-F5",
+      "file": "src/tools/runtime/handlers/memory.ts",
+      "line": 230,
+      "severity": "medium",
+      "category": "error-handling",
+      "title": "get_previous_evidence 把未接线、存储缺失和检索失败都报成“没有前序证据”",
+      "evidence": "memory.ts:230-236 `if (!ctx.memoryCoordinator?.searchEvidence) { return ok({ count: 0, items: [], message: `没有找到与 \"${query}\" 相关的前序证据。建议自行搜索。` }); }`；:238 调用 `searchEvidence`，而不是 MemoryCoordinator.ts:623 已有的 `searchEvidenceWithDiagnostics`。后者在 sessionStore 缺失时返回 degraded:true + MEMORY_EVIDENCE_STORE_MISSING，检索抛错时返回 ok:false + memory-evidence-search-failed；searchEvidence 只取 `.results`（MemoryCoordinator.ts:620），这些诊断全部丢失。availability.ts 让 get_previous_evidence 永远可用。",
+      "failureScenario": "多维度运行中 SessionStore 的 searchEvidence 抛错（或该运行没有接 SessionStore），模型调用 memory.get_previous_evidence 拿到 ok 的“没有找到…建议自行搜索”，以为前序维度没有相关证据，于是重复读取与搜索，甚至得出“项目中不存在该模式”的错误结论；工具结果和运行诊断上看不到降级（只有 coordinator 的一条 warn 日志），与 graph handler 坚持的“未接线不当成空”原则相反。",
+      "suggestedFix": "在 MemoryCoordinatorLike 增加可选的 searchEvidenceWithDiagnostics（属类型层改动，不是运行时绑定），handler 优先调用它：degraded/ok:false 时返回 ok 结果但带 _meta.degraded=true 与 diagnosticWarnings（沿用 MEMORY_EVIDENCE_* code），message 明确写“前序证据存储不可用/检索失败”；memoryCoordinator 缺失时返回 degraded + MEMORY_EVIDENCE_COORDINATOR_MISSING，或在 availability 中隐藏该 action。补 handler 级测试。宿主可见变化：降级时诊断如实标出；正常路径不变。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U15-F6",
+      "file": "src/tools/runtime/handlers/memory.ts",
+      "line": 168,
+      "severity": "low",
+      "category": "observability",
+      "title": "note_finding 在没有证据台账时“不校验直存”，降级只写在 evidence 文本里，没有诊断标记",
+      "evidence": "memory.ts:126-127 注释 `台账缺席（非维度场景）降级为不校验直存，降级显式标注。`；实际只有 :168-170 `resolvedLabels = `${refs.join('; ')} (unverified: no evidence ledger in this run)`;`，:195 `return ok(verified === undefined ? result : { ...result, verified });`——没有 _meta.degraded，也没有 diagnosticWarnings 或日志。",
+      "failureScenario": "宿主在没有 evidenceLedger 的运行里开放 note_finding：模型可以提交任意（包括伪造的）ref id，工具返回成功，运行诊断显示“未降级”。事后只能从 scratchpad 的 evidence 文本里发现“unverified”，按诊断/运行记录无法定位这类未校验写入。违反“降级必须有可定位的诊断事件”。",
+      "suggestedFix": "无台账分支返回 ok(result, { degraded: true, diagnosticWarnings: [{ code: 'MEMORY_FINDING_UNVERIFIED_NO_LEDGER', tool: 'memory', stage: 'note_finding', message }] })，并保持 verified 缺省语义不变。不改公开面。",
+      "confidence": "medium",
+      "scope": "local"
+    },
+    {
+      "id": "U15-F7",
+      "file": "src/tools/runtime/handlers/memory.ts",
+      "line": 120,
+      "severity": "low",
+      "category": "correctness",
+      "title": "note_finding 的 round 读自 schema 中不存在的模型参数，实际总是 0",
+      "evidence": "memory.ts:120 `const round = (params.round as number) || 0;`；registry.ts:568-592 的 note_finding schema 没有 round 字段；运行时轮次已在 ctx.runtime.iteration（kernel/context.ts:156）。ActiveContext.ts:483-488 把 round 写进 scratchpad，并经 toJSON（:794）持久化。",
+      "failureScenario": "所有通过工具记录的关键发现 round 都是 0（除非模型自行编造一个未声明的 round 参数，此时它反而成了模型可控输入）。scratchpad 序列化/恢复后无法按轮次判断发现的先后，后续若有消费者按 round 排序或衰减，会得到错误结果。",
+      "suggestedFix": "改为 `const round = typeof ctx.runtime?.iteration === 'number' ? ctx.runtime.iteration : 0;`，不再读 params.round。不改公开面。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U15-F8",
+      "file": "src/tools/runtime/handlers/recipeProductionAdapter.ts",
+      "line": 55,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "provenance.evidenceRefs 用未固定区域的 localeCompare 排序，进入 Core profileHash/documentSetHash",
+      "evidence": "recipeProductionAdapter.ts:54-58 `[...new Set(values.map(text).filter(Boolean))].sort((left, right) => left.localeCompare(right))`，结果作为 :227 的 evidenceRefs 与 :163 的 sourceFieldRefs。Core RecipeRetrieval.ts:610 的 normalizeProfile 用 distinctStrings 保留输入顺序，:228 `profileHash = stableHash(profile)` 依赖该顺序。今天的 158f9b1 把仓内规范哈希固定为 localeCompare(…, 'en')，但这一处未纳入。",
+      "failureScenario": "同一配方在不同区域设置的进程里（例如 LANG=C/POSIX 的守护进程与 zh_CN 的交互进程）重新 prepare 时，大小写或标点不同的引用排序可能不同，profileHash 与 documentSetHash 随之变化，导致向量索引把未变化的配方判为过期并重新嵌入。",
+      "suggestedFix": "依赖待定决定⑥（仓内规范哈希改码元序的迁移）：短期与 158f9b1 一致改为 localeCompare(right, 'en')；若决定⑥选择码元序，则改为 `left < right ? -1 : left > right ? 1 : 0`，并评估已持久化 profileHash 的迁移。加入 test/strict-canonical-locale.test.ts 的扫描范围。不改公开面。",
+      "confidence": "medium",
+      "scope": "cross-repo"
+    },
+    {
+      "id": "U15-F9",
+      "file": "src/tools/runtime/handlers/memory.ts",
+      "line": 198,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "noteFinding 字符串回执兼容分支在仓内与生产宿主都没有生产者",
+      "evidence": "memory.ts:198-214 normalizeNoteFindingResult 用 `!result.startsWith('⚠')` 解析字符串回执；kernel/registry.ts:269 `): MemoryNoteFindingResult | string;`。唯一实现 MemoryCoordinator.ts:406-444 只返回对象；../Alembic/lib/tools/ToolContextFactory.ts:125 直接转交 runtime.memoryCoordinator（即 Agent 的 MemoryCoordinator）；测试替身也都返回对象。",
+      "failureScenario": "目前没有运行时错误；但兼容分支用一个 emoji 前缀判断成功与否，任何以“⚠”开头的正常消息都会被当成失败。它还让 MemoryCoordinatorLike 契约看起来仍接受字符串，误导下一个实现者。",
+      "suggestedFix": "依赖决定③（单宿主假设与旧宿主兼容分支）：若确认单宿主，删除 normalizeNoteFindingResult 的字符串分支，并把 MemoryCoordinatorLike.noteFinding 收窄为只返回 MemoryNoteFindingResult（类型层公开契约收窄，需要同步宿主类型检查）；否则在兼容分支注明消费者与移除条件。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U15-F10",
+      "file": "src/tools/runtime/handlers/graph.ts",
+      "line": 65,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "codeEntityGraph.queryEntity/queryCallGraph/search 与 getMethodOverrides/getCategoryMap 读取器在唯一生产宿主上不存在",
+      "evidence": "graph.ts:65 `entities('queryEntity', [entity, 'class'])`、:73/:78 `entities('queryCallGraph', …)`、:81 `project('getMethodOverrides')`、:83 `project('getCategoryMap')`、:87 `entities('search', …)`。../Alembic/lib/tools/ProjectGraphPorts.ts:185-198 只提供 getOverview/getClassInfo/getProtocolInfo/getClassHierarchy/getCallers/getCallees/searchEntities 与 impactAnalysis。availability.ts:85-95 用同一组方法名判定可用性，因此 overrides/extensions 在生产中被隐藏。",
+      "failureScenario": "没有运行时错误（availability 会隐藏 overrides/extensions）；但这些分支只能被测试替身触发，维持了“两套宿主图谱接口”的假象，且直接导致 U15-F1 的误报。graph.ts、availability.ts、tool-system 测试三处需同步维护一份宿主并不存在的方法表。",
+      "suggestedFix": "依赖决定③：若确认单宿主，删除这些读取器与 overrides/extensions 两个 query type（registry 中的 enum 同步收窄，属模型可见 schema 变化），availability.ts 同步；改写依赖旧端口的测试。决定前至少在 queryReaders 旁用中文注释标明这些是旧宿主兼容入口、消费者和移除条件。",
+      "confidence": "high",
+      "scope": "cross-repo"
+    },
+    {
+      "id": "U15-F11",
+      "file": "src/tools/runtime/handlers/knowledge.ts",
+      "line": 8,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "applyStyleWaiver/isSoftAuthoringViolation 重导出无生产消费者",
+      "evidence": "knowledge.ts:1 注释 `原 handle 与 Core 风格规则重导出入口保持兼容`、:8 `export { applyStyleWaiver, isSoftAuthoringViolation } from '@alembic/core/knowledge';`。src 内唯一使用者 knowledge/authoring.ts:4-6 直接从 Core 导入；package.json exports 与 config/agent-public-api-signatures.json 都不包含 handlers 路径；../Alembic/lib 无引用。唯一消费者是 test/recipe-authoring-inprocess-flatten.test.ts:681-682 的同一引用断言。",
+      "failureScenario": "没有运行时影响；但 handler 入口多了一个无人使用的“兼容面”，测试也在守护这个无意义的路径，误导后续以为有外部消费者。",
+      "suggestedFix": "删除第 8 行重导出并更新文件头注释；测试改为断言 authoring.ts 不重复实现软规则（或直接删除该用例）。不改公开面（非导出子路径）。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U15-F12",
+      "file": "src/tools/runtime/handlers/recipeAuthoringGate.ts",
+      "line": 41,
+      "severity": "low",
+      "category": "doc-drift",
+      "title": "“逐字节复刻 host 侧 resolver”“gateway.create”等注释与当前实现和宿主拓扑不符",
+      "evidence": "recipeAuthoringGate.ts:24-25、:41-44 声称逐字节复刻 host 侧 createSourceRefResolver，:138 `与 host 侧 isInsideRoot 同实现`；但 :97-111 额外调用 resolveProjectPath 做符号链接越界判定，并把 evidence.filePath 换成 realpath，而 AlembicPlugin/lib/recipe-pipeline/curate/recipe-evidence-gate.ts:136-211 没有这一步。:150 仍写 `gateway.create（Core stage-3 UnifiedValidator）`，实际写路径是 createOrStage（上一轮台账已记为低优先陈旧文案，至今未改）。所谓 host-agent 路径指 AlembicPlugin，并不是唯一生产宿主 ../Alembic。",
+      "failureScenario": "维护者若按注释“保持逐字节一致”去同步 Plugin 实现，可能删掉 in-process 的符号链接越界防护；或误以为生产宿主另有一条同源门禁路径。",
+      "suggestedFix": "改注释：说明 in-process 在 Plugin 版基础上增加了符号链接越界判定，并返回 realpath；把 gateway.create 改为 recipeGateway.createOrStage；host-agent 路径的表述按决定③（单宿主假设）更新。纯注释，不改行为。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U15-F13",
+      "file": "src/tools/runtime/handlers/memory.ts",
+      "line": 130,
+      "severity": "low",
+      "category": "doc-drift",
+      "title": "M3 注释仍说 verified 需要 file+range，代码已放宽为“有 file 即 verified”",
+      "evidence": "memory.ts:130-132 `M3（VERIFY 机械化）：verified=至少一个引用解析到带 file+range 的条目（read 类采集）。全为 search/structure/terminal 类引用的发现是\"未核实线索\"`；同一函数 :148-155 `file 在场即 verified——per-file search 条目 … 与 read 条目都是可定位可复核证据`，代码 `if (entry.file) { verified = true; }`。",
+      "failureScenario": "读者按 :130 的注释理解配额规则，会以为 per-file search 条目不计入 verifiedFindingCount，与实际行为相反，调整 tracker 或 producer 时容易引入回归。",
+      "suggestedFix": "把 :130-132 改成与 :148-152 一致的判定（有文件归属的条目即 verified；无文件的 structure/graph/terminal 条目为未核实线索），删除重复描述。纯注释。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U15-F14",
+      "file": "src/tools/runtime/handlers/meta.ts",
+      "line": 120,
+      "severity": "low",
+      "category": "observability",
+      "title": "meta.review 在无 sessionStore 时返回无降级标记的成功，与 meta.plan 的处理不一致",
+      "evidence": "meta.ts:120-122 `if (!ctx.sessionStore) { return ok({ message: 'No session store — cannot review submissions' }); }`；同文件 :95-109 的 meta.plan 在同样条件下返回 degraded:true + META_PLAN_NOT_PERSISTED。",
+      "failureScenario": "嵌入式宿主不提供 sessionStore 时，meta.review 结果是一个没有 count 字段的普通成功；模型和运行诊断都无法区分“本会话没有提交”和“复查能力不可用”（生产宿主 ToolScopeResources 总是提供 sessionStore，因此只影响非生产宿主）。",
+      "suggestedFix": "无 sessionStore 时返回 ok({count:0, message}, { degraded: true, diagnosticWarnings: [{ code: 'META_REVIEW_STORE_MISSING', tool: 'meta', stage: 'meta.review', message }] })，或在 availability.ts 中按 sessionStore.recall 隐藏 meta.review。不改公开面。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U15-F15",
+      "file": "src/tools/runtime/handlers/recipeProductionAdapter.ts",
+      "line": 82,
+      "severity": "low",
+      "category": "duplication",
+      "title": "同一份“读取项目内 path:start-end 来源”逻辑有三套实现，越界判定和换行语义各不相同",
+      "evidence": "recipeProductionAdapter.ts:82-139（自行 realpath + startsWith 判定越界，按 '\\n' 切行并去掉末尾空行，最多 160 行）；recipeAuthoringGate.ts:46-136（isInsideRoot + resolveProjectPath，按 /\\r?\\n/ 切行，末尾空行算一行）；knowledge/sources.ts:18-60 readRefRangeCode（resolveProjectPath，按 '\\n' 切行）。三处的引用正则都是 `/^(.+?):(\\d+)(?:-(\\d+))?$/`。",
+      "failureScenario": "同一条引用在三处得到不同结论：U15-F3 的 CRLF 差异就是直接后果；另外以末尾换行结尾的文件，`path:N+1` 在门禁里有效（rangeText 为空行），在 adapter 中因 end>lines.length 被丢弃。任何一处修复都要手工同步另外两处。",
+      "suggestedFix": "在 handlers/knowledge/ 下抽一个共享的 readBoundedSourceRange(projectRoot, ref) → {ok, relative, realFile, start, end, lines} | {reason}，统一使用 resolveProjectPath 和 /\\r?\\n/ 去掉末尾空行的切分；门禁 resolver（需保持 Core 违规码与文案）、adapter 和片段修复提示都复用它。属内部重构，不改公开面。",
+      "confidence": "high",
+      "scope": "module"
+    }
+  ],
+  "crossFileNotes": [
+    "recipeAuthoringGate.ts 与 recipeProductionAdapter.ts 只服务 handlers/knowledge/*（sources.ts、authoring.ts、submissionResult.ts），却放在 handlers/ 顶层；与 knowledge/sources.ts 的 readRefRangeCode 一起构成三套来源引用读取（U15-F15）。建议整体下沉到 handlers/knowledge/，并同步 config/layer-contract.json 的 allowlist。",
+    "graph.ts 的 queryReaders 与 availability.ts 的 branches('graph','query','type',…) 是同一张方法表的两份拷贝，必须手工保持一致；可以把 (type → [{port, method}]) 抽成一个常量，供两处共用，删除旧宿主端口时（决定③）也只需改一处。",
+    "graph.overview/query 都声明 cache:'session'，而宿主 ProjectGraphPorts 每 30 秒追一次索引；同一会话里 code.write 之后的图查询可能命中过期的缓存结果（结果中 index.freshness 也是旧的）。这属于待定决定①（重复调用缓存去留，随图谱接线）的范围，本单元不单独提方案。",
+    "U15-F2/F3/F4 都落在“adapter 产出的 profile 能否通过 Core readiness”这条链上：门禁（validateAgainst）在提交时不检查 retrievalProfile 的事实接地，readiness 要到发布/生命周期才在 Core 跑，因此这些问题在提交时都是“成功”，到发布才失败。建议在提交阶段对 prepared.item 预跑一次 evaluateRecipeRetrievalReadiness，作为非阻断诊断回给模型（是否阻断属需求决定）。",
+    "memory.get_previous_evidence（U15-F5）与 graph.ts 对“未接线不当成空”的处理原则相反；availability.ts:174 的注释明确把该分支留给 handler 处理，但 handler 没有给出诊断。两处应统一为“能力缺失 → 隐藏或 degraded”。",
+    "MemoryCoordinatorLike（kernel/registry.ts）同时承载 string 兼容回执（U15-F9），且没有 searchEvidenceWithDiagnostics；收窄或扩展它都属于类型层公开契约变化，应与决定②（公开面收窄）、决定③一起处理。"
+  ]
+}

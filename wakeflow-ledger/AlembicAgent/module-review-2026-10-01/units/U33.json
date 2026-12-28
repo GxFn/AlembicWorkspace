@@ -1,0 +1,204 @@
+{
+  "unitId": "U33",
+  "moduleSummary": "U33 只有 src/agent/context/ContextWindow.ts（1435 行），已分段完整读完。文件分两块：一是 ContextWindow 类，负责 system/bootstrap 场景下的协议消息历史，包括追加、runtime nudge 替换、L1 截断/L2 合并/L3 读时折叠/L4 记忆摘要、投影视图、token 用量与配额、提交标题保留，以及读视图版本号；二是 limitToolResult，在工具结果进入历史之前做裁剪，并保护 [evidence] 尾注。生产链路是：宿主 DimensionRuntimeBuilder 调 SystemRunContextFactory.createContextWindow({isSystem:true})，再经 ContextWindowAdapter 交给 AgentRuntime 和 BudgetController。我在 scratchpad 里写了 vitest 探针，用真实代码复现了 5 个行为：(1) L4 成功后，后续 L3 折叠会把 L4 记忆摘要藏出投影；(2) L1 截断会切碎旧工具结果的 [evidence] 尾注，E-12 整条丢失；(3) provider 在 abort 时抛错，compactL4 返回 failed 但没有 cancelled；(4) sessionPressure=1 时 compactIfNeeded 只做到 L1；(5) compactForProviderInputBudget 在没有任何变化时每次调用仍报 level=3，并重复写日志和 compactionLog。test/ContextWindow.test.ts 与 test/BudgetController.test.ts 共 47 条用例当前全部通过（第一次运行时 Core dist 正被另一个窗口重建，出现过一次暂时性的模块缺失，重跑后通过）。",
+  "files": [
+    {
+      "path": "src/agent/context/ContextWindow.ts",
+      "readCompletely": true,
+      "lines": 1435,
+      "responsibility": "拥有 system 场景 Agent 循环的协议消息历史（ContextMessage[]）及其压缩：追加 user/assistant/tool/nudge 消息；L1 头尾截断旧工具结果，L2 合并连续同角色文本，L3 设置读时折叠阈值，L4 用 LLM 摘要替换历史；产出投影视图、token 估算、动态工具结果配额，以及 readViewRevision 读视图版本号；跨压缩与跨阶段保留已确认持久化的 knowledge.submit 标题。同文件导出的 limitToolResult 负责在工具结果入历史前按配额裁剪，并保住 [evidence] 尾注。它不拥有：session 预算决策与 L4 触发时机（BudgetController）、L4 记忆包内容（l4MemoryPackage.ts）、工具准入与持久化裁决（tools/runtime）、对话场景历史（SimpleArrayAdapter/ConversationStore）。",
+      "interface": [
+        {
+          "name": "ContextMessage",
+          "kind": "interface (type export)",
+          "contract": "统一消息：role 为 user/assistant/tool；content；reasoningContent（DeepSeek V4 推理内容，需回传）；continuation（LlmContinuation）；toolCalls；toolCallId；name；metadata.kind 为 l4_memory_summary 或 runtime_nudge；metadata.persistedSubmission 是 runtime 确认的持久化事实。"
+        },
+        {
+          "name": "CompactionConfig",
+          "kind": "interface (type export)",
+          "contract": "thresholds 是 [L0..L4] 五个用量比例阈值（L0 实际未被读取），enableL4LLM 只影响 needsL4Compaction()，compactL4 本身不检查它。"
+        },
+        {
+          "name": "ProviderInputBudgetOptions / ProviderInputBudgetResult",
+          "kind": "interface (type export)",
+          "contract": "options 为 maxProjectedMessages（默认 44）、maxProjectedTokens（默认 16000）、reason、stageProfile。result 报告压缩前后的投影消息数与 token、level、reason 和 removed。没有任何字段表示“压缩后仍超预算”。"
+        },
+        {
+          "name": "ContextWindow",
+          "kind": "class",
+          "contract": "constructor(tokenBudget=24000, compactionConfig?)。追加类方法：appendUserMessage / appendUserNudge（先删除旧 runtime_nudge，并同步平移 L3 边界）/ appendAssistantWithToolCalls（knowledge.submit 参数改写为紧凑摘要，reasoningContent 至少存成 ''）/ appendToolResult / appendAssistantText。压缩类：compactIfNeeded() 同步执行 L1→L2→L3，返回 {level, removed}；L3 边界不变时仍返回 level 3。compactForProviderInputBudget(opts) 超出阶段预算时无条件跑 L1+L2+L3。needsL4Compaction() 读 enableL4LLM 和 t4。async compactL4(aiProvider,{memoryPackage,abortSignal}) 不抛错：成功返回 removed>0；预先 abort 或调用后 abort 返回 failed+cancelled；上下文变化返回 failed 且 validationMissing=['context_changed']；校验失败返回 failed 和 validationMissing；provider 抛错（包括 abort 抛错）只返回 failed。读取类：toMessages() 返回原始引用，可变；toProjectedMessages() 在折叠生效时返回新数组，否则返回原始引用；estimateTokens / estimateProjectedTokens / tokenCount 都按投影计；estimateRetainedTokens 只用于诊断；getTokenUsageRatio；estimateFullContextTokens；getToolResultQuota() 有五档配额，取投影用量与 sessionPressure 的较大值；setSessionPressure 把值夹到 0..1；getCompactionLog / getCompactedSubmits 返回副本。重置类：resetToPromptOnly（保留首条）、resetForNewStage（清空全部，但保留 compactedSubmits）。静态成员：MODEL_CONTEXT_WINDOWS 正则表、resolveTokenBudget(modelName,{isSystem,provider})。readViewRevision 只增不减。"
+        },
+        {
+          "name": "limitToolResult",
+          "kind": "function",
+          "contract": "(toolName, result: unknown, quota{maxChars?, maxMatches?}) → string。如果字符串结果以 [evidence] 单行尾注结尾，先摘下尾注（封顶 800 字），正文按 max(200, maxChars - 尾注长度) 裁剪后再接回。knowledge 工具纯头截断到 500 字；code 工具的 'N matches' 文本、V1 结构化搜索、batch、文件内容各有分支；其他工具 JSON 化后头尾截断。不抛错（JSON.stringify 遇到循环引用除外）。"
+        }
+      ],
+      "consumers": [
+        "src/agent/context/index.ts（再导出 ContextWindow 和 limitToolResult，经 src/index.ts 进入根 facade，属于冻结的公开面）",
+        "src/agent/service/SystemRunContextFactory.ts（createContextWindow：resolveTokenBudget(model,{isSystem}) 后 new ContextWindow(budget)，没有传 provider 和 compactionConfig）",
+        "src/agent/runtime/MessageAdapter.ts（ContextWindowAdapter 委托全部消息操作；formatToolResult 调 limitToolResult）",
+        "src/agent/runtime/toolReceipt.ts（projectToolReceipt 调 limitToolResult，并据此判断 code.read 是否让读视图失效）",
+        "src/agent/runtime/BudgetController.ts（setSessionPressure、compactIfNeeded、needsL4Compaction、compactL4、getToolResultQuota、estimateFullContextTokens）",
+        "src/agent/runtime/AgentRuntime.ts（经 ctx.messages 调 compactForProviderInputBudget、toProjectedMessages、appendUserNudge、resetToPromptOnly；L4 记忆包取 toProjectedMessages）",
+        "src/agent/runtime/LoopContext.ts（readViewRevision）",
+        "src/agent/strategies/PipelineStrategy.ts（鸭子类型调用 resetForNewStage 和 tokenCount）",
+        "../Alembic/lib/recipe-pipeline/generate/execution/DimensionRuntimeBuilder.ts:221（宿主用 systemRunContextFactory.createContextWindow({isSystem:true}) 创建实例，并读 contextWindow.tokenBudget 计算 analyst 预算）"
+      ],
+      "dependencies": [
+        "#ai/contracts.js（LlmContinuation 类型）",
+        "#ai/registry/ModelRegistry.js（getModelRegistry，用于解析上下文窗口）",
+        "@alembic/core/logging（Logger）",
+        "#shared/observers.js（observeSafely：日志失败不外抛）",
+        "../../shared/tokenUtils.js（estimateTokensFast；这里用了相对路径，没有用 #shared 别名）",
+        "../utils/toolOutcomes.js（isPersistedSubmission）",
+        "./l4MemoryPackage.js（L4 记忆包的构建、渲染、格式化与校验）",
+        "process.env.ALEMBIC_AI_PROVIDER（resolveTokenBudget 在没有 provider 参数时读取）"
+      ],
+      "failureHandling": "日志统一经 observeSafely 包装，logger 出错不影响主流程。compactL4 不向外抛错：调用前和调用后都检查 abort，返回 cancelled；生成期间上下文变化（版本号或 JSON 快照不同）时丢弃摘要；摘要校验失败时保留原历史并返回 validationMissing；provider 抛出的任何异常都只归为 failed，不区分 abort（见 U33-F3）。line 545 的 JSON.stringify 在 try 之外，序列化异常会直接抛给 BudgetController 的 catch。提交回执解析时，SyntaxError 静默视为未确认，其他异常写 warn 日志。L1/L2/L3 都是同步、幂等的；L3 边界不变时短路，不写日志。compactForProviderInputBudget 压缩后仍超预算时没有任何告警或结果字段（见 U33-F5）。resolveTokenBudget 回退到正则表或默认 32000 时没有日志（见 U33-F8）。",
+      "testCoverage": "test/ContextWindow.test.ts 覆盖：L4 记忆包输入与摘要校验、调用后 abort 丢弃结果（provider 正常 resolve 的情形）、nudge 替换与 L2 原子性、跨阶段只保留已确认的提交、provider-input budget 折叠、knowledge.submit 参数紧凑化、L1 头尾幂等、limitToolResult 头尾截断与证据尾注、回执边界、投影口径的配额恢复、L3 不重复折叠、needsL4Compaction 按投影判断。test/BudgetController.test.ts 用真实 ContextWindow 覆盖 L4 请求与冷却；native-provider-sdk、mining-e2e-pipeline、AgentRuntime、pipeline-context-projection 有间接覆盖。缺口：L4 之后再做 L3 折叠时摘要是否可见；L1 截断带 [evidence] 尾注的旧结果；provider 在 abort 时抛错的分类；sessionPressure 驱动的逐级升级；compactForProviderInputBudget 在无变化或仍超预算时的日志与结果；resolveTokenBudget 走 registry、env='auto' 和正则回退的分支；limitSearchResult 和 limitFileContent 对象路径中的单行超长内容。",
+      "layerFit": "放在 agent/context 合适：消息历史、压缩和投影是 Agent runtime 职责，依赖 ai（registry、contracts）和 shared，符合 agent → ai/shared 的分层。limitToolResult 及其 V1 搜索/文件结构裁剪属于“工具结果归一化”，与窗口状态无关，放在同一文件只是历史原因；它被 MessageAdapter 和 toolReceipt 两处使用，可以考虑拆到 agent/runtime 或 agent/context 下的独立模块（要保持公开导出名不变）。MODEL_CONTEXT_WINDOWS 与 ModelRegistry 存在重复数据源（见 U33-F8）。",
+      "verdict": "minor-issues"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U33-F1",
+      "file": "src/agent/context/ContextWindow.ts",
+      "line": 787,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "L4 记忆摘要位于 index 1，会被后续 L3 折叠归入 collapsedRegion，从投影视图中消失",
+      "evidence": "L4 成功后 609-620 把历史改写成 `this.#messages = [this.#messages[0], { role: 'user', content: formatL4MemorySummary(...), metadata: { kind: 'l4_memory_summary', ... } }]` 并设置 `this.#collapseThreshold = -1`；toProjectedMessages 787 行 `const collapsedRegion = this.#messages.slice(1, this.#collapseThreshold);`，797-801 行返回 `[this.#messages[0], { role: 'user', content: summaryParts.join('\\n') }, ...this.#messages.slice(this.#collapseThreshold)]`，没有对 metadata.kind === 'l4_memory_summary' 做任何保留。探针结果：L4 后追加 4 轮，再调 compactForProviderInputBudget，投影变成 ['user:goal','user:[Collapsed: 2 tool rounds, 2 results]', ...]，L4 摘要不见了。",
+      "failureScenario": "宿主设置 ALEMBIC_AGENT_ENABLE_L4_COMPACTION=1，BudgetController 在激进 session 压力下执行 L4，L4 成功并把早期发现、phase 和证据路径压成记忆摘要。接下来 analyze/record/produce 阶段每次 LLM 调用前都会跑 compactForProviderInputBudget（AgentRuntime 1119 行；produce 阶段 maxProjectedMessages=20），新轮次一超过 2 轮就触发 L3，摘要落进折叠区，模型只看到“[Collapsed: N tool rounds…]”。L4 花 token 保下来的记忆实际丢失，随后的 note_finding/产出会缺少早期证据，而 removed>0 的 L4 结果和日志让人以为记忆还在。",
+      "suggestedFix": "在 toProjectedMessages 中把折叠区内 metadata.kind === 'l4_memory_summary' 的消息原样保留，放在 messages[0] 之后、折叠摘要之前（例如 `const pinned = collapsedRegion.filter(m => m.metadata?.kind === 'l4_memory_summary')`），并且不计入 toolRounds/toolResults。或者在 #compactL3Collapse 中让 L4 摘要所在位置不参与折叠。estimateTokens 读的是投影，会自动同步。补一条“L4 → 追加轮次 → L3 → 投影仍含摘要”的回归测试。不改变公开签名；宿主可见变化是：开启 L4 时模型继续看到记忆摘要。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U33-F2",
+      "file": "src/agent/context/ContextWindow.ts",
+      "line": 659,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "L1 截断旧工具结果时不保护 [evidence] 尾注，台账 ID 被切碎或整条丢失",
+      "evidence": "656-660 行：`if (msg.role === 'tool' && msg.content && msg.content.length > TRUNCATE_THRESHOLD) { msg.content = snipHeadTail(msg.content, TRUNCATE_TO, L1_SNIP_MARKER_TAG); ... }`，TRUNCATE_TO=500，尾部只剩约 45 字。同文件 1234-1239 行注释写明 `[evidence] E-n=file:range 尾注是模型引用台账的唯一投递通道 … 尾注整段被吞 … findings 全 unverified → 产出坍缩`，并在 limitToolResult 用 EVIDENCE_TAIL_RE 做了保护，但 #compactL1 没有复用。探针：带 `[evidence] E-12=...; E-13=src/agent/context/ContextWindow.ts:1-50` 的 5105 字结果经 L1 后尾部只剩 `\\n E-13=src/agent/context/ContextWindow.ts:1-50`，`[evidence]` 前缀和 E-12 都没了。",
+      "failureScenario": "扫描时 code.read 结果通常在 2000 字以上（正常档配额 6000），尾部带 E-n 台账标注。投影用量达到 0.55，或 sessionPressure*0.8 达到 0.55，或进入 provider-input budget 阶段时，L1 会把最后一轮之前的所有大结果截到 500 字。模型进入 RECORD 阶段要为早期读取的文件写 note_finding 时，已经看不到 E-12 这类 ID，只能看到无前缀的残片。结果是模型乱引 ID 被 memory.ts 拒收，或者要额外调用 evidence.search 补救，增加轮次。这正是 F1 修复要防的产出坍缩路径，只是换成了 L1 这个入口。",
+      "suggestedFix": "在 #compactL1 中复用 EVIDENCE_TAIL_RE：先摘下尾注（同样封顶 800 字），正文按 Math.max(200, TRUNCATE_TO - annotation.length) 调 snipHeadTail，再接回尾注。截断后长度不超过 200+800+marker，仍低于 TRUNCATE_THRESHOLD=2000，跨周期幂等不受影响。最好把“摘尾注、截正文、接回”抽成 limitToolResult 与 L1 共用的辅助函数。补一条 L1 + 尾注的回归用例。不改公开面；宿主可见变化是：旧轮次结果保留完整的证据标注。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U33-F3",
+      "file": "src/agent/context/ContextWindow.ts",
+      "line": 630,
+      "severity": "medium",
+      "category": "cancellation-timeout",
+      "title": "compactL4 遇到 provider 因 abort 抛错时只返回 failed，不标 cancelled，取消被归类为 L4 失败",
+      "evidence": "630-636 行：`} catch (err: unknown) { this.#log('warn', `[ContextWindow] L4 auto-compact failed: ...`); return { level: 4, removed: 0, failed: true }; }`，没有检查 opts.abortSignal?.aborted。只有 566 行“provider 正常 resolve 之后才发现 abort”的分支会返回 cancelled。探针：provider 在调用中 abort 并抛出 AbortError，结果是 `{\"level\":4,\"removed\":0,\"failed\":true}`。BudgetController 315-321 行据此执行 `this.#l4FailureCount++`，并写 'L4 compaction failed; cooling down' 日志；335-339 行 `hardStop = l4Result.failed && !l4Result.cancelled && ...` 可能再写一条 'hard-stopping current run' 告警，并返回 reason='l4_compaction_failed_budget_exhausted'。",
+      "failureScenario": "大多数 SDK 收到 abortSignal 后会直接 reject AbortError，所以中途取消 L4 时走的就是这个 catch 分支。当前 AgentRuntime 1068 行会再查一次 ctx.abortSignal?.aborted 并按取消处理，主路径结论没有错。但 ContextWindow 和 BudgetController 的日志与失败计数把一次用户取消记成了“L4 失败 / 预算耗尽硬停”，排障时会被误导。直接调用 compactL4 的其他调用方（公开 API）或不复查 signal 的调用方，会把取消当作摘要失败处理，触发冷却或硬停。",
+      "suggestedFix": "在 catch 中先判断 `if (opts.abortSignal?.aborted) { this.#log('warn','[ContextWindow] L4 compact cancelled during generation'); return { level: 4, removed: 0, failed: true, cancelled: true }; }`，必要时再辅以 err 是否为 AbortError 的类型守卫，其余情况维持 failed。BudgetController 不需要改动，会自动走 cancelled 分支。补一条“provider 在 abort 时抛错”的用例（现有 330 行用例只覆盖 resolve 后 abort）。返回类型已经有 cancelled 字段，公开面不变。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U33-F4",
+      "file": "src/agent/context/ContextWindow.ts",
+      "line": 409,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "compactIfNeeded 入口用 session 压力融合后的用量，逐级升级时又只看投影用量，session 压力最多只能推动 L1",
+      "evidence": "401 行：`let usage = Math.max(this.getTokenUsageRatio(), this.#sessionPressure * 0.8);` 用于入口判断。L1 之后 409 行：`usage = this.getTokenUsageRatio();`，L2 之后 417 行同样只取投影比例，融合值被丢弃。398-400 行的注释称融合 session 压力是为了“主动压缩以减少每轮 input token”。探针：tokenBudget=100000、投影比例 0.014、setSessionPressure(1)（融合值 0.8，已越过 t2=0.7），compactIfNeeded 返回 `{\"level\":1,\"removed\":0}`，L2 没有执行。",
+      "failureScenario": "大窗口模型（预算 36000/48000）跑长维度时，session 累计输入已到 90% 以上，但单次投影只占预算 20-40%。BudgetController.#runExtraCompaction 日志写着“激进压缩”，实际每轮只截断 >2000 字的旧工具结果，L2 合并和 L3 折叠不会因为 session 压力发生。每轮仍然发送完整历史，session 输入继续增长；默认 L4 关闭，session 预算也不做终止，于是 token 浪费持续到 maxIterations 或超时。日志与 level 让人以为已经升级压缩。",
+      "suggestedFix": "明确语义后二选一。(a) 逐级判断时继续使用融合用量：`usage = Math.max(this.getTokenUsageRatio(), this.#sessionPressure * 0.8)`，让 session 压力能推进到 L2/L3。会改变宿主可见的压缩强度，需要先跑 mining-e2e 回归。(b) 如果有意只让 session 压力触发 L1，就改注释，并在 BudgetController 的激进路径日志中如实写出实际等级。无论哪种都补一条用例。公开签名不变。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U33-F5",
+      "file": "src/agent/context/ContextWindow.ts",
+      "line": 466,
+      "severity": "medium",
+      "category": "observability",
+      "title": "compactForProviderInputBudget 无论是否有变化都报 level=3，每次调用都重复写日志和 compactionLog；压缩后仍超预算也没有信号",
+      "evidence": "#compactL1 674 行、#compactL2Merge 726 行、#compactL3Collapse 748 行都无条件返回各自的 level，即使 removed=0、边界没动。461 行 `const level = Math.max(l1.level, l2.level, l3.level);` 因此恒为 3。466-476 行 `if (level > 0) { this.#compactionLog.push(...); this.#log('info', `[ContextWindow] provider input budget compact: ...`) }` 每次都会执行。探针：连续两次调用都返回 level 3、removed 0，compactionLog 新增两条 'projected 493->493 tokens, 6->6 messages'。函数也不比较 after 与 maxProjected*，结果里没有“仍超预算”字段。",
+      "failureScenario": "produce 阶段 maxProjectedMessages=20、maxProjectedTokens=12000（llmInput.ts:57）。最近两轮都是多工具并行或大文件读取时，L3 保留两轮后投影仍然超限，于是每次 LLM 调用都打一条 info 级的“provider input budget compact … X->X”，向 compactionLog 追加一条（该数组在生产中只写不读，只增长），并通过 inputProjection 把 level=3 写进 PCV 输入装配证据。排障时既看不出这一轮到底有没有变化，也看不出阶段预算已经守不住、实际发给 provider 的输入仍然超标（这正是降级状态，按仓库规则应有明确诊断）。",
+      "suggestedFix": "以 `changed = l1.removed + l2.removed > 0 || 折叠边界前移` 作为是否写日志和 compactionLog 的条件（可让 #compactL3Collapse 返回 moved 标记）。压缩后如果 afterMessageCount > maxProjectedMessages 或 afterProjectedTokens > maxProjectedTokens，写一条 warn（带 stageProfile 和差额），并在结果中增加可选字段如 `stillOverBudget: true`，供 AgentRuntime/PCV 记录。新增字段是对公开类型 ProviderInputBudgetResult 的追加，不影响运行时绑定。level 的“折叠态仍报 L3”语义可以保留（ContextWindow.test.ts:891 依赖它），但日志只在有变化时写。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U33-F6",
+      "file": "src/agent/context/ContextWindow.ts",
+      "line": 493,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "CompactionConfig.enableL4LLM 宣称控制 L4，但只影响 needsL4Compaction；compactL4 不检查它，实际开关在 BudgetController 的环境变量",
+      "evidence": "112-113 行：`/** Whether to enable L4 LLM-based summary (scan pipelines may disable) */ enableL4LLM?: boolean;`。493-496 行 needsL4Compaction 读取 `this.#enableL4LLM`；504 行 compactL4 全程没有读 #enableL4LLM。BudgetController 156-157 行用 `config.enableL4Compaction ?? process.env.ALEMBIC_AGENT_ENABLE_L4_COMPACTION === '1'`，在 242-244 行的激进 session 压力路径中直接 `#requestL4IfReady`，不经过 needsL4Compaction。生产中 SystemRunContextFactory 从不传 compactionConfig，所以 enableL4LLM 恒为 false。",
+      "failureScenario": "某个 pipeline 照文档传入 `{ enableL4LLM: false }` 想禁用 L4，但宿主环境开着 ALEMBIC_AGENT_ENABLE_L4_COMPACTION=1。session 压力超过 90% 时 BudgetController 仍会执行 L4 摘要，替换整段历史，并且与 U33-F1 叠加。反过来，开启 env 时窗口阈值路径（needsL4Compaction）又永远为 false，只剩 session 压力一条触发路径。两个开关的语义没有一处说明清楚。",
+      "suggestedFix": "收敛成一个开关：要么让 compactL4 在 !#enableL4LLM 时短路并写日志（返回 failed+validationMissing:['l4_disabled'] 或 removed 0），由 BudgetController 把自身开关传进 ContextWindow；要么删掉 enableL4LLM，改由 BudgetController 统一负责并更新注释。CompactionConfig 是导出类型，删字段属于公开面变更，取决于待定决定②（公开面收窄）；只加短路不改公开面。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U33-F7",
+      "file": "src/agent/context/ContextWindow.ts",
+      "line": 220,
+      "severity": "low",
+      "category": "doc-drift",
+      "title": "多处注释与代码不符：resolveTokenBudget 档位、L0 阈值、设计不变量 3/4、tokenBudget 默认说明",
+      "evidence": "220-225 行的注释写“≥400k: 预算 48000 … 微窗口: 预算 = 窗口 × 0.7”，而 258-268 行的代码是 `isSystem ? 48_000 : 36_000` / `32_000 : 24_000` / `24_000 : 20_000` / `14_000 : 12_000` / `contextSize * (isSystem ? 0.75 : 0.65)`。384 行写“L0 (≥0.40): Budget Reduction — getToolResultQuota 降档”，但 getToolResultQuota 909 行第一档在 0.5，且 thresholds[0] 在整个文件中从未被读取（397 行 `const [, t1, t2, t3]`）。14 行不变量写“每次 AI 调用前自动压缩到 TOKEN_BUDGET 以内”，但 L3 无论如何都保留最近两轮，不保证落到预算内。15 行写“不通过追加 user 消息来控制 AI 行为”，而 294-309 行的 appendUserNudge 正是用 user 消息引导 AI。",
+      "failureScenario": "维护者按注释调整 thresholds[0] 或 CompactionConfig.thresholds，以为能改变 L0 配额降档，实际没有效果；或按 resolveTokenBudget 注释推算非 system 场景预算，得到错误数值并据此调宿主的 computeAnalystBudget。",
+      "suggestedFix": "按代码更新注释：列出 isSystem 与非 system 两套档位、0.75/0.65 系数；说明 getToolResultQuota 的阶梯与 thresholds 无关，并删除 L0 0.40 的描述，或者让 getToolResultQuota 真正读 t0；不变量 3 改为“尽量压缩，L3 至少保留最近两轮”；不变量 4 改为“runtime nudge 是唯一的引导消息，只保留一条”。纯文档修改，不影响行为。若要删除 thresholds 第 0 位，属于公开类型变更。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U33-F8",
+      "file": "src/agent/context/ContextWindow.ts",
+      "line": 242,
+      "severity": "low",
+      "category": "duplication",
+      "title": "resolveTokenBudget 从环境变量取 provider（可能是 'auto' 或别名），工厂不传真实 provider，registry 查找落空后静默回退到重复的正则表",
+      "evidence": "242-243 行：`const providerHint = provider || process.env.ALEMBIC_AI_PROVIDER || ''; const regDef = providerHint ? registry.resolve(providerHint, modelName) : undefined;`，回退分支 247-252 行遍历 `ContextWindow.MODEL_CONTEXT_WINDOWS`，没有任何日志。SystemRunContextFactory.ts:31 调用 `ContextWindow.resolveTokenBudget(modelName, opts)`，opts 只有 isSystem，而 AiProvider 上本来就有与 registry 一致的 `name`（'google'/'openai'/'claude'/'deepseek'/'ollama'）。ModelRegistry.ts:5/96 自称“替代 ContextWindow.MODEL_CONTEXT_WINDOWS”。configuration.ts:229 允许 ALEMBIC_AI_PROVIDER='auto'，也允许经 canonicalProvider 归一的别名。",
+      "failureScenario": "宿主环境变量 ALEMBIC_AI_PROVIDER=auto，或主 provider 缺 key 后自动回退到另一个 provider：registry.resolve('auto', model) 返回 undefined，改走正则表；新模型不在正则表时取默认 32000，预算降到 14000。宿主 DimensionRuntimeBuilder 用这个 tokenBudget 计算 analyst 预算，结果与 registry 声明的上下文窗口不一致，日志里也看不到走了哪条路径。两份模型窗口数据还需要同步维护。",
+      "suggestedFix": "SystemRunContextFactory.createContextWindow 改为传 `provider: this.#aiProvider?.name`（需要把 Pick 扩成 'model'|'name'），属于另一个单元的代码。resolveTokenBudget 在回退到正则表或默认 32000 时写 info/warn 日志，注明 providerHint、modelName 和所选路径。长期删除 MODEL_CONTEXT_WINDOWS（它是导出类的静态成员，属于公开面），取决于待定决定②（公开面收窄）。前两步不改公开面。",
+      "confidence": "medium",
+      "scope": "public-api"
+    },
+    {
+      "id": "U33-F9",
+      "file": "src/agent/context/ContextWindow.ts",
+      "line": 1199,
+      "severity": "low",
+      "category": "correctness",
+      "title": "snipHeadTail 在收缩 safeTail/keepHead 之前就计算 omitted，审计 marker 中的省略字数偏小",
+      "evidence": "1199 行 `const omitted = text.length - keepHead - keepTail;`，1201 行把它写进 marker。随后 1204-1213 行可能缩小 safeTail 和 keepHead，但 omitted 不再更新。探针：5105 字、budget 500 时 marker 写“4630 of 5105 chars omitted”，实际保留 400+45，省略 4660。",
+      "failureScenario": "注释说 marker 中的省略数用于审计。排查截断导致的证据或结论缺失时，按 marker 推算出的保留量与实际不符；budget 越小偏差越大（最多偏差 keepTail + 部分 keepHead）。",
+      "suggestedFix": "收缩完成后，用最终的 keepHead/safeTail 重新生成 marker；marker 长度变化可能需要再收敛一次（可以循环到 overflow ≤ 0，或者预留数字最大位数）。只改 marker 文本，不改公开面；需要同步更新依赖 marker 文本的测试。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U33-F10",
+      "file": "src/agent/context/ContextWindow.ts",
+      "line": 1318,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "limitSearchResult 的字符串和非对象分支不可达，最终截断仍是纯头 substring（产出非法 JSON）；limitFileContent 对象路径遇到单行超长内容时正文全部丢失",
+      "evidence": "limitSearchResult 只在 1295 行、result 是带 matches 的对象时被调用，所以 1318-1324 行的 `typeof result === 'string'` 和 `!result || typeof result !== 'object'` 分支永远不会执行。1352-1353 行 `return `${str.substring(0, maxChars)}\\n... [truncated]`` 是纯头截断，与同文件 A-1b 改成头尾截断的其余分支不一致，还会切坏 JSON、丢掉末尾的 _note/total。limitFileContent 1416-1429 行按整行累积 head/tail，单行长度超过 headBudget 时第一行就 break，head 和 tail 都为空，content 只剩 marker。",
+      "failureScenario": "这两条对象路径只在工具返回非 envelope 的 V1 结构化对象时才会走到（MessageAdapter.formatToolResult 和 toolReceipt 会优先取 envelope.text），当前生产中基本不可达。如果某个旧宿主或新工具返回 {content: '<单行压缩 JS/JSON>'}，模型看到的文件内容会是空的；返回大 matches 对象时，模型拿到的是被截断的半个 JSON。",
+      "suggestedFix": "删除 limitSearchResult 中不可达的两个分支；最终截断改用 snipHeadTail(str, maxChars, LIMIT_SNIP_MARKER_TAG)，与其他分支一致。limitFileContent 在 head 为空时退化为 snipHeadTail 字符级头尾截断。如果确认 V1 结构化路径已无生产来源，可以整体登记删除（需扫描、给出替代入口并补测试，按仓库删除规则执行；与待定决定③“旧宿主兼容分支”相关）。不影响公开面（均为模块私有函数）。",
+      "confidence": "medium",
+      "scope": "local"
+    }
+  ],
+  "crossFileNotes": [
+    "L4 有两个开关：ContextWindow 的 CompactionConfig.enableL4LLM 只影响 needsL4Compaction，BudgetController 的 enableL4Compaction（env ALEMBIC_AGENT_ENABLE_L4_COMPACTION）才决定是否真正请求 L4，而且激进 session 路径绕过 needsL4Compaction（U33-F6）。应在 BudgetController 和 ContextWindow 之间收敛成一个开关。",
+    "证据尾注保护只在 limitToolResult 入口生效；ContextWindow L1 截断（U33-F2）和 L3 折叠都会让旧轮次的 E-n 台账 ID 从投影中消失。L3 折叠摘要只汇报轮次数和提交标题，不带证据 ID。是否在折叠摘要中保留“被折叠区域的 evidence ID 清单”属于范围扩展，需要先与 EvidenceCapture/memory.ts（note_finding 校验）的负责单元一起判断，并对照原始需求授权。",
+    "ContextWindow.resolveTokenBudget 与 ai/registry/ModelRegistry 维护两份模型上下文窗口数据；SystemRunContextFactory（另一单元）没有把 AiProvider.name 传进来，导致 registry 优先的设计在 env=auto 或回退 provider 时失效（U33-F8）。",
+    "MessageAdapter 基类的 compactForProviderInputBudget 默认实现（MessageAdapter.ts:146-160）返回 beforeProjectedTokens:0，与 ContextWindow 版本的口径不一致；SimpleArrayAdapter 场景下 PCV 输入投影证据的 token 为 0。建议在审阅 MessageAdapter 的单元中确认。",
+    "limitToolResult 和 V1 搜索/文件裁剪是工具结果归一化逻辑，与 ContextWindow 状态无关，可以拆成独立模块（导出名保持不变），由 MessageAdapter.formatToolResult 和 toolReceipt.projectToolReceipt 共用。拆分时可同时把 L1 的尾注保护抽成共享辅助函数。",
+    "toMessages() 返回内部数组的可变引用，L1 也会原地改写 msg.content。compactL4 用 JSON 快照加 readViewRevision 双重比对来防外部修改，说明这一可变公开面已经带来防御成本；收窄或改为只读视图取决于待定决定②。"
+  ]
+}

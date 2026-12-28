@@ -1,0 +1,631 @@
+{
+  "schemaVersion": 1,
+  "baseline": "5410711c7db0724668dc1d9a46280fa244b3fb7b",
+  "readOnlyPhaseCompleted": true,
+  "scope": {
+    "sourceFiles": 15,
+    "sourceLinesAtBaseline": 3076,
+    "repo": "AlembicAgent",
+    "branch": "main",
+    "coreReadOnlyHead": "9b9e397a906d61e9ba2eaae4c684e441db56fb2b",
+    "mainReadOnlyHead": "b4758d991c906d157188c71d55b0f75643d7191d",
+    "noBuild": true,
+    "noCommit": true,
+    "noExternalService": true,
+    "noWakeflowState": true
+  },
+  "files": [
+    {
+      "path": "src/tools/runtime/handlers/knowledge.ts",
+      "reviewed": true,
+      "reviewDepth": "全文+定向实际消费者/测试",
+      "baselineLineCount": 33,
+      "role": "统一五动作分派及最早取消检查，重导出Core风格豁免兼容面。",
+      "consumers": [
+        "src/tools/runtime/registry.ts knowledge actions",
+        "test/tool-system.test.ts真实ToolRouterAdapter链"
+      ],
+      "cleanup": [
+        "保留小型分派入口；无新业务规则，不把查询/管理/提交重新合成大handler。"
+      ],
+      "findings": [],
+      "baselineSha256": "b567126f47b70ab3d56cceafa800364b3377cd2619918b70edfa75742c682658",
+      "currentSha256": "b567126f47b70ab3d56cceafa800364b3377cd2619918b70edfa75742c682658"
+    },
+    {
+      "path": "src/tools/runtime/handlers/knowledge/contracts.ts",
+      "reviewed": true,
+      "reviewDepth": "全文+定向实际消费者/测试",
+      "baselineLineCount": 37,
+      "role": "Core production port别名、source常量、维度输入和旧组合知识端口兼容类型。",
+      "consumers": [
+        "knowledge/input.ts",
+        "knowledge/submission.ts",
+        "knowledge/management.ts",
+        "knowledge/queries.ts"
+      ],
+      "cleanup": [
+        "RecipeGatewayLike直接使用Core公开RecipeProductionPort；旧KnowledgeRepoLike无新运行时消费，但其Promise<void>签名不可未经迁移改宽。"
+      ],
+      "findings": [],
+      "baselineSha256": "2bbcf2cf30499cfa2a9b5b4de388ee37ec37d3ff87566d7192218183bf3ba726",
+      "currentSha256": "2bbcf2cf30499cfa2a9b5b4de388ee37ec37d3ff87566d7192218183bf3ba726"
+    },
+    {
+      "path": "src/tools/runtime/handlers/knowledge/input.ts",
+      "reviewed": true,
+      "reviewDepth": "全文+定向实际消费者/测试",
+      "baselineLineCount": 285,
+      "role": "直接handler廉价输入校验、管理可编辑字段白名单、候选归一及系统来源填入。",
+      "consumers": [
+        "knowledge/submission.ts validateSubmitParams",
+        "knowledge/authoring.ts buildSubmissionInput",
+        "knowledge/management.ts validateManagementInput"
+      ],
+      "cleanup": [
+        "管理28字段与当前Core KnowledgeService.UPDATABLE一致；这是Agent输入许可，不复制Core合并/事务/profile规则。",
+        "buildSubmissionInput会改params.title；可在独立兼容清理改成纯投影，但本轮未证实造成用户结果错误。",
+        "agentNotes运行期用维度对象，而Core类型声明string|null；Core现仓储通过JSON写/读容忍对象，未证实当前写入故障，不盲改存量语义。"
+      ],
+      "findings": [],
+      "baselineSha256": "631bca7adb12b691ca12aa1e4ea946114e28160ccea82783bd0d21a21c1a43a2",
+      "currentSha256": "631bca7adb12b691ca12aa1e4ea946114e28160ccea82783bd0d21a21c1a43a2"
+    },
+    {
+      "path": "src/tools/runtime/handlers/knowledge/queries.ts",
+      "reviewed": true,
+      "reviewDepth": "全文+定向实际消费者/测试",
+      "baselineLineCount": 254,
+      "role": "显式read/search端口的能力检查、search-only prime、受限上下文投影。",
+      "consumers": [
+        "knowledge.ts",
+        "Main lib/tools/KnowledgeServiceAdapter.ts + ToolContextFactory.ts"
+      ],
+      "cleanup": [
+        "保留explicit undefined才legacy回落；prime detail失败可以降级搜索摘要，缺能力不能冒充可用。",
+        "只读等待收敛到已有runOperation；保留成功、失败及非Error rejection诊断。"
+      ],
+      "findings": [
+        "K04-1"
+      ],
+      "baselineSha256": "96ddc549472a97f9d609f1d9bd73a22262f09682174a2c4fd57e0984b221127c",
+      "currentSha256": "b5ab86f8df845deb4cf9608f2218a03f45d9381bfeddd8413f3b6f5cc86ba800"
+    },
+    {
+      "path": "src/tools/runtime/handlers/knowledge/management.ts",
+      "reviewed": true,
+      "reviewDepth": "全文+Core/Main真实契约核对",
+      "baselineLineCount": 533,
+      "role": "管理输入与能力准入、普通写口、只读validate、Core readiness/publish、Staging复核及ProposalGateway进化回执归一。",
+      "consumers": [
+        "knowledge.ts",
+        "Main ToolContextFactory受控KnowledgeServiceAdapter",
+        "Core公开RecipeProductionPort/ProposalGateway/StagingManager"
+      ],
+      "cleanup": [
+        "普通写入等待真实回执，异常保留partial/unknown/readiness-blocked及真实details；不能用取消或catch声称回滚。",
+        "readiness/review-queue已用runOperation，本轮validate对齐只读等待边界；update/reject/score/review/publish/evolution仍保留真实写回执等待。",
+        "evolution skipped是明确无新结果，不提升为proposal-created/published；Main缺score/validate时端口不可用，不加旧工具别名补假能力。",
+        "公开Core类型派生最小端口，私有unavailableManagementPort/managementFailure/handleActiveTransition有独立阶段语义，当前不需再拆管理文件。"
+      ],
+      "findings": [
+        "K04-1",
+        "K04-2"
+      ],
+      "baselineSha256": "b785099a8b4b3da7ee393ce2faaa4faed20261de0c2ab0703d8072cd7f3fdc3d",
+      "currentSha256": "9f32f98ed27a146fe14db8e0e688a90115372a17a4079c03e9e8e883ef49a8ad"
+    },
+    {
+      "path": "src/tools/runtime/handlers/knowledge/operation.ts",
+      "reviewed": true,
+      "reviewDepth": "全文+定向实际消费者/测试",
+      "baselineLineCount": 39,
+      "role": "取消的tool失败结果及取消后已确认写入的诊断meta。",
+      "consumers": [
+        "knowledge.ts",
+        "knowledge/queries.ts",
+        "knowledge/authoring.ts",
+        "knowledge/submission.ts",
+        "knowledge/management.ts"
+      ],
+      "cleanup": [
+        "保留读取消与已确认写入区分，不把所有await都race取消。",
+        "日志通过共享observeSafely隔离；结果warning承载写入确认事实，失败日志不递归报告。"
+      ],
+      "findings": [
+        "K04-2"
+      ],
+      "baselineSha256": "299dcc27b91734ad20deb3a180f703435787cd095ca4e6465232986b6061ceb9",
+      "currentSha256": "1fab4b813029d3cbae2c5b9bd302eeb5bdfa6c64a111be801e8e6d502846b5a7"
+    },
+    {
+      "path": "src/tools/runtime/handlers/knowledge/sessionState.ts",
+      "reviewed": true,
+      "reviewDepth": "全文+定向实际消费者/测试",
+      "baselineLineCount": 70,
+      "role": "共享嵌套计数盒、标题尝试预算和修复命中计量。",
+      "consumers": [
+        "knowledge/authoring.ts",
+        "knowledge/submissionResult.ts",
+        "Agent PipelineStrategy创建sharedState._sessionCounters"
+      ],
+      "cleanup": [
+        "稳定盒及普通字典兼容是跨阶段浅拷贝所必需；readTitleAttempt/writeTitleAttempt正确处理constructor/__proto__标题，不能机械删除。",
+        "计量注释含历史路径名称；只作导航，非当前功能授权，未据历史扩范围。"
+      ],
+      "findings": [],
+      "baselineSha256": "358e7db80cafb759d239bd2ed6a78c57543ef3e2ed6b8f025852c5c1944c71ef",
+      "currentSha256": "358e7db80cafb759d239bd2ed6a78c57543ef3e2ed6b8f025852c5c1944c71ef"
+    },
+    {
+      "path": "src/tools/runtime/handlers/knowledge/sources.ts",
+      "reviewed": true,
+      "reviewDepth": "全文+定向实际消费者/测试",
+      "baselineLineCount": 152,
+      "role": "已声明来源的提示范围、analyst裸引用补全，以及prepared候选进入Core权威门禁的单点。",
+      "consumers": [
+        "knowledge/authoring.ts初次/graph注入/风格修复三个门禁点"
+      ],
+      "cleanup": [
+        "删除对Core SOURCE_REF_*和SNIPPET_MISMATCH的失效过滤；unsafe coreCode已经prepare剥除，剩余硬违规属于真实保留字段。",
+        "三个读文件入口用途不同（authoring权威resolver、production code admission、拒绝提示），不要为去重机械共享具有不同范围/whole-file/doc语义的实现。"
+      ],
+      "findings": [
+        "K04-5"
+      ],
+      "baselineSha256": "6e3c906af930c1d995da25dc65c1b9687522baad26e204ee14f5624ca7db1848",
+      "currentSha256": "6be20f5ae25c24276a0dc16536e056c2ccda0f55e1bf33e39c70d6175f857af5"
+    },
+    {
+      "path": "src/tools/runtime/handlers/knowledge/authoring.ts",
+      "reviewed": true,
+      "reviewDepth": "全文+定向实际消费者/测试",
+      "baselineLineCount": 409,
+      "role": "提交前输入、台账展开、新鲜度、来源净化、profile准备、Core gate、有限风格修复/waiver和止损。",
+      "consumers": [
+        "knowledge/submission.ts prepareSubmission"
+      ],
+      "cleanup": [
+        "保留无生产写口的准备模块及status rejected/ready union，submission仍在await返回后紧贴create边界检查取消。",
+        "Core applyStyleWaiver/isSoftAuthoringViolation/imperative allowlist继续单源；Agent拥有修复预算与编排，不能复制Core谓词。",
+        "graphRefs/styleWaiver/styleAdvisories不在Core source hash identity中；已读RecipeRetrieval.ts真实实现，不误判成必须重新prepare的哈希缺陷。风格修复会改title/clauses/markdown，当前确实重新prepare。"
+      ],
+      "findings": [
+        "K04-5"
+      ],
+      "baselineSha256": "532dcacaa2078d73e709c8dca9ad61caf93ad9f66623ba0fec097bc5c6fa54a2",
+      "currentSha256": "532dcacaa2078d73e709c8dca9ad61caf93ad9f66623ba0fec097bc5c6fa54a2"
+    },
+    {
+      "path": "src/tools/runtime/handlers/knowledge/submission.ts",
+      "reviewed": true,
+      "reviewDepth": "全文+定向实际消费者/测试",
+      "baselineLineCount": 155,
+      "role": "调用Core createOrStage的唯一普通submit编排，并区分created/duplicates/rejected/blocked/processed。",
+      "consumers": [
+        "knowledge.ts",
+        "真实ToolRouterAdapter→ToolRouter→knowledge.submit"
+      ],
+      "cleanup": [
+        "Core生产source/capability由Agent固定，不取模型参数；create已发出后等待真实回执，不让取消假装回滚。",
+        "created优先后续审查/详情只降级；duplicates/merged/processed不是created身份，现有toolOutcomes/SubmissionLedger消费者必须保持严格识别。",
+        "不把Core普通createOrStage与strict attested生产路径互相替换；strict另有受封存contract。"
+      ],
+      "findings": [
+        "K04-3"
+      ],
+      "baselineSha256": "a18be626caa02f1d1a2d3bd001b0c2cadc3ad15e96f02a4e8bd587a09e8dfc65",
+      "currentSha256": "a18be626caa02f1d1a2d3bd001b0c2cadc3ad15e96f02a4e8bd587a09e8dfc65"
+    },
+    {
+      "path": "src/tools/runtime/handlers/knowledge/submissionResult.ts",
+      "reviewed": true,
+      "reviewDepth": "全文+定向实际消费者/测试",
+      "baselineLineCount": 171,
+      "role": "已确认created wrapper后的readiness、session记录、review首屏投影和可选失败诊断。",
+      "consumers": [
+        "knowledge/submission.ts在created[0]确认后调用"
+      ],
+      "cleanup": [
+        "id/title/lifecycle来自Core wrapper；raw为object|null，可选详情缺失或getter失败不能改成create失败。",
+        "日志也是可选旁路，用observeSafely；保留Core确认身份，不以模型候选补缺失详情。"
+      ],
+      "findings": [
+        "K04-3"
+      ],
+      "baselineSha256": "5f26c4343878a168224ae2f82572967cf97460aa93f68571f1bee97876c3adec",
+      "currentSha256": "e44d019bab407ef7165cf00a378be9a14afcc0c8d4825cc827b2ca9c00bc7d88"
+    },
+    {
+      "path": "src/tools/runtime/handlers/recipeAuthoringGate.ts",
+      "reviewed": true,
+      "reviewDepth": "全文+定向实际消费者/测试",
+      "baselineLineCount": 183,
+      "role": "向Core validateAgainst注入Agent文件系统source resolver与profile上下文，不拥有规则阈值。",
+      "consumers": [
+        "knowledge/sources.ts",
+        "test/recipe-authoring-inprocess-flatten.test.ts"
+      ],
+      "cleanup": [
+        "保留Core stage:'all'提前反馈与Core写边界再校验：前者改善修复，后者是最终权威，两次校验不是可无条件删除的重复。",
+        "注释仍提gateway.create，实际生产调用已为createOrStage；属低优先文案陈旧，不影响真实接线。",
+        "in-process不伪造host bootstrap session；只提供真实project fs证据。"
+      ],
+      "findings": [],
+      "baselineSha256": "7f98f5834664de797fd2c568c068e843a542c5b7bcd24ade72c0a3da1a3a8c09",
+      "currentSha256": "7f98f5834664de797fd2c568c068e843a542c5b7bcd24ade72c0a3da1a3a8c09"
+    },
+    {
+      "path": "src/tools/runtime/handlers/recipeProductionAdapter.ts",
+      "reviewed": true,
+      "reviewDepth": "全文+定向实际消费者/测试",
+      "baselineLineCount": 237,
+      "role": "准备Core检索profile身份/内容哈希，约束coreCode必须匹配项目内非文档、非整文件有界来源。",
+      "consumers": [
+        "knowledge/authoring.ts初次prepare与风格修复reprepare",
+        "test/recipe-production-profile-adapter.test.ts"
+      ],
+      "cleanup": [
+        "computeRecipeSourceContentHash和schemaVersion用Core公开导出；这里不实现Core readiness。",
+        "文档分类改用边界内realpath对应的真实来源，原声明ref继续用于provenance。",
+        "保留profile与coreCode独立准入；合法文档可支持profile但不能被src符号链接别名升级为代码证据。"
+      ],
+      "findings": [
+        "K04-4"
+      ],
+      "baselineSha256": "17b3f6143b6e26d5125091c781d50c5132505d8896b0c9ac3474b5bcfd657e2a",
+      "currentSha256": "ec60bafac108a097bb0192b33255568390e2972cb4946ab13dba8a02f290b2ba"
+    },
+    {
+      "path": "src/tools/runtime/handlers/submitEvidenceExpansion.ts",
+      "reviewed": true,
+      "reviewDepth": "全文+定向实际消费者/测试",
+      "baselineLineCount": 511,
+      "role": "Agent证据ID展开/新鲜度、确定性来源净化、提示模板、有限style repair子调用和候选提示。",
+      "consumers": [
+        "knowledge/authoring.ts",
+        "test/SubmitEvidenceExpansion.test.ts",
+        "test/SubmissionSanitize.test.ts",
+        "test/evidence-collector-fidelity.test.ts"
+      ],
+      "cleanup": [
+        "runOperation已覆盖修复provider期限/取消；不再建立另一套promise race。",
+        "range/file-only/search证据的freshness能力不同；代码明确file-only不参与同区间hash终检，不能在报告中夸称全部证据都重新验证。",
+        "scope='narrow'与来源修复是现有明确Agent policy；不能把保留的策略当作Core规则重复而直接裁掉。",
+        "本文件含机械证据和AI修复两个相邻职责，但当前只有authoring单一编排消费者，未发现需要为行数额外拆层的收益。"
+      ],
+      "findings": [],
+      "baselineSha256": "a322a2b4a507d26c136f111350469e1c235f9cb14faecd35d20e5e972e79f54c",
+      "currentSha256": "a322a2b4a507d26c136f111350469e1c235f9cb14faecd35d20e5e972e79f54c"
+    },
+    {
+      "path": "src/tools/runtime/recipeProductionContract.ts",
+      "reviewed": true,
+      "reviewDepth": "全文+定向实际消费者/测试",
+      "baselineLineCount": 7,
+      "role": "共享给所有可调用knowledge.submit的Agent提示约定。",
+      "consumers": [
+        "src/agent/prompts/insightProducer.ts",
+        "src/agent/prompts/scanPrompts.ts",
+        "src/tools/runtime/toolsets/Conversation.ts",
+        "src/tools/runtime/toolsets/GenerateProduce.ts"
+      ],
+      "cleanup": [
+        "已是prompt schema说明单源；实际约束仍由Agent输入/证据admission与Core contract执行，不能让prompt代替校验。"
+      ],
+      "findings": [],
+      "baselineSha256": "31caa1262460a3e2202b78dd99fdf83261fa8ee692197a48a2907fd9594f2f1e",
+      "currentSha256": "31caa1262460a3e2202b78dd99fdf83261fa8ee692197a48a2907fd9594f2f1e"
+    }
+  ],
+  "coreAndHostBoundary": [
+    {
+      "path": "../AlembicCore/src/service/knowledge/RecipeProductionGateway.ts",
+      "lines": [
+        230,
+        365,
+        691,
+        711,
+        718
+      ],
+      "evidence": "公开CreatedRecipeInfo.raw为object|null；RecipeProductionPort只有createOrStage/evaluateReadiness/publish；publish返回record|null。Agent保留wrapper身份，Main/Agent不复制生命周期。"
+    },
+    {
+      "path": "../AlembicCore/src/service/knowledge/RecipeRetrieval.ts",
+      "lines": [
+        109,
+        113
+      ],
+      "evidence": "source hash只取明确事实字段，reasoning仅sources/whyStandard，不含graphRefs/styleAdvisories/styleWaiver。"
+    },
+    {
+      "path": "../AlembicCore/src/domain/knowledge/recipe-authoring-spec/gateRules.ts",
+      "lines": [
+        773,
+        803,
+        826,
+        855
+      ],
+      "evidence": "SOURCE_REF_*及snippet匹配来自Core；Agent只注入resolver。prepared coreCode已移除后的剩余硬违规不能再被Agent过滤。"
+    },
+    {
+      "path": "../AlembicCore/src/service/knowledge/KnowledgeService.ts",
+      "lines": [
+        298,
+        340,
+        374
+      ],
+      "evidence": "实际update可编辑字段与Agent28项许可一致；Core继续处理更新合并与校验。"
+    },
+    {
+      "path": "../Alembic/lib/tools/KnowledgeServiceAdapter.ts",
+      "lines": [
+        14,
+        28,
+        40,
+        59
+      ],
+      "evidence": "Main get/update/reject通过Core KnowledgeService，读实体先toJSON，写后requireKnowledgeWriteReceipt，未接score/validate。"
+    },
+    {
+      "path": "../Alembic/lib/tools/ToolContextFactory.ts",
+      "lines": [
+        140,
+        153
+      ],
+      "evidence": "真实注入knowledgeRead/knowledgeManagement与recipeProductionGateway；availability复用装配事实。"
+    },
+    {
+      "path": "../Alembic/lib/shared/knowledge-write-receipt.ts",
+      "lines": [
+        34
+      ],
+      "evidence": "缺失nullable写回执只表示unknown+requiresReadback+retryable:false，不声称未写。"
+    }
+  ],
+  "findings": [
+    {
+      "id": "K04-1",
+      "severity": "P2",
+      "path": "src/tools/runtime/handlers/knowledge/queries.ts",
+      "baselineLines": [
+        70,
+        132,
+        152,
+        233
+      ],
+      "related": "knowledge/management.ts:369 validate",
+      "issue": "直接await无signal读取口导致取消后工具Promise仍pending，直到不合作宿主自行结束；prime还可能被后续详情等待拖住。",
+      "repro": "knowledge-read-outcomes-probe.mjs/json，真实adapter四种入口abort后30ms仍pending；正式矩阵另覆盖prime详情读。",
+      "disposition": "fixed",
+      "fix": "用已有runOperation结束只读等待并消费迟到返回/拒绝；写入方法没有race；保留原失败信息。",
+      "evidence": [
+        "knowledge-read-cancel-red.log",
+        "knowledge-read-cancel-green.log",
+        "knowledge-read-diagnostic-red.log",
+        "knowledge-system-green.log"
+      ]
+    },
+    {
+      "id": "K04-2",
+      "severity": "P2",
+      "path": "src/tools/runtime/handlers/knowledge/operation.ts",
+      "baselineLines": [
+        32,
+        33
+      ],
+      "issue": "已确认update后取消，completedMutationMeta日志throw被management catch当写入失败，writes=1却回ok:false/status:aborted/writeState:unknown。",
+      "repro": "knowledge-read-outcomes-probe.mjs/json 的 confirmed-update-log-failure。",
+      "disposition": "fixed",
+      "fix": "用observeSafely隔离sync/async观察日志，确认写回执及原取消warning保留，不重新执行写入。",
+      "evidence": [
+        "knowledge-mutation-log-red.log",
+        "knowledge-mutation-log-green.log",
+        "knowledge-system-green.log"
+      ]
+    },
+    {
+      "id": "K04-3",
+      "severity": "P2",
+      "path": "src/tools/runtime/handlers/knowledge/submissionResult.ts",
+      "baselineLines": [
+        33,
+        108,
+        165
+      ],
+      "issue": "Core已返回created wrapper，但raw可选getter抛错，或raw=null的降级日志抛错，会回到submit失败分支并丢id/lifecycle。",
+      "repro": "knowledge-submit-outcomes-probe.mjs/json normal control与raw getter对照：writes=1，但旧回执error/id=null。",
+      "disposition": "fixed",
+      "fix": "可选详情投影局部catch产生KNOWLEDGE_CREATED_DETAILS_UNAVAILABLE；post-commit日志observeSafely；只从confirmed wrapper保留身份，不用候选伪造raw详情。",
+      "evidence": [
+        "knowledge-created-details-red.log",
+        "knowledge-created-details-green.log"
+      ]
+    },
+    {
+      "id": "K04-4",
+      "severity": "P2",
+      "path": "src/tools/runtime/handlers/recipeProductionAdapter.ts",
+      "baselineLines": [
+        128,
+        130
+      ],
+      "issue": "documentation按声明别名路径分类，使同一文档通过src/*.ts符号链接变成可接受coreCode证据。",
+      "repro": "knowledge-submit-outcomes-probe.mjs/json 真实submit：docs/design.md:2-3剥代码，src/document-link.ts:2-3却保留同一文档片段。",
+      "disposition": "fixed",
+      "fix": "已受边界约束的realFile相对realRoot决定文档分类；provenance仍保留原声明有界引用。",
+      "evidence": [
+        "knowledge-document-alias-red.log",
+        "knowledge-document-alias-green.log"
+      ]
+    },
+    {
+      "id": "K04-5",
+      "severity": "P2",
+      "path": "src/tools/runtime/handlers/knowledge/sources.ts",
+      "baselineLines": [
+        137,
+        144
+      ],
+      "issue": "codeEvidence.accepted=false时过滤Core SOURCE_REF_* /SNIPPET_MISMATCH，使添加任意坏coreCode把本应零写拒绝的无效来源升级成created。",
+      "repro": "knowledge-submit-outcomes-probe.mjs/json 不存在来源差分：空coreCode写0；只添加不匹配coreCode写1。正式矩阵覆盖NOT_FOUND/OUT_OF_RANGE/LINE_MISSING/INVALID及保留content.pattern的SNIPPET_MISMATCH。",
+      "disposition": "fixed",
+      "fix": "prepared.item已剥除unsafe coreCode，返回Core其余真实违规原样；保留codeEvidence及剥除日志；没有修改或复制Core规则。",
+      "evidence": [
+        "knowledge-source-gate-red.log",
+        "knowledge-source-gate-green.log"
+      ]
+    }
+  ],
+  "testMapping": [
+    {
+      "path": "test/tool-system.test.ts",
+      "coverage": "真实adapter知识端口优先、缺能力、legacy、失败/取消、已确认写入、state divergence；新增5项不合作读取取消、2种日志失败、4种non-Error read rejection兼容。"
+    },
+    {
+      "path": "test/recipe-production-profile-adapter.test.ts",
+      "coverage": "真实submit/Core authoring+受控production；现有实际Core仓储/production integration保持；新增确认wrapper可选详情2项、文档别名1项、Core硬违规5项。"
+    },
+    {
+      "path": "test/recipe-authoring-inprocess-flatten.test.ts",
+      "coverage": "Core规则身份及host/in-process profile/resolver等价，不改测试文件。"
+    },
+    {
+      "path": "test/SubmitEvidenceExpansion.test.ts",
+      "coverage": "真实台账ID展开、新鲜度、修复等待/取消，不改文件。"
+    },
+    {
+      "path": "test/SubmissionSanitize.test.ts",
+      "coverage": "来源纠正、scope收窄、schema修复边界，不改文件。"
+    },
+    {
+      "path": "test/evidence-collector-fidelity.test.ts",
+      "coverage": "采集范围/原始内容/脱敏与freshness真实关联，不改文件。"
+    }
+  ],
+  "testConsolidation": [
+    "旧unsafe-coreCode正向表中bare/out-of-range曾明确要求绕过Core来源错误。本轮删除这两条错误正向期望，归入真实submit→Core gate→零port写的拒绝矩阵；不删除whole-file/unrelated-snippet/documentation三条独立profile保留场景。",
+    "graph parity原fixture用越界来源要求通过，改合法来源+unsafe snippet，保留显式graphRefs/analyst注入两条执行一致、coreCode剥除和codeEvidence诊断断言。",
+    "无新正式测试文件，所有新增回归复用既有knowledgeAdapter及profile fixture；无需再拆queries/management/submission模块。"
+  ],
+  "verification": {
+    "baseline": "root统一12 suites393PASS，baseline.log；本线程未重复全量baseline。",
+    "steps": [
+      {
+        "log": "knowledge-read-cancel-red.log",
+        "outcome": "5FAIL before implementation",
+        "sha256": "db15a2991ab1aaafafa84bbe76e27af117419f251589ea162909204d459009e7"
+      },
+      {
+        "log": "knowledge-read-cancel-green.log",
+        "outcome": "68PASS tool-system",
+        "sha256": "f4dbe967b8538def06d2f87ec5c840859631ee9a13712c64b01c5325d004d5a9"
+      },
+      {
+        "log": "knowledge-mutation-log-red.log",
+        "outcome": "1FAIL(sync),1PASS(async control) before implementation",
+        "sha256": "bc92883982bc9476dbf1f66ba9056e63f8607df9697f40a40f1306afd27c3ecd"
+      },
+      {
+        "log": "knowledge-mutation-log-green.log",
+        "outcome": "70PASS tool-system",
+        "sha256": "5d403bca609018cf5abe1d5127de5ef6aa2f3a6fb46bf73d0b5bc3f6e627d247"
+      },
+      {
+        "log": "knowledge-created-details-red.log",
+        "outcome": "2FAIL",
+        "sha256": "d2ed777af2663187446bb0e3c93cbc6c6d6e6b6083fa54e46f79f1cbdffb3bc7"
+      },
+      {
+        "log": "knowledge-created-details-green.log",
+        "outcome": "104PASS profile adapter",
+        "sha256": "daa8323286a4c76cc79e024d4d658e1983df06d2a4fc9d5b47ef31cf4e0d9545"
+      },
+      {
+        "log": "knowledge-document-alias-red.log",
+        "outcome": "1FAIL",
+        "sha256": "bff03180e4f4ea7b15d57897be95008f952bbdf352509fc62921af8bbf8d8640"
+      },
+      {
+        "log": "knowledge-document-alias-green.log",
+        "outcome": "105PASS profile adapter",
+        "sha256": "86acac93907ae18ae5e74b8eceb7e2163f811ce855d0f4e08ce5bce722def466"
+      },
+      {
+        "log": "knowledge-source-gate-red.log",
+        "outcome": "5FAIL",
+        "sha256": "dfb20d39b24ad8608f538a9288e2d89f6d9dc163d102aee2c343b1004fe9298e"
+      },
+      {
+        "log": "knowledge-source-gate-green.log",
+        "outcome": "108PASS after correcting legacy misleading fixtures",
+        "sha256": "17cfc63403c0bd9483555ed7ce57c5dbaa56bfdf19a4319a4684faf5c120aa2e"
+      },
+      {
+        "log": "knowledge-read-diagnostic-red.log",
+        "outcome": "4FAIL self-review: operation wrapping had lost non-Error rejection text",
+        "sha256": "12f5aa302b3439f7593e9ba5ff33c96121f3803893dd308f990bd34f2f924445"
+      },
+      {
+        "log": "knowledge-system-green.log",
+        "outcome": "74PASS",
+        "sha256": "352fa1d79106dfed6c8073e69e4d21043f8797c04ff8125845d79e79aefadb10"
+      },
+      {
+        "log": "knowledge-regression-green.log",
+        "outcome": "6 suites255PASS",
+        "command": "Node22 node node_modules/vitest/vitest.mjs run test/tool-system.test.ts test/recipe-production-profile-adapter.test.ts test/recipe-authoring-inprocess-flatten.test.ts test/SubmitEvidenceExpansion.test.ts test/SubmissionSanitize.test.ts test/evidence-collector-fidelity.test.ts",
+        "sha256": "74170d87056c68eaa87908b9c6c5734a3a842e8c8d19ce5cfb9538deb9fc94b8"
+      },
+      {
+        "log": "knowledge-types.log",
+        "outcome": "PASS",
+        "command": "Node22 node node_modules/typescript/bin/tsc -p tsconfig.json --noEmit",
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "log": "knowledge-biome.log",
+        "outcome": "8 owned files PASS",
+        "sha256": "ce9338b1792da406530726a59d97759d709f6c65249e0fbc464dc6fd449a15e8"
+      }
+    ],
+    "intermediateNotes": [
+      "初次tmp probe用相对import解析到tmp/src，改为基于cwd的受控source URL后才取得行为证据；不把模块装载错误算RED。",
+      "C首次全profile回归3个旧用例失败，原因是它们要求Core非法来源被Agent过滤；root明确确认新合同后保留真实正向边界并迁移错误期望。",
+      "Async logger测试改用直接替换Logger.warn返回原生拒绝Promise，避免mock框架自行订阅rejection掩盖观察边界。",
+      "最初选择不存在的小写evidence-ledger路径时Vitest实际仅跑3文件206PASS；最终使用真实区分大小写路径得到6文件255PASS。"
+    ],
+    "pendingOwner": "root集中更新fileBoundaries并最终全check；本线程不build或提交。"
+  },
+  "ownership": {
+    "frozen": true,
+    "productChanged": [
+      "src/tools/runtime/handlers/knowledge/queries.ts",
+      "src/tools/runtime/handlers/knowledge/management.ts",
+      "src/tools/runtime/handlers/knowledge/operation.ts",
+      "src/tools/runtime/handlers/knowledge/submissionResult.ts",
+      "src/tools/runtime/handlers/knowledge/sources.ts",
+      "src/tools/runtime/handlers/recipeProductionAdapter.ts"
+    ],
+    "testsChanged": [
+      "test/tool-system.test.ts",
+      "test/recipe-production-profile-adapter.test.ts"
+    ],
+    "newRuntimeEdges": [
+      [
+        "knowledge/queries.ts",
+        "src/shared/operation.ts"
+      ],
+      [
+        "knowledge/operation.ts",
+        "src/shared/observers.ts"
+      ],
+      [
+        "knowledge/submissionResult.ts",
+        "src/shared/observers.ts"
+      ]
+    ],
+    "noCommitReason": "root要求保留未提交变更，由root统一验收/整合，不创建分支、worktree或Wakeflow记录。"
+  },
+  "recordedAt": "2026-09-21T12:51:26.562Z"
+}

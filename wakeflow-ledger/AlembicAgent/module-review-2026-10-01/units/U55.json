@@ -1,0 +1,341 @@
+{
+  "unitId": "U55",
+  "moduleSummary": "U55 覆盖 agent 层的两个入口面：service 子路径 barrel（@alembic/agent/service，宿主 25 个文件消费）及其中的 SystemRunContextFactory（为扫描类 system run 组装独立 MemoryCoordinator/ActiveContext/ContextWindow/ExplorationTracker 并投影成 strategyContext），以及 tasks 子路径（/api/v1/ai/agent/task 的 5 个预定义任务流）。SystemRunContextFactory 逻辑正确、每次调用隔离资源，主要问题是返回类型被擦成 Record 导致调用方强转、存在无调用方的 project()/default 导出。AgentTaskHandlers 的 invokeTaskTool 已正确 fail-closed（只接受 ok=true 且 status=success，并保留 envelope cause），但 5 个任务中有 4 个调用的工具 id（check_duplicate/enrich_candidate/quality_score/guard_check_code）在当前 ToolRouter 中不存在，宿主仍对外广告这些任务且工作区内无客户端调用——这是一个已登记（R08-OBS-1）但仍未决策的退役/重接线问题；其余问题集中在：任务上下文无取消信号（关系发现可持续 7 分钟不可取消）、可选 AI 分支静默吞错且 AI 输出未归一化、guard 缺参以成功形状返回、enrich 静默截断、mock 跳过分支读取宿主私有单例且已不可达、taskDiscoverAllRelations 无行为测试。",
+  "files": [
+    {
+      "path": "src/agent/service/SystemRunContextFactory.ts",
+      "lines": 71,
+      "readCompletely": true,
+      "responsibility": "为 system 来源的单次扫描运行（scan-extract/scan-summarize）创建一套彼此隔离的运行期资源：新的 MemoryCoordinator(bootstrap) 与维度 scope、按模型名解析 token 预算的 ContextWindow、analyst 策略的 ExplorationTracker、空的 submittedTitles/submittedPatterns 共享集合，并投影成 strategyContext 形状。它不拥有执行循环、不持久化，也不负责 bootstrap 维度运行的上下文组装（宿主 DimensionRuntimeBuilder 自行组装，只借用 createContextWindow）。",
+      "interface": [
+        {
+          "name": "SystemRunContextFactory",
+          "kind": "class",
+          "contract": "构造参数 { aiProvider?: Pick<AiProvider,'model'> | null }，只记住 model 名；构造无副作用、不抛错。宿主以 aiDependent 单例注册，AI 热重载时重建。"
+        },
+        {
+          "name": "SystemRunContextFactory#createContextWindow",
+          "kind": "method",
+          "contract": "输入 { isSystem?: boolean }；按 aiProvider.model 调 ContextWindow.resolveTokenBudget（provider 提示只来自 process.env.ALEMBIC_AI_PROVIDER）返回新的 ContextWindow；无模型时按 32k 上下文的默认预算。不抛错。宿主 DimensionRuntimeBuilder 直接调用。"
+        },
+        {
+          "name": "SystemRunContextFactory#createSystemContext",
+          "kind": "method",
+          "contract": "输入 { budget?, trackerStrategy='analyst', label='default', lang? }；返回 projectSystemRunContext 的 Record<string, unknown>（含 systemRunContext、scopeId='scan:'+label、memoryCoordinator、activeContext===trace、contextWindow、tracker、sharedState{submittedTitles,submittedPatterns,_projectLanguage,_dimensionScopeId}）。每次调用资源独立；trackerStrategy 非法时由 ExplorationTracker.resolve 决定行为；不持有需要显式释放的外部资源（MemoryCoordinator 纯内存，GC 回收）。"
+        },
+        {
+          "name": "SystemRunContextFactory#project",
+          "kind": "method",
+          "contract": "projectSystemRunContext 的直通包装；src、test 与宿主均无调用方。"
+        },
+        {
+          "name": "BuildSystemContextOptions / SystemRunContextFactoryOptions",
+          "kind": "interface",
+          "contract": "仅在本文件导出，service barrel 未再导出；外部只能通过参数推断使用。"
+        },
+        {
+          "name": "default",
+          "kind": "default-export",
+          "contract": "等同命名导出 SystemRunContextFactory；无 default import 消费者。"
+        }
+      ],
+      "consumers": [
+        "src/agent/runs/scan/ScanAgentRun.ts（runScanAgentTask 调 createSystemContext 组装 scan 运行的 systemRunContext/strategyContext/promptContext）",
+        "src/agent/service/index.ts（公开再导出）",
+        "../Alembic/lib/injection/modules/AgentModule.ts（以 aiDependent 单例构造，注入 aiProvider）",
+        "../Alembic/lib/injection/ServiceMap.ts / AppModule.ts（类型登记与向 ModuleService 注入）",
+        "../Alembic/lib/cli/AiScanService.ts（CLI AI 扫描传给 runScanAgentTask）",
+        "../Alembic/lib/service/module/ModuleService.ts（模块扫描/挖掘传给 runScanAgentTask，并作为 AI 可用性前置条件）",
+        "../Alembic/lib/recipe-pipeline/generate/execution/DimensionRuntimeBuilder.ts:221（只用 createContextWindow({isSystem:true}) 计算维度预算，其余 system context 自行组装）",
+        "../Alembic/lib/recipe-pipeline/generate/execution/AiDimensionPreparation.ts（类型）"
+      ],
+      "dependencies": [
+        "#ai/AiProvider.js（仅类型 Pick<'model'>）",
+        "../context/ContextWindow.js（resolveTokenBudget）",
+        "../context/ExplorationTracker.js（resolve）",
+        "../memory/MemoryCoordinator.js",
+        "../runtime/SystemRunContext.js（createSystemRunContext/projectSystemRunContext）"
+      ],
+      "failureHandling": "本身不捕获错误；createSystemRunContext 在缺 ActiveContext 时抛 Error，但此处总先 createDimensionScope，故不可达。无取消/超时语义（纯同步构造）。",
+      "testCoverage": "test/agent-lifecycle.test.ts『factory contexts retain scoped mutable resources but isolate separate runs』验证两次调用资源隔离、trace===activeContext、scopeId 与 projectLanguage；test/scan-run-projection.test.ts、test/scan-run-production-integration.test.ts 经 runScanAgentTask 间接覆盖；test/contract-surface.test.ts 只断言导出存在。缺口：createContextWindow 的模型→预算映射未在本工厂层断言；project() 无测试（亦无调用方）。",
+      "layerFit": "放在 agent/service 合适（agent 层组装 runtime 资源，只依赖 agent 内部与 ai 类型）。职责边界清楚，但宿主 DimensionRuntimeBuilder 重复了 createSystemRunContext+ExplorationTracker.resolve+projectSystemRunContext 的组装（见 crossFileNotes）。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/service/index.ts",
+      "lines": 20,
+      "readCompletely": true,
+      "responsibility": "@alembic/agent/service 子路径的公开 barrel：再导出运行协调器、profile 编译/注册/阶段工厂注册表、各 run 入口与投影函数、AgentRunContracts 全部契约、AgentRuntimeBuilder、AgentService、SystemRunContextFactory。不含运行时逻辑。",
+      "interface": [
+        {
+          "name": "AgentRunCoordinator / AgentProfileCompiler / AgentProfileRegistry / AgentStageFactoryRegistry",
+          "kind": "class re-export",
+          "contract": "来自 coordination/ 与 profiles/，与 ./profiles 子路径重复暴露同一绑定。"
+        },
+        {
+          "name": "projectEvolutionAuditResult, projectRelationDiscoveryResult, projectScanRunResult, runEvolutionAudit, runModuleMining, runPlanAgent, runRelationDiscovery, runScanAgentTask, runTranslationJson, toScanFileCache",
+          "kind": "function re-export",
+          "contract": "来自 runs/index.js 的子集（未包含 runStrictPlanAgent、PlanContextProjectionV1）；与 ./runs 子路径重复暴露。"
+        },
+        {
+          "name": "export * from AgentRunContracts.js",
+          "kind": "type/value re-export",
+          "contract": "AgentRunInput/AgentRunResult/AgentRunStatus 等运行契约。"
+        },
+        {
+          "name": "AgentRuntimeBuilder, AgentService, SystemRunContextFactory",
+          "kind": "class re-export",
+          "contract": "服务入口类。"
+        }
+      ],
+      "consumers": [
+        "src/agent/index.ts（export * 汇入根 facade）",
+        "src/agent/tasks/AgentTaskHandlers.ts（AgentService 类型、runRelationDiscovery）",
+        "package.json exports ./service（宿主 25 个文件，如 ../Alembic/lib/http/routes/ai.ts、recipes.ts、injection/modules/AgentModule.ts、cli/AiScanService.ts、recipe-pipeline/generate/execution/*、strict/* 等）",
+        "test/contract-surface.test.ts（导出存在性）"
+      ],
+      "dependencies": [
+        "../coordination/AgentRunCoordinator.js",
+        "../profiles/*",
+        "../runs/index.js",
+        "./AgentRunContracts.js / AgentRuntimeBuilder.js / AgentService.js / SystemRunContextFactory.js"
+      ],
+      "failureHandling": "纯再导出，无运行时行为。",
+      "testCoverage": "test/contract-surface.test.ts 断言关键导出存在；config/agent-public-api-signatures.json 的签名探针冻结名称与种类。",
+      "layerFit": "作为 facade 合适，但它把 runs/profiles/coordination 的符号也挂到 service 子路径，形成与 ./runs、./profiles 的重复公开面，且 runs 只再导出子集，收窄需等决定②。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/agent/tasks/AgentTaskHandlers.ts",
+      "lines": 370,
+      "readCompletely": true,
+      "responsibility": "宿主 /api/v1/ai/agent/task 的 5 个预定义任务流：查重提交建议、批量关系发现（委托 relation-discovery profile 运行）、批量补全、批量质量审计、Guard 全量扫描+AI 修复建议。拥有工具回执的完整性判定（invokeTaskTool fail-closed）与结构校验；不拥有工具实现、知识持久化、关系写图和 HTTP 参数校验。",
+      "interface": [
+        {
+          "name": "TaskContext / TaskAiProvider / CandidateInput / DuplicateEntry / KnowledgeItem / KnowledgeServiceLike / GuardViolation",
+          "kind": "type",
+          "contract": "宿主注入的最小形状：invokeToolEnvelope(toolName, params)→ToolResultEnvelope、可选 aiProvider{chat, chatWithStructuredOutput}、container.get、logger:unknown（未使用）。无取消信号字段。"
+        },
+        {
+          "name": "taskCheckAndSubmit(context, {candidate, projectRoot?})",
+          "kind": "function",
+          "contract": "调 check_duplicate(threshold 0.5)，非 success 或结构非法则抛 Error(cause=envelope)；similarity≥0.7 且有 aiProvider 时请求 AI 判定，AI 失败静默置 null；返回 {duplicates, highSimilarity, aiVerdict, recommendation: safe_to_submit|block_duplicate|review_suggested}。当前生产 ToolRouter 无 check_duplicate，必然抛错。"
+        },
+        {
+          "name": "taskDiscoverAllRelations(context, {batchSize=20})",
+          "kind": "function",
+          "contract": "若宿主私有单例 _aiProviderManager.isMock 则返回 {discovered:0,message}；否则 runRelationDiscovery({agentService,batchSize})，非 success 运行抛 Error（由 projectRelationDiscoveryResult），成功返回 {analyzed, relations, diagnostics}；不写图、不可取消。"
+        },
+        {
+          "name": "taskFullEnrich(context, {status='pending', maxCount=50})",
+          "kind": "function",
+          "contract": "knowledgeService.list 取候选，筛出缺 rationale/knowledgeType/complexity 的，取前 20 个调 enrich_candidate，原样返回未校验的结构化结果；工具失败抛错。当前生产 ToolRouter 无 enrich_candidate。"
+        },
+        {
+          "name": "taskQualityAudit(context, {threshold=0.6, maxCount=100})",
+          "kind": "function",
+          "contract": "逐条串行调 quality_score，任一条非 success/结构非法即整体抛错（不返回部分结果）；返回 {total, threshold, gradeDistribution, lowQualityCount, lowQuality(升序)}。当前生产 ToolRouter 无 quality_score。"
+        },
+        {
+          "name": "taskGuardFullScan(context, {code?, language?, filePath?})",
+          "kind": "function",
+          "contract": "缺 code 时以 resolve 返回 {error:'code is required'}；否则调 guard_check_code，失败抛错；有违规且有 aiProvider 时请求结构化建议，AI 失败静默置 null。当前生产 ToolRouter 无 guard_check_code。"
+        }
+      ],
+      "consumers": [
+        "src/agent/tasks/index.ts（barrel）",
+        "../Alembic/lib/http/routes/ai.ts:650-688（DAG_TASK_HANDLERS，POST /agent/task；GET /agent/capabilities 中对外列出 5 个任务）；工作区内 Dashboard/Plugin/CLI 无调用 /agent/task 的客户端"
+      ],
+      "dependencies": [
+        "#tools/kernel/index.js（ToolResultEnvelope、projectToolResultOrdinaryOutput）",
+        "../service/index.js（AgentService 类型、runRelationDiscovery）"
+      ],
+      "failureHandling": "工具调用：invokeTaskTool 仅接受 ok===true 且 status==='success'，partial/blocked/timeout/aborted/needs-confirmation 一律抛 Error 并以 envelope 作 cause；结构校验器拒绝缺字段/非有限数。invokeToolEnvelope 自身 reject 原样透传。可选 AI 分支用裸 catch{} 静默吞错、无日志。质量审计遇到一条失败即整体失败，已评分结果丢弃（有意 fail-closed）。无取消/超时：TaskContext 没有 AbortSignal，关系发现运行与 AI 调用都不可由调用方取消。",
+      "testCoverage": "test/task-tool-outcomes.test.ts（36 条，本地通过）：真实 ToolRouterAdapter 下 4 个旧工具名 fail-closed、各非 success 状态保留 envelope、ok/status 双重校验、结构非法拒绝、质量审计在 partial 处停止、推荐值兼容、成功投影。缺口：taskDiscoverAllRelations 只有 contract-surface 的 typeof 断言，mock 跳过分支与 batchSize 转发无行为测试；AI 失败静默分支、aiVerdict 非枚举输出、guard 建议非数组、enrich 截断均无测试。",
+      "layerFit": "放在 agent/tasks 基本合适（agent→tools/kernel 符合分层契约），但它读取宿主私有容器单例 _aiProviderManager 属于宿主耦合；4 个任务依赖的工具已不在 Agent 工具目录中，整个文件是否保留取决于公开面收窄决定。",
+      "verdict": "needs-fix"
+    },
+    {
+      "path": "src/agent/tasks/index.ts",
+      "lines": 16,
+      "readCompletely": true,
+      "responsibility": "@alembic/agent/tasks 子路径 barrel：再导出 7 个任务类型与 5 个任务函数，无运行时逻辑。",
+      "interface": [
+        {
+          "name": "CandidateInput, DuplicateEntry, GuardViolation, KnowledgeItem, KnowledgeServiceLike, TaskAiProvider, TaskContext",
+          "kind": "type re-export",
+          "contract": "见 AgentTaskHandlers.ts。"
+        },
+        {
+          "name": "taskCheckAndSubmit, taskDiscoverAllRelations, taskFullEnrich, taskGuardFullScan, taskQualityAudit",
+          "kind": "function re-export",
+          "contract": "见 AgentTaskHandlers.ts；名称与种类被 config/agent-public-api-signatures.json 冻结。"
+        }
+      ],
+      "consumers": [
+        "package.json exports ./tasks → ../Alembic/lib/http/routes/ai.ts:22-28",
+        "test/task-tool-outcomes.test.ts、test/contract-surface.test.ts、test/entrypoint-effects.test.ts（dist 入口无副作用）"
+      ],
+      "dependencies": [
+        "./AgentTaskHandlers.js"
+      ],
+      "failureHandling": "纯再导出。",
+      "testCoverage": "contract-surface 断言 5 个函数存在；entrypoint-effects 断言 dist 入口无加载副作用。",
+      "layerFit": "合适。",
+      "verdict": "healthy"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U55-F1",
+      "file": "src/agent/tasks/AgentTaskHandlers.ts",
+      "line": 89,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "5 个对外广告的任务中有 4 个调用不存在的工具，生产上必然失败",
+      "evidence": "L89 `'check_duplicate',`、L171 `return invokeTaskTool(context, 'enrich_candidate', {`、L204 `'quality_score',`、L245 `'guard_check_code',`。rg 在 AlembicAgent/src、../Alembic/lib、../AlembicCore/src 中除本文件外均无这四个工具 id；test/task-tool-outcomes.test.ts 的真实 ToolRouterAdapter 用例断言它们返回 `{ ok: false, status: 'error' }`。宿主 ../Alembic/lib/http/routes/ai.ts:650-656 仍把它们挂进 DAG_TASK_HANDLERS，并在 L742-748 的 /agent/capabilities 中对外列出。上一轮台账 R08-OBS-1 已记录『保留明确失败，不补工具别名或假实现』。",
+      "failureScenario": "任意客户端 POST /api/v1/ai/agent/task {task:'quality_audit'}（或 check_and_submit/full_enrich/guard_full_scan）→ invokeTaskTool 抛 `Task tool quality_score did not complete successfully (error)` → 宿主 500；而 GET /agent/capabilities 仍宣称这些任务可用。fail-closed 本身正确，但公开面与能力目录长期漂移：4 个导出函数与宿主路由构成不可能成功的死入口，工作区内也无任何客户端调用 /agent/task。",
+      "suggestedFix": "依赖用户决定②（公开面收窄）：要么退役 taskCheckAndSubmit/taskFullEnrich/taskQualityAudit/taskGuardFullScan 及宿主 DAG 入口与 capabilities 列表（public-api 变更，需按删除三事实：导入扫描、替代入口、代表性验证），要么为它们指定真实的替代工具/Core 入口并重新接线。在决定前不应补别名或假实现；可先让宿主 capabilities 列表不再广告这 4 个任务（宿主可见行为变化，属 cross-repo）。",
+      "confidence": "high",
+      "scope": "cross-repo"
+    },
+    {
+      "id": "U55-F2",
+      "file": "src/agent/tasks/AgentTaskHandlers.ts",
+      "line": 143,
+      "severity": "medium",
+      "category": "cancellation-timeout",
+      "title": "任务上下文没有取消信号，关系发现运行与 AI 调用无法被调用方取消",
+      "evidence": "L16-24 `export interface TaskContext { invokeToolEnvelope(...); aiProvider?: TaskAiProvider; container: ...; logger?: unknown; }` 无 AbortSignal；L143 `return runRelationDiscovery({ agentService, batchSize });` 不传 execution；RelationAgentRun.ts 的 agentService.run 调用也没有 execution.abortSignal，而 relation.profile.ts 预算为 `maxIterations: 28 ... timeoutMs: 420_000`。L113 `aiProvider.chat(verdictPrompt, { temperature: 0, maxTokens: 20 })` 与 L278 `chatWithStructuredOutput(prompt, {...})` 也未传 abortSignal，尽管 ChatContext/StructuredOutputOptions 支持 abortSignal。",
+      "failureScenario": "POST /agent/task {task:'discover_all_relations'} 后客户端断开或代理 60s 超时：HTTP 连接已关闭，但 relation-discovery pipeline 仍跑满最多 28 轮、7 分钟，持续消耗 LLM token 与并发配额，结果被丢弃；宿主无法把 req 的 close 事件传进运行。",
+      "suggestedFix": "在 TaskContext 增加可选 `signal?: AbortSignal`（公开类型的增量变更，不改已有字段），taskDiscoverAllRelations 透传到 runRelationDiscovery（需同步给 runRelationDiscovery 增加可选 abortSignal 并放入 execution.abortSignal），AI 调用传 `abortSignal: context.signal`；宿主路由用 req.on('close') 驱动 AbortController。对现有调用方向后兼容；宿主接线属 cross-repo。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U55-F3",
+      "file": "src/agent/tasks/AgentTaskHandlers.ts",
+      "line": 115,
+      "severity": "medium",
+      "category": "observability",
+      "title": "可选 AI 分支用裸 catch 静默吞错，降级路径没有任何日志或诊断",
+      "evidence": "L112-117 `try { const raw = await aiProvider.chat(...); ... } catch { /* optional AI verdict */ }`；L283-285 `} catch { /* AI suggestions are optional */ }`。TaskContext 声明了 `logger?: unknown`（L23），宿主也传入了 logger（ai.ts:686），但本文件从未使用。",
+      "failureScenario": "provider 限流/鉴权失败/超时时，check_and_submit 返回 aiVerdict:null、recommendation:'review_suggested'，guard_full_scan 返回 suggestions:null，与『未配置 AI』『AI 未作答』在返回值和日志上完全无法区分；运维无法定位为何高相似候选从未得到 AI 判定。违反仓库规则『任何 fallback/降级/跳过必须有可定位的日志』及『catch (err: unknown) + 类型守卫』。",
+      "suggestedFix": "把 logger 类型收窄为 `{ warn(msg: string, meta?: Record<string, unknown>): void }` 之类的最小接口（公开类型变更，宿主已传 Logger 实例，兼容），两处改为 `catch (err: unknown)` 并记录 task 名、阶段(ai-verdict/ai-suggestions)、错误消息；可选地在返回值增加 `aiError` 字段（宿主可见的增量字段，需说明）。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U55-F4",
+      "file": "src/agent/tasks/AgentTaskHandlers.ts",
+      "line": 114,
+      "severity": "low",
+      "category": "correctness",
+      "title": "AI 查重判定未归一化为枚举，常见格式变体导致 block_duplicate 被降为 review_suggested 并回传原始 AI 文本",
+      "evidence": "L114 `aiVerdict = (raw || '').trim().toUpperCase().split(/\\s/)[0];`，L127 `: aiVerdict === 'DUPLICATE'`。仅按首个空白切分，不剥离标点或 Markdown。",
+      "failureScenario": "AI 回复 `Duplicate.` 或 `**DUPLICATE**` 或 `DUPLICATE（真正重复）` → aiVerdict 分别为 `DUPLICATE.`、`**DUPLICATE**`、`DUPLICATE（真正重复）` → recommendation 变成 'review_suggested' 而非 'block_duplicate'，且未经校验的 AI 文本原样作为 aiVerdict 返回给 HTTP 客户端，违反『AI 输出进入核心流程前必须校验或归一化』。",
+      "suggestedFix": "用 `/\\b(DUPLICATE|SIMILAR|UNIQUE)\\b/` 在大写化文本中取首个匹配，未匹配则 aiVerdict=null 并记日志（与 F3 共用 logger）；现有测试『SIMILAR because the evidence differs』仍得到 SIMILAR。返回值仍是同一字段，只是不再出现非枚举字符串（宿主可见的收紧）。当前 check_duplicate 不存在（F1），此路径暂不可达。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U55-F5",
+      "file": "src/agent/tasks/AgentTaskHandlers.ts",
+      "line": 277,
+      "severity": "low",
+      "category": "correctness",
+      "title": "Guard 修复建议的结构化 AI 输出未校验，解析失败与『无建议』混为空数组",
+      "evidence": "L277-282 `suggestions = (await aiProvider.chatWithStructuredOutput(prompt, { openChar: '[', closeChar: ']', temperature: 0.3 })) || [];`。AiProvider.chatWithStructuredOutput 在无 schema 时解析失败返回 null，成功时返回任意 JSON 值。",
+      "failureScenario": "AI 输出无法解析 → null → `|| []` 得到 []，客户端看到『有违规但没有建议』，与 AI 失败(null，F3)、AI 返回对象 `{\"violation\":...}`（非数组原样透传）三种情况形状各异且都不报错；违反 AI 输出归一化规则。",
+      "suggestedFix": "调用时传 schema（数组 of {violation:string, suggestion:string, fixExample?:string}）或在返回后用类型守卫过滤；解析失败保持 null 并记日志，不要折叠成 []。宿主可见：解析失败时 suggestions 从 [] 变为 null。当前 guard_check_code 不存在（F1），此路径暂不可达。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U55-F6",
+      "file": "src/agent/tasks/AgentTaskHandlers.ts",
+      "line": 137,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "关系发现的 mock 跳过分支读取宿主私有单例且已不可达，跳过时也无日志、返回形状不同",
+      "evidence": "L137-141 `const aiManager = (container as unknown as { singletons?: Record<string, unknown> }).singletons?._aiProviderManager as { isMock?: boolean } | undefined; if (aiManager?.isMock) { return { discovered: 0, message: 'AI Provider 未配置（Mock 模式），跳过关系发现。' }; }`。宿主 ai.ts:664 先调 requireAiReady()，其 getAiRuntimeStatus 在 `manager?.isMock === true` 时返回 ready:false 并抛 ValidationError（AiRuntimeStatus.ts:39-47）。",
+      "failureScenario": "唯一生产调用方下该分支永远不会执行；它通过双重强转依赖宿主容器的私有字段名 `_aiProviderManager`，若有第二个宿主或宿主改名，分支会静默失效或在 mock 下返回 `{discovered, message}`——与成功形状 `{analyzed, relations, diagnostics}` 不一致，且跳过不打日志。",
+      "suggestedFix": "依赖用户决定③（单宿主假设与旧宿主兼容分支）：若确认单宿主，删除该分支（宿主已在入口拒绝 mock），把 AI 可用性前置交给宿主；若保留多宿主兼容，改为 TaskContext 上显式的 `aiAvailable?: boolean` 注入并在跳过时记日志、返回与成功同形状的结果。删除不改变公开导出名，但属于宿主私有约定的移除。",
+      "confidence": "high",
+      "scope": "cross-repo"
+    },
+    {
+      "id": "U55-F7",
+      "file": "src/agent/tasks/AgentTaskHandlers.ts",
+      "line": 240,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "guard_full_scan 缺 code 时以成功值返回错误对象，与其他任务的抛错语义不一致",
+      "evidence": "L239-241 `if (!code) { return { error: 'code is required' }; }`；其余失败（工具失败、结构非法）均 throw Error。宿主 ai.ts:687-688 `const result = await dagHandler(taskContext, params); return void res.json({ success: true, data: result });`，AiTaskBody 的 params 只是 MetadataRecord.default({})，不做逐任务校验。",
+      "failureScenario": "POST /agent/task {task:'guard_full_scan', params:{}} → HTTP 200 `{success:true, data:{error:'code is required'}}`；客户端按 success 判定会把参数错误当成扫描成功（且 violationCount 缺失）。这是本文件里唯一在当前生产路径上可达且不依赖缺失工具的分支。",
+      "suggestedFix": "改为 `throw new Error('guard_full_scan requires code')`（或抛出带 code/status 的 Error 子类，让宿主错误中间件映射为 400）。宿主可见行为变化：从 200+error 字段变为错误响应；需同步宿主是否把该 Error 映射成 400（cross-repo 可选）。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U55-F8",
+      "file": "src/agent/tasks/AgentTaskHandlers.ts",
+      "line": 172,
+      "severity": "low",
+      "category": "observability",
+      "title": "full_enrich 静默截断到 20 个且返回未校验的工具结果",
+      "evidence": "L148 默认 `maxCount = 50`；L171-173 `return invokeTaskTool(context, 'enrich_candidate', { candidateIds: needEnrich.map(...).slice(0, 20), });` 未传 validateResult，也不记录截断。",
+      "failureScenario": "有 45 个待补全候选时只提交前 20 个，返回值中没有 requested/truncated 信息、也无日志，调用方会以为全部补全；工具返回的 structuredContent 以任意形状原样上抛。当前 enrich_candidate 不存在（F1），此路径暂不可达，但若按 F1 重新接线会立即暴露。",
+      "suggestedFix": "若 F1 决定保留该任务：把批量上限作为显式参数或常量并在截断时记日志，返回 `{ requested, submitted, truncated, result }` 之类的包装（宿主可见形状变化），并为 enrich 结果补结构校验器；若 F1 决定退役则随之删除。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U55-F9",
+      "file": "src/agent/tasks/AgentTaskHandlers.ts",
+      "line": 133,
+      "severity": "low",
+      "category": "test-gap",
+      "title": "taskDiscoverAllRelations 是唯一可能成功的任务，却没有行为测试",
+      "evidence": "rg 显示 test/ 中对 taskDiscoverAllRelations 只有 test/contract-surface.test.ts:195 `expect(typeof tasks.taskDiscoverAllRelations).toBe('function');`；test/task-tool-outcomes.test.ts 只导入另外四个任务。",
+      "failureScenario": "batchSize 转发、agentService 取用、mock 分支（F6）及非 success 运行的抛错语义被改坏时不会有测试失败；而这是 5 个任务中唯一不依赖缺失工具、在生产上可成功的一个。",
+      "suggestedFix": "在 test/task-tool-outcomes.test.ts 增加用例：受控 AgentService.run 返回 success/aborted 两种结果，断言 batchSize 进入 params/metadata、success 时返回 relations、aborted 时以 AgentRunResult 为 cause 抛错；若 F6 删除 mock 分支则同步去掉相关断言。纯测试改动，不影响公开面。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U55-F10",
+      "file": "src/agent/service/SystemRunContextFactory.ts",
+      "line": 35,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "createSystemContext 返回类型被擦成 Record<string, unknown>，迫使调用方强转",
+      "evidence": "L63 `return projectSystemRunContext(systemRunContext);`，projectSystemRunContext 声明返回 `Record<string, unknown>`（runtime/SystemRunContext.ts:118）。调用方 ScanAgentRun.ts:73-75 因此写 `systemRunContext: systemCtx.systemRunContext as AgentRunInput['context']['systemRunContext'], strategyContext: systemCtx, promptContext: { dimensionScopeId: systemCtx.scopeId as string }`。",
+      "failureScenario": "若 createSystemRunContext/projectSystemRunContext 改名或不再写入 systemRunContext/scopeId，ScanAgentRun 的强转仍能编译，运行时把 undefined 传进 AgentRunInput.context.systemRunContext 与 promptContext.dimensionScopeId，扫描运行丢失维度 scope 而不报类型错误。",
+      "suggestedFix": "为工厂返回值声明具体类型（如 `SystemRunContextProjection = ReturnType<...> & { systemRunContext: SystemRunContext; scopeId: string; ... }`，或让 projectSystemRunContext 返回带这些字段的接口），删除 ScanAgentRun 中的两处强转。只收紧 TypeScript 类型，不改运行时行为和导出名。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U55-F11",
+      "file": "src/agent/service/SystemRunContextFactory.ts",
+      "line": 66,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "project() 方法与 default 导出没有任何调用方",
+      "evidence": "L66-68 `project(systemRunContext: SystemRunContext) { return projectSystemRunContext(systemRunContext); }`；L71 `export default SystemRunContextFactory;`。rg 在 AlembicAgent/src、test 与 ../Alembic/lib、../Alembic/bin 中均无 `.project(` 对该工厂的调用，也无 default import。",
+      "failureScenario": "无运行时错误；它们扩大了冻结类的可见面，使后续收窄（决定②）多出一个需要判定的方法，并让读者误以为存在第二条投影入口（实际宿主直接用 projectSystemRunContext）。",
+      "suggestedFix": "依赖用户决定②（公开面收窄）：确认后删除 project() 与 default 导出。签名文件只冻结导出名/种类，删除方法不改 451 个运行时绑定，但属于公开类的 TypeScript 形状变化；default 导出删除需确认无外部 default import。",
+      "confidence": "high",
+      "scope": "public-api"
+    }
+  ],
+  "crossFileNotes": [
+    "SystemRunContextFactory 只覆盖 scan 运行；宿主 ../Alembic/lib/recipe-pipeline/generate/execution/DimensionRuntimeBuilder.ts:213-314 自行重复 createDimensionScope + createSystemRunContext + ExplorationTracker.resolve + projectSystemRunContext 的组装，只借用 createContextWindow。两套组装的默认值（source、sharedState 键、tracker 策略）可能漂移；是否把维度组装下沉为工厂方法属于宿主/Agent 边界决定，本单元不擅自提出。",
+    "SystemRunContextFactory 构造时只保留 aiProvider.model（Pick<'model'>），丢弃 provider.name；ContextWindow.resolveTokenBudget 的 `provider` 选项因此无人传入，ModelRegistry 分支只能依赖 process.env.ALEMBIC_AI_PROVIDER（默认 'auto' 时 registry.resolve 必不命中而走正则表）。目前正则表覆盖了 registry 中全部模型，未观察到预算差异，故不列为发现；若 registry 新增正则未覆盖的模型，应改为把 provider.name 传给 resolveTokenBudget（关联 ContextWindow 所在单元）。",
+    "宿主 AiScanService/ModuleService 在初始化时缓存 container.get('systemRunContextFactory')，而该单例标记为 aiDependent、AI 热重载会重建；缓存的旧工厂会继续用旧 model 计算预算。这是宿主侧问题，记录供宿主窗口判断。",
+    "service/index.ts 把 runs/、profiles/、coordination/ 的符号同时挂在 ./service 子路径，与 ./runs、./profiles 子路径重复暴露同一绑定，且 runs 只再导出子集（缺 runStrictPlanAgent/PlanContextProjectionV1）。是否收敛属于决定②。",
+    "AgentTaskHandlers 的 taskDiscoverAllRelations 与宿主 recipes.ts 的后台关系发现走同一 runRelationDiscovery，但 /agent/task 路由只把 relations 回给客户端而不写图，任务描述『批量发现 Recipe 之间的知识图谱关系』容易被误读为已持久化；结合 F1 与工作区内无 /agent/task 客户端，建议把整个 DAG 任务面作为决定②的退役候选一并评估。",
+    "invokeTaskTool 的 fail-closed 判定（ok===true && status==='success'，保留 envelope cause）与 runs/result.ts 的 runFailure 思路一致，属于正确实现，后续若重新接线这些任务不应放宽为接受 partial。"
+  ]
+}

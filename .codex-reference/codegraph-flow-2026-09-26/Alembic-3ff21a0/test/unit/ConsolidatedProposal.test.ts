@@ -1,0 +1,238 @@
+/**
+ * Consolidated Submit — Proposal 集成逻辑测试
+ *
+ * 测试 `enhancedSubmitKnowledge` 中与 Proposal 相关的逻辑路径：
+ *   - ConsolidationAdvisor merge / insufficient → 创建 update Proposal
+ *   - reorganize → 仅记录日志，不创建 Proposal
+ *   - supersedes 参数 → 创建 deprecate Proposal
+ *   - ProposalRepository 未注册时降级回 blocked 行为
+ *
+ * 由于 enhancedSubmitKnowledge 依赖大量 DI + 动态 import，
+ * 本测试通过对 ProposalRepository.create 的行为验证核心逻辑。
+ */
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  createDatabaseConnection,
+  type DatabaseConnection,
+  type SqliteDatabase,
+} from '@alembic/core/database';
+import { ProposalRepository } from '@alembic/core/repositories';
+import { HOST_AGENT_SOURCE, pathGuard } from '@alembic/core/shared';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+describe('Consolidated Proposal creation logic', () => {
+  /**
+   * 模拟 _createProposalFromAdvice 的等效逻辑（与 consolidated.ts 中的 helper 对齐）
+   */
+  function createProposalFromAdvice(
+    repo: ProposalRepository,
+    advice: {
+      action: string;
+      confidence: number;
+      reason: string;
+      targetRecipe?: { id: string; title: string; similarity: number };
+      reorganizeTargets?: { id: string; title: string; similarity: number }[];
+      coveredBy?: { id: string; title: string; similarity: number }[];
+    },
+    candidateItem: Record<string, unknown>
+  ) {
+    const evidence = [
+      {
+        snapshotAt: Date.now(),
+        candidateTitle: candidateItem.title,
+        analysisReason: advice.reason,
+      },
+    ];
+
+    if (advice.action === 'merge' && advice.targetRecipe) {
+      return repo.create({
+        type: 'update',
+        targetRecipeId: advice.targetRecipe.id,
+        confidence: advice.confidence,
+        source: HOST_AGENT_SOURCE,
+        description: advice.reason,
+        evidence,
+      });
+    }
+
+    if (advice.action === 'reorganize' && advice.reorganizeTargets?.length) {
+      // reorganize 不再创建 Proposal — 仅记录日志
+      return null;
+    }
+
+    if (advice.action === 'insufficient' && advice.coveredBy?.length) {
+      const target = advice.coveredBy[0];
+      return repo.create({
+        type: 'update',
+        targetRecipeId: target.id,
+        confidence: advice.confidence,
+        source: HOST_AGENT_SOURCE,
+        description: advice.reason,
+        evidence,
+      });
+    }
+
+    return null;
+  }
+
+  let tmpDir: string;
+  let connection: DatabaseConnection;
+  let sqlite: SqliteDatabase;
+  let repo: ProposalRepository;
+
+  beforeEach(async () => {
+    // Schema comes from the stable database facade: a full migration run on a
+    // fresh DB under an isolated temp projectRoot. PathGuard must point at the
+    // temp root because the Alembic source repo itself is an excluded project,
+    // which would otherwise redirect the DB path out of the test sandbox.
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'consolidated-proposal-'));
+    process.env.ALEMBIC_QUIET = '1';
+    pathGuard._reset();
+    pathGuard.configure({ projectRoot: tmpDir, knowledgeBaseDir: 'Alembic' });
+    connection = createDatabaseConnection({ path: '.asd/alembic.db' });
+    sqlite = await connection.connect();
+    await connection.runMigrations();
+    // Proposals below target synthetic recipe ids with no knowledge_entries
+    // rows; keep FK enforcement off exactly as the original setup did
+    // (connect() turns foreign_keys back on).
+    sqlite.pragma('foreign_keys = OFF');
+    repo = new ProposalRepository(connection.getDrizzle());
+  });
+
+  afterEach(() => {
+    connection.close();
+    pathGuard._reset();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  describe('merge advice → update Proposal', () => {
+    it('creates update Proposal with correct fields', () => {
+      const result = createProposalFromAdvice(
+        repo,
+        {
+          action: 'merge',
+          confidence: 0.85,
+          reason: 'High similarity with existing recipe',
+          targetRecipe: { id: 'r-001', title: 'HTTP Config', similarity: 0.78 },
+        },
+        { title: 'New HTTP Setup' }
+      );
+
+      expect(result).not.toBeNull();
+      expect(result?.type).toBe('update');
+      expect(result?.targetRecipeId).toBe('r-001');
+      expect(result?.source).toBe(HOST_AGENT_SOURCE);
+      expect(result?.confidence).toBe(0.85);
+      // update confidence 0.85 >= 0.7 → observing
+      expect(result?.status).toBe('observing');
+    });
+
+    it('returns null when duplicate exists', () => {
+      // Create a first update proposal
+      repo.create({
+        type: 'update',
+        targetRecipeId: 'r-001',
+        confidence: 0.85,
+        source: HOST_AGENT_SOURCE,
+        description: 'first',
+      });
+
+      // Second should be deduplicated
+      const result = createProposalFromAdvice(
+        repo,
+        {
+          action: 'merge',
+          confidence: 0.85,
+          reason: 'dup test',
+          targetRecipe: { id: 'r-001', title: 'HTTP', similarity: 0.78 },
+        },
+        { title: 'test' }
+      );
+
+      expect(result).toBeNull();
+    });
+  });
+
+  describe('reorganize advice → null (logged only)', () => {
+    it('returns null for reorganize advice', () => {
+      const result = createProposalFromAdvice(
+        repo,
+        {
+          action: 'reorganize',
+          confidence: 0.9,
+          reason: '3 recipes overlap significantly',
+          reorganizeTargets: [
+            { id: 'r-001', title: 'A', similarity: 0.8 },
+            { id: 'r-002', title: 'B', similarity: 0.75 },
+            { id: 'r-003', title: 'C', similarity: 0.7 },
+          ],
+        },
+        { title: 'test' }
+      );
+
+      expect(result).toBeNull();
+    });
+  });
+
+  describe('insufficient advice → update Proposal', () => {
+    it('creates update Proposal when coveredBy exists', () => {
+      const result = createProposalFromAdvice(
+        repo,
+        {
+          action: 'insufficient',
+          confidence: 0.75,
+          reason: 'Content already covered by existing recipe',
+          coveredBy: [{ id: 'r-005', title: 'Existing Pattern', similarity: 0.6 }],
+        },
+        { title: 'Insufficient candidate' }
+      );
+
+      expect(result).not.toBeNull();
+      expect(result?.type).toBe('update');
+      expect(result?.targetRecipeId).toBe('r-005');
+      expect(result?.source).toBe(HOST_AGENT_SOURCE);
+      // update confidence 0.75 >= 0.7 → observing
+      expect(result?.status).toBe('observing');
+    });
+  });
+
+  describe('unknown advice → null', () => {
+    it('returns null for unrecognized action', () => {
+      const result = createProposalFromAdvice(
+        repo,
+        {
+          action: 'unknown_action',
+          confidence: 0.5,
+          reason: 'test',
+        },
+        { title: 'test' }
+      );
+
+      expect(result).toBeNull();
+    });
+  });
+
+  describe('deprecate Proposal from submit_knowledge', () => {
+    it('creates deprecate Proposal with correct structure', () => {
+      const result = repo.create({
+        type: 'deprecate',
+        targetRecipeId: 'r-old',
+        relatedRecipeIds: ['r-new-001'],
+        confidence: 0.8,
+        source: HOST_AGENT_SOURCE,
+        description: 'Agent declares new recipe replaces old',
+        evidence: [{ snapshotAt: Date.now(), newRecipeIds: ['r-new-001'], declaredBy: 'agent' }],
+      });
+
+      expect(result).not.toBeNull();
+      expect(result?.type).toBe('deprecate');
+      expect(result?.targetRecipeId).toBe('r-old');
+      expect(result?.relatedRecipeIds).toEqual(['r-new-001']);
+      // deprecate threshold 0.0 → always observing
+      expect(result?.status).toBe('observing');
+    });
+  });
+});

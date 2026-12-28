@@ -1,0 +1,52 @@
+{
+  "verdicts": [
+    {
+      "findingId": "U12-F6",
+      "verdict": "confirmed",
+      "reasoning": "属实，且比描述更严重一点。ToolRouterAdapter.ts:252 只读 _meta.cached；code.ts:105-111 搜索缓存命中后只 continue，最终结果不带 cached；code.read 的 unchanged 分支（code.ts:790-798）也不设 cached；全仓 handlers 只写 cached:false。code.search 在 registry 里是 cache:'session'，code.read 是 'delta'（会映射成 'session'），所以 runtimeBridge.ts:163 在 policy!=='none' 且 hit!==true 时会把这些真实的缓存命中记成 metadata.cacheMiss=true，DiagnosticsCollector 的 cacheMisses 因此偏高。修正失败场景：完全相同的重复调用会先被 deterministicDuplicateGuard（duplicateCache.ts:163）短路，并正确计入 cacheHit。真正漏记的是绕过该守卫的命中，例如多 pattern 调用中部分 pattern 已缓存、参数组合不同但单个 pattern 键相同、code.read 返回 unchanged。这些情况被记成 miss，缓存收益统计因此失真。仅为可观测性问题，严重度保持 low。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "在 handlers/code.ts 中：code.search 全部 pattern 都命中 SearchCache 时设 _meta.cached=true，部分命中时可加一条 diagnosticWarning 或计数，不要把它标成整次命中；code.read 的 unchanged 模式设 _meta.cached=true（delta 模式是否算命中需要定义，建议不算）。ToolRouterAdapter 的映射保持不变。补测试：同一 SearchCache 上两次 code.search 用不同 maxResults 以外的组合，或用 code.read 两次触发 unchanged，断言 envelope.cache.hit=true 且 runtimeBridge 不记 cacheMiss。",
+      "behaviorChange": "visible"
+    },
+    {
+      "findingId": "U12-F7",
+      "verdict": "confirmed",
+      "reasoning": "属实。router.ts:262-266 的 catch 返回 fail(...)，而 kernel/registry.ts:339 的 fail 只有 {ok:false,data:null,error}，没有 _meta，也没有 diagnosticWarnings；router 里也没有任何 logger。ToolRouterAdapter.ts:177-186 的 catch 走 #errorEnvelope，diagnostics 为空。结果是：handler 崩溃、宿主 contextFactory.create 或 getAvailability 抛错、业务性 fail，三者在 envelope 上都是 status=error、warnings 为空，只能靠 'Tool execution error (' 文本前缀勉强区分，宿主接线错误则完全无法区分。这违反仓库规则“错误归类需有诊断事件”。属于可观测性缺口，不影响结果正确性，保持 low。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "router catch 返回带 _meta 的结果：cached:false、durationMs、tokensEstimate:0，以及 diagnosticWarnings [{code:'tool_handler_threw', stage:'handler', tool, message}]。adapter catch 在 diagnostics.warnings 中加 {code:'tool_host_context_failed', stage:'context'}，需要区分 create 与 getAvailability 时，在两处调用外各自包一层再标注 stage。envelope 结构不变，只是 warnings 内容增加。补测试：handler 抛 TypeError，以及 contextFactory.create 抛错，分别断言对应 warning code。",
+      "behaviorChange": "visible"
+    },
+    {
+      "findingId": "U12-F8",
+      "verdict": "confirmed",
+      "reasoning": "属实。DeltaCache.check() 内部用私有 md5()（DeltaCache.ts:67、119-121）计算指纹，set(path, hash, content) 则由调用方传入 hash。code.ts:1097-1102 的 freshnessFingerprint 是第二份实现，靠注释手工同步，并在 812、1169、1252 三处用于写入和比较。目前两处算法一致，没有现实故障。这是典型的重复实现、单源缺失，属于 low。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "首选不扩大公开面的做法：让 DeltaCache.set() 的 hash 参数可省略、由缓存内部计算，同时给 DeltaCache 加一个 isFresh(path, content) 或 fingerprintOf(path) 之类的比较方法，让 code.ts 的写前新鲜度门改用缓存自己的指纹。另一种做法是在 cache 模块里导出一个内部函数，供 code.ts 引用，且不经公开子路径再导出。这两种做法都要删除 freshnessFingerprint。注意 DeltaCacheLike（kernel/registry.ts:282）是宿主注入的接口，如果新增方法，要确认宿主 ../Alembic 只使用 new DeltaCache 实例（ToolScopeResources.ts:54 正是如此）。现有 write freshness 测试应保持通过。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U12-F9",
+      "verdict": "confirmed",
+      "reasoning": "属实。在 src、../Alembic/lib、../Alembic/bin、../AlembicDashboard/src 和 test 中都找不到 executeParallel 的调用；getSchemas 只在 test/tool-runtime-contract.test.ts:548 使用。executeParallel 调用 this.execute(call, callCtx) 时不传 options.getAvailability（execute 签名见 router.ts:185-189、226-227），所以排队期间宿主撤销的能力不会被重读；Math.max(perCallBudget,1000) 也会让总预算超过 ctx.tokenBudget。目前没有调用者，属于死代码加潜在契约漂移，严重度 low。去留依赖待用户决定的事项②（公开面收窄）。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "依赖决定②。如果收窄，就删除 executeParallel；getSchemas 改为内部函数，或继续只供测试使用。如果保留，executeParallel 要接收并透传 options.getAvailability，按 ctx.tokenBudget 封顶，不再用 Math.max 抬高下限，并补测试。无论哪种，都要同步 ToolRouter 的类型声明（config/agent-public-api-signatures.json 中 ToolRouter 绑定名不变），并在决定落地前不擅自删除。",
+      "behaviorChange": "public-api"
+    },
+    {
+      "findingId": "U12-F10",
+      "verdict": "confirmed",
+      "reasoning": "属实。SearchCache.makeKey（SearchCache.ts:25-27）只在测试中使用（tool-runtime-contract.test.ts:582、611-617），has() 和 SearchCacheEntry.createdAt 没有任何读取者。宿主 ../Alembic/lib/tools/ToolScopeResources.ts:54 只 new SearchCache，并使用 get/set/clear。真实键在 code.ts:96-104，含 projectRoot、generation、maxResults、contextLines，makeKey 缺少这些维度。外部若按公开的 makeKey 构造键，就会跨 maxResults 或跨写入代际串用结果。目前没有这样的调用者，属于死代码加误导性公开 API，严重度 low。依赖决定②。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "依赖决定②。如果收窄，就删除 makeKey 和 has（createdAt 可一并删除，它只是条目内部字段），并相应调整测试。如果保留，把 code.ts 的键构造迁入 SearchCache.makeKey，改为对象参数 {projectRoot, generation, pattern, glob, regex, maxResults, contextLines}，作为键的唯一来源，code.ts 改为调用它。两种做法都属于 public-api 变更，要更新签名快照。",
+      "behaviorChange": "public-api"
+    },
+    {
+      "findingId": "U12-F11",
+      "verdict": "refuted",
+      "reasoning": "证据不实。test/tool-runtime-contract.test.ts:396-437 有 'keeps exclusive calls isolated' 参数化用例，覆盖了先写后读、先读后写、写写三种顺序，断言持有期间只有第一个调用进入；439-460 还覆盖了排队中的 mutation 被取消后不执行。所以“test 中 rg exclusive 无任何用例”不成立。失败场景说的“code.write 与并发读交错执行”正是现有用例要防的：write 执行时 #exclusive 会阻止 drain，屏障失效也不会导致交错。唯一没覆盖的是一个更窄的排序属性：R1 活跃、W 排队后，后到的 R2 不能越过 W（防止写饥饿）。即使这个属性回退，后果也只是写被延后，不会让读写交错，不值得作为独立发现。",
+      "adjustedSeverity": "none",
+      "fixGuidance": "无需作为发现处理。如果以后要调整 #drain 的跳过逻辑，可以顺手在现有 it.each 旁边加一条“R1 活跃 → W 入队 → R2 入队，断言顺序 R1→W→R2”的用例，防止写饥饿回归。",
+      "behaviorChange": "none"
+    }
+  ]
+}

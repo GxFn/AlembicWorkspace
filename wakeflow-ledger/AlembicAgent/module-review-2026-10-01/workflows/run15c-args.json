@@ -1,0 +1,27 @@
+{
+ "packages": [
+  {
+   "key": "L6-P16r6",
+   "layer": "L6-agent-context-memory",
+   "id": "P16",
+   "issueIds": [
+    "C16",
+    "C17",
+    "C18",
+    "C19"
+   ],
+   "title": "PlanTracker terminal 语义回退的根治：不得完成带文件目标的阅读类步骤",
+   "severity": "medium",
+   "category": "audit-followup",
+   "behaviorChange": "visible",
+   "files": [
+    "src/agent/context/exploration/PlanTracker.ts",
+    "test/ExplorationStrategies.test.ts"
+   ],
+   "deps": [],
+   "decision": null,
+   "note": "这是 L6-P16 第三次补修（r3 0ed0a4c、r4 81df730、r5 bf3abc4）。每一轮都在收紧 terminal/exec 语义规则的措辞匹配，每一轮审计或复查都能再举出新的命中写法：r5 复查确认“执行 git hooks”“运行 Node 18”“运行 docker container”“执行 make 目标”配 ls/git status 仍会把带文件目标的阅读步骤标成完成；英文分支 \\\\b(?:run|exec…|commands?|shell|terminal)\\\\b 会命中路径片段（src/cli/commands.ts、src/runner/run.ts）和散文“run loop”；裸“命令/终端”子串命中“阅读命令行解析模块 src/cli.ts”。审计与复查都建议的根治方向（与原 P16 决策“收紧语义回退匹配、偏差度量只看连续计划外探索动作”一致，不扩大范围）：terminal 的语义回退不得完成带明确文件目标的阅读/大纲类步骤——步骤描述里有文件或目录目标（与 read/outline 的硬门槛同一口径）时，只有对应文件的 read/outline 动作能完成它；terminal 只能完成没有文件目标、语义上就是“执行命令/运行测试/查看状态”的步骤。在这个门槛下，措辞匹配的漏网写法不再能误完成阅读步骤。同时修正规则旁注释与实际行为一致（r5 复查指出 ARGUMENT_COMMAND_NAMES 注释措辞过度）。RED 用例：r5 复查列出的四种写法、英文路径片段与 run loop 散文、裸“命令/终端”子串，各配 ls/git status，断言阅读步骤保持 pending 并计入计划外；正向保持：无文件目标的“运行单元测试”“执行 npm test”“查看 git 状态”仍可被 terminal 完成；r5 已有的正反用例全部继续通过。提交说明如实写明可见行为变化（terminal 不再能完成带文件目标的步骤）。"
+  }
+ ],
+ "maxRunning": 1
+}

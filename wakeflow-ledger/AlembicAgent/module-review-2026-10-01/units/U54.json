@@ -1,0 +1,362 @@
+{
+  "unitId": "U54",
+  "moduleSummary": "U54 覆盖 Agent 服务入口层：AgentRunContracts（run/profile/context/execution/result 的公开类型词汇）、AgentRuntimeBuilder（把已编译 profile 装配成 AgentRuntime）、AgentService（输入校验、profile 编译、协调派发、开工前取消检查、runtime 调用与状态/用量/异常归一化），以及两个直接消费 AgentService 的任务入口：ScanRunProjection（只从 knowledge.submit 的已持久化回执投影 Recipe）和 TranslationAgentRun（translation-json profile 调用与 JSON 解析回退）。主路径整体健康、测试较密（agent-lifecycle、scan-run-projection、pipeline-outcome-abandoned 等），上一轮 R08 已修复的取消/超时/部分回执问题当前代码仍成立。本轮发现的问题集中在：异常状态按错误消息正则归类（可能把内部错误报成 timeout/aborted，进而被宿主当作可恢复或非失败）；翻译在 JSON 缺字段时静默回退原文且宿主无告警；契约里声明但无人读取的字段（abortPolicy 'finish-tier'、responseShape、onParseError/parseError 等）与实际行为漂移；以及若干注释漂移和死分支。没有发现 critical/high 级问题。",
+  "files": [
+    {
+      "path": "src/agent/runs/scan/ScanRunProjection.ts",
+      "lines": 163,
+      "readCompletely": true,
+      "responsibility": "把扫描 AgentRunResult 投影为宿主可消费的 Recipe 结果：Recipe 身份只来自 isPersistedSubmission 认可的 knowledge.submit created 回执，provider 文本永远不产生 Recipe；附带运行失败 error 和扫描诊断。它不负责发起运行（ScanAgentRun）、不负责校验/持久化 Recipe（knowledge 工具与 Core）。",
+      "interface": [
+        {
+          "name": "projectScanRunResult",
+          "kind": "function",
+          "contract": "输入 {label?, task:'extract'|'summarize', result:AgentRunResult, fallback(label), onParseError?}；输出 ScanKnowledgeProjection。有 created 回执时：extract 返回 {targetName, extracted, recipes, diagnostics}，summarize 返回首个 Recipe 展开字段 + recipes/extracted/diagnostics；无回执时返回 fallback(label) + diagnostics(usedFallback=true)。result.status 非 success 时额外带 error（与已持久化 recipes 并存，测试有意保留）。不抛错；onParseError 被声明但从未调用。"
+        },
+        {
+          "name": "extractCreatedRecipes",
+          "kind": "function",
+          "contract": "从 toolCalls 过滤 isPersistedSubmission，返回规范化 ScanRecipe[]（id 去空白、candidateId=id、status='created'、lifecycle 透传 pending|staging）。依赖 isPersistedSubmission 已验证 id 非空与 lifecycle 合法，否则 (receipt.id as string).trim() 会抛错。未经 runs/index 再导出，仅模块内使用。"
+        },
+        {
+          "name": "ScanRecipe / ScanProjectionOptions / ScanKnowledgeProjection",
+          "kind": "type",
+          "contract": "投影结果结构；ScanKnowledgeProjection 是开放 Record 加可选 error。"
+        }
+      ],
+      "consumers": [
+        "src/agent/runs/scan/ScanAgentRun.ts（runScanAgentTask 运行后投影）",
+        "src/agent/runs/index.ts 与 src/agent/service/index.ts（公开再导出 projectScanRunResult）",
+        "../Alembic/lib/service/module/ModuleService.ts（经 runScanAgentTask 读取 recipes/diagnostics.persistenceOutcome）",
+        "../Alembic/lib/http/routes/ai.ts /summarize（result.error 存在即抛 ValidationError）",
+        "../Alembic/lib/http/routes/extract.ts、../Alembic/lib/cli/AiScanService.ts（经 runScanAgentTask）"
+      ],
+      "dependencies": [
+        "../../utils/toolOutcomes.js（isKnowledgeSubmit/isPersistedSubmission/readToolObservation）",
+        "AgentRunContracts.AgentRunResult",
+        "AgentRuntimeTypes（AgentDiagnostics/ToolCallEntry）"
+      ],
+      "failureHandling": "运行非 success 时把 status 与 reply 拼成 error 字段并保留已确认 recipes（部分结果语义正确，有测试）；零 submit 或 submit 全失败时走 fallback 并在 diagnostics 中标 persistenceOutcome/ignoredUnpersistedOutput，不从 provider 文本伪造 Recipe。没有日志，诊断以返回数据形式交给宿主（ModuleService 会记录）。",
+      "testCoverage": "test/scan-run-projection.test.ts（12 例全过）：created/staging 投影、混合批次过滤、零 submit 不伪造、失败 submit 不伪造、summarize 保留身份、失败 envelope 内 created 不投影、成功 host envelope、timeout 部分回执保留 error；test/scan-run-production-integration.test.ts 真实 Core 持久化。缺口：onParseError 从不触发没有被测试暴露；diagnostics.collectScanRecipeCallCount 语义未断言。",
+      "layerFit": "放在 agent/runs/scan 合适：属于 Agent 侧任务结果投影，只依赖 agent 内部 utils 与契约类型。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/runs/translation/TranslationAgentRun.ts",
+      "lines": 99,
+      "readCompletely": true,
+      "responsibility": "以 translation-json profile 调用 AgentService，把中文 summary/usageGuide 翻译成英文并解析 JSON；运行失败时返回原文加 error，解析失败时返回原文并通知可选观察者。不负责 HTTP 响应与降级告警（宿主 /translate 路由负责）。",
+      "interface": [
+        {
+          "name": "runTranslationJson",
+          "kind": "function",
+          "contract": "输入 {agentService, summary?, usageGuide?, onParseError?}；两者皆空直接返回空串不发起运行。运行 status 非 success 返回 {原文, error}；成功则解析 reply（```json 代码块 → 第一个 {...} → 整段），字段非字符串时逐字段回退原文且不带 error。不接受 abortSignal/timeoutMs（依赖 profile 预算 120s）。agentService.run 抛出的异常（输入校验、build 失败、coordinated 失败）直接透传。"
+        },
+        {
+          "name": "TranslationJsonResult",
+          "kind": "type",
+          "contract": "{summaryEn, usageGuideEn, error?}；error 只在运行非 success 时出现，解析回退不设置。"
+        }
+      ],
+      "consumers": [
+        "src/agent/runs/index.ts、src/agent/service/index.ts（公开再导出）",
+        "../Alembic/lib/http/routes/ai.ts POST /api/v1/ai/translate（唯一生产调用；result.error 时带 warning 回退原文，否则 success:true 直接返回 data）"
+      ],
+      "dependencies": [
+        "#shared/observers.js（observeSafely）",
+        "AgentService（类型）",
+        "profiles/definitions/translation.profile.ts（translation-json profile：chat preset、single 策略、maxIterations 1、timeoutMs 120000）"
+      ],
+      "failureHandling": "运行失败 → 原文 + error；JSON.parse 抛错 → observeSafely 调用 onParseError 后返回原文（无 error，Agent 侧无日志）；JSON 合法但缺字段/字段非字符串 → 静默逐字段回退原文，既不调 onParseError 也不记录任何诊断；无取消/超时入参。",
+      "testCoverage": "仅 test/agent-surface-floor.test.ts 'retains translation fallback when the optional parse observer throws' 一例。缺口：运行非 success 分支、代码块解析、缺字段/部分字段回退、空输入短路均无测试。",
+      "layerFit": "放在 agent/runs/translation 合适（任务级 Agent 运行入口）。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/service/AgentRunContracts.ts",
+      "lines": 260,
+      "readCompletely": true,
+      "responsibility": "Agent 服务层的公开类型词汇：profile 引用/覆盖/定义/编译产物、并发计划、run 输入（message/context/execution/presentation）、run 结果与状态、以及 runtime 端口 AgentRuntimeLike/AgentRuntimeRunOptions/AgentRuntimeBuildOptions。纯类型文件，无运行时绑定，不拥有任何行为。",
+      "interface": [
+        {
+          "name": "AgentRunInput / AgentRunContext / AgentRunMessage / AgentRunExecutionOptions / AgentRunPresentationOptions",
+          "kind": "type",
+          "contract": "AgentService.run 的输入；profile、message.content、context.source 必填（由 validateRunInput 运行时校验）；execution 承载 timeoutMs/abortSignal/shouldAbort/budgetOverride/toolChoiceOverride/groundingEnforcement/diagnostics/回调；presentation.stream 会写入 message.metadata.stream，responseShape 无人读取。"
+        },
+        {
+          "name": "AgentRunResult / AgentRunStatus / AgentRunUsage",
+          "kind": "type",
+          "contract": "status ∈ success|blocked|aborted|timeout|error；phases 透传 runtime 阶段结果；toolCalls/usage 在失败时为已确认部分快照。"
+        },
+        {
+          "name": "AgentProfileRef / AgentProfileOverride / AgentProfileDefinition / CompiledAgentProfile / AgentProfileDefaults / AgentStrategyTemplate / AgentConcurrencyPlan / AgentActionSpace / AgentServiceKind / BuiltinAgentPreset / AgentProfile",
+          "kind": "type",
+          "contract": "profile 编译链路的结构；AgentConcurrencyPlan.abortPolicy、CompiledAgentProfile.projection/serviceKind/lifecycle 只被复制不被消费；AgentProfile 接口无任何引用。"
+        },
+        {
+          "name": "AgentRunCoordinationHooks / AgentChildInputFactory",
+          "kind": "type",
+          "contract": "协调器在 child 结果/tier 完成时回调宿主，回调抛错会让父 run 以带 partialResult 的 Error 抛出；childInputFactories 按 dimId 懒构造 child 输入。"
+        },
+        {
+          "name": "AgentRuntimeLike / AgentRuntimeRunOptions / AgentRuntimeBuildOptions",
+          "kind": "type",
+          "contract": "AgentService 与 runtime 之间的结构型端口；execute 可能抛错（超时为 AgentExecutionTimeoutError，带部分快照）。"
+        }
+      ],
+      "consumers": [
+        "src/agent/service/AgentService.ts、AgentRuntimeBuilder.ts（端口与输入输出）",
+        "src/agent/profiles/AgentProfileCompiler.ts、AgentProfileRegistry.ts、definitions/*.profile.ts（profile 定义）",
+        "src/agent/coordination/AgentRunCoordinator.ts（协调钩子/并发计划）",
+        "src/agent/runs/**（结果类型）",
+        "src/agent/service/index.ts（export * 公开）",
+        "../Alembic/lib/recipe-pipeline/generate/execution/*（AgentRunInputBuilders、SessionExecutionBuilder、AgentRunProjections 等构造输入与读取结果）",
+        "../Alembic/lib/http/routes/ai.ts、../Alembic/lib/cli/AiScanService.ts"
+      ],
+      "dependencies": [
+        "runtime/AgentMessage（类型）",
+        "runtime/AgentRuntimeTypes（AgentDiagnostics/FileCacheEntry/ProgressEvent/ToolCallEntry）",
+        "runtime/SystemRunContext（类型）"
+      ],
+      "failureHandling": "纯类型；运行时校验仅由 AgentService.validateRunInput 覆盖三个必填字段，其余字段（memoryCoordinator/contextWindow/trace 为 unknown）无结构校验。",
+      "testCoverage": "通过 agent-lifecycle、contract-surface、public-strict-consumer fixture 间接类型覆盖；没有测试断言 abortPolicy/responseShape 等声明字段被消费。",
+      "layerFit": "放在 agent/service 合适；但 profile 定义类型（AgentProfileDefinition 等）被 profiles/ 大量引用，形成 profiles → service 的反向类型依赖，属可接受的类型级耦合。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/service/AgentRuntimeBuilder.ts",
+      "lines": 125,
+      "readCompletely": true,
+      "responsibility": "把（已编译或待编译的）profile 解析为 preset，实例化 capability 与 PolicyEngine，并注入宿主 aiProvider、toolRegistry/toolRouter、container、projectRoot/dataRoot 与 per-run 回调，构造一个新的 AgentRuntime。不负责 profile 注册（使用默认编译器兜底）、不负责运行生命周期。",
+      "interface": [
+        {
+          "name": "AgentRuntimeBuilder",
+          "kind": "class",
+          "contract": "constructor({container, toolRegistry, aiProvider, projectBriefing?, projectRoot?=cwd, dataRoot?=projectRoot, toolRouter?})；build(profileRef|CompiledAgentProfile, {lang,onProgress,onToolCall}) 每次返回新 AgentRuntime 与新 capability 实例；未编译 ref 用懒建的 createDefaultProfileCompiler（不是宿主注入的编译器）；未知 preset/capability 时同步抛错。"
+        },
+        {
+          "name": "default export",
+          "kind": "class",
+          "contract": "同 AgentRuntimeBuilder。"
+        }
+      ],
+      "consumers": [
+        "src/agent/service/AgentService.ts（run 中 build(compiledProfile)，唯一生产调用点）",
+        "src/agent/service/index.ts（公开导出）",
+        "../Alembic/lib/injection/modules/AgentModule.ts（单例 agentRuntimeBuilder，传 toolRegistry/toolRouter/aiProvider/projectRoot/dataRoot，不传 projectBriefing）",
+        "../Alembic/lib/injection/ServiceMap.ts（类型）",
+        "test/conversation-capability.test.ts、plan-agent-run.test.ts、module-mining-agent-run.test.ts、mining-e2e-pipeline.test.ts、agent-lifecycle.test.ts（真实 builder 装配）"
+      ],
+      "dependencies": [
+        "@alembic/core/logging",
+        "#shared/observers.js",
+        "#tools/kernel（ToolRouterContract 类型）",
+        "tools/runtime/toolsets/CapabilityRegistry",
+        "policies（PolicyEngine）",
+        "profiles（AgentProfileCompiler、presets.getPreset）",
+        "runtime/AgentRuntime"
+      ],
+      "failureHandling": "无 try/catch：编译、getPreset、CapabilityRegistry.create（未知名称抛 'Unknown capability'）的错误同步抛给 AgentService.run（此时在 run 的 try 之外）；日志只有 debug 级 'building runtime'。",
+      "testCoverage": "多个测试用真实 builder 跑通装配（agent-lifecycle 'service compilation preserves explicit preset params at the real builder seam' 等）；未覆盖：未编译 ref 走默认编译器分支、未知 capability 抛错路径。",
+      "layerFit": "放在 agent/service 合适；直接 import ../../tools/runtime/toolsets/CapabilityRegistry 属 agent → tools 允许方向。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/service/AgentService.ts",
+      "lines": 432,
+      "readCompletely": true,
+      "responsibility": "Agent 运行统一入口：校验输入、编译 profile、对带并发计划的 profile 交给 AgentRunCoordinator 递归运行 child、开工前取消/期限检查、构造 AgentMessage 与 runtime 选项、调用 runtime.execute，并把结果/异常归一化为 AgentRunResult（状态推断、用量、部分回执）。不负责并发分区/合并（coordinator）、不负责运行中轮询 shouldAbort。",
+      "interface": [
+        {
+          "name": "AgentService",
+          "kind": "class",
+          "contract": "constructor({runtimeBuilder, profileCompiler?, runCoordinator?})；run(input): Promise<AgentRunResult>。抛错语义：输入缺 profile/message.content/context.source、profile 编译失败、shouldAbort 检查抛错、runtime build 失败、coordinated run 失败（Error 上附 partialResult/coordinationFailures）都会 reject；runtime.execute 抛错则 resolve 为 status 由消息正则推断的失败结果并保留 runtime 绑定的部分快照；开工前 abort/timeout 返回 status aborted|timeout 且不构建 runtime。"
+        },
+        {
+          "name": "AgentServiceOptions",
+          "kind": "type",
+          "contract": "构造参数；runtimeBuilder 可为结构型 AgentRuntimeBuilderLike。"
+        },
+        {
+          "name": "default export",
+          "kind": "class",
+          "contract": "同 AgentService。"
+        }
+      ],
+      "consumers": [
+        "src/agent/runs/{scan,translation,plan,relation,evolution,module-mining}/*（以 agentService.run 发起任务）",
+        "src/agent/service/index.ts（公开导出）",
+        "../Alembic/lib/injection/modules/AgentModule.ts（单例 agentService，注入宿主 profileCompiler 与 runCoordinator）",
+        "../Alembic/lib/recipe-pipeline/generate/execution/AiDimensionSessionRunner.ts、AiDimensionPipeline.ts、strict/*Runtime.ts、ModuleMiningWorkflow.ts、IncrementalRescanWorkflow.ts、plan/PlanSelectionGate.ts（冷启动/重扫/strict 链路直接 run）",
+        "../Alembic/lib/http/routes/ai.ts、extract.ts、recipes.ts、../Alembic/lib/cli/AiScanService.ts、../Alembic/bin/cli.ts",
+        "../Alembic/lib/recipe-pipeline/generate/execution/AgentRunProjections.ts（按 status 区分 timeout/aborted/blocked/error，aborted 不计入 failedDimensionIds）"
+      ],
+      "dependencies": [
+        "node:crypto randomUUID",
+        "@alembic/core/logging",
+        "#shared/observers.js、#shared/operation.js（runOperation）",
+        "coordination/AgentRunCoordinator",
+        "profiles/AgentProfileCompiler",
+        "runtime/AgentExecutionTimeoutError（readRuntimeFailureSnapshot）、AgentMessage、DiagnosticsCollector",
+        "AgentRunContracts、AgentRuntimeBuilder（类型）"
+      ],
+      "failureHandling": "开工前：abortSignal 已触发或 shouldAbort 为 true → aborted；shouldAbort 等待超过 timeoutMs → timeout，均记录 cancelReason/diagnostics 警告与日志；shouldAbort 抛错 → 记录 warn 后抛出。执行中：取消/超时由 runtime 边界负责；execute 正常返回时 inferRunStatus 依据 _pipelineOutcome、cancelReason、timedOutStages（已恢复超时豁免）、policy_rejected、fallback_reply、空回复推断状态；execute 抛错时用 readRuntimeFailureSnapshot 取 runtime 自己绑定的部分回执，状态由 inferErrorStatus 用错误消息正则归类。coordinated 失败只记 warn 后原样抛出。所有日志经 observeSafely 不会反噬结果。",
+      "testCoverage": "test/agent-lifecycle.test.ts 覆盖较全：服务层超时传播、硬超时保留回执、协作式 resolve-on-abort、晚到回复丢弃、policy 拒绝 → blocked、取消传播、显式 timeout 转发、shouldAbort 预检真/挂起/超时、执行后失败保留回执、同一 Error 多 runtime 隔离、不可信 partialResult 不采信；test/pipeline-outcome-abandoned.test.ts 覆盖 recovered 超时。缺口：inferErrorStatus 对非超时错误消息的分类（如含 timeout/abort/denied 子串的内部错误）、runtime build 失败路径、coordinated 失败重抛路径无服务层直接用例。",
+      "layerFit": "放在 agent/service 合适；describeRun/getRecord/stringValue 等小工具与其他文件有重复，但不越层。",
+      "verdict": "minor-issues"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U54-F1",
+      "file": "src/agent/service/AgentService.ts",
+      "line": 359,
+      "severity": "medium",
+      "category": "error-handling",
+      "title": "runtime 异常的终态按错误消息子串正则归类，内部错误可被报成 timeout/aborted/blocked",
+      "evidence": "359-371: `function inferErrorStatus(err: unknown): AgentRunStatus { const message = err instanceof Error ? err.message : String(err); if (/timeout/i.test(message)) { return 'timeout'; } if (/abort/i.test(message)) { return 'aborted'; } if (/forbidden|blocked|denied/i.test(message)) { return 'blocked'; } return 'error'; }`；196-207 行把它作为失败结果的 status。runtime 抛出的异常除 AgentExecutionTimeoutError（code='AGENT_EXECUTION_TIMEOUT'）外，还包括策略/工具管道后处理失败直接重抛（AgentRuntime.ts:1543 `throw err instanceof Error ? err : new Error(String(err), { cause: err })`），其消息来自任意下游（如 AgentEventBus.ts:219 `AgentEventBus request timeout: ...`、shared/projectPath.ts `Access denied: path is outside project root`）。",
+      "failureScenario": "生成维度 child run 中工具后处理抛出 'AgentEventBus request timeout: X (5000ms)'：服务层返回 status='timeout' 而 diagnostics 中 timedOutStages 为空、cancelReason 也不是 stage_timeout；宿主 AgentRunProjections.isRecoverableProducerTimeoutIssue 在 timedOutStages 为空时 timeoutMatchesProducer=true，只要已有成功候选就把该维度当作可恢复的生产者超时而不计失败。同理消息含 'abort' 的内部错误被报为 aborted，宿主 failedDimensionIds 过滤掉 aborted，真实故障被当作用户取消；含 'denied' 的路径错误被报为 blocked（策略拒绝语义）。且这一归类没有写入 diagnostics（只有一条 warn 日志），事后难以区分。",
+      "suggestedFix": "按结构化标识归类：`err instanceof AgentExecutionTimeoutError` 或 code==='AGENT_EXECUTION_TIMEOUT' → timeout；`err.name==='AbortError'` 或 input.execution?.abortSignal?.aborted → aborted；其余一律 error，不再用消息正则推断 blocked（policy 拒绝已由 runtime 以 policy_rejected 正常返回）。同时在失败结果的 diagnostics 中记录 `service_error_classified`（code、errorName、选中的状态）。不改公开导出；宿主可见行为变化是：消息碰巧含关键字的内部错误会从 timeout/aborted/blocked 改报为 error（更准确）。需补 RED 用例：抛出 'X request timeout' 的普通 Error 应得 error。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U54-F2",
+      "file": "src/agent/runs/translation/TranslationAgentRun.ts",
+      "line": 86,
+      "severity": "medium",
+      "category": "observability",
+      "title": "翻译 JSON 缺字段或解析失败时静默回退中文原文，结果不带 error，宿主当作成功翻译返回",
+      "evidence": "86-99: `function normalizeTranslation(value, fallback) { if (!value || typeof value !== 'object') { return fallback; } ... summaryEn: typeof record.summaryEn === 'string' ? record.summaryEn : fallback.summaryEn, usageGuideEn: ... : fallback.usageGuideEn }` —— 缺字段/类型不符既不调用 onParseError 也无日志；77-83 解析异常只调用可选 onParseError，返回的 fallback 不含 error。宿主 ../Alembic/lib/http/routes/ai.ts 只在 `result?.error` 时附 warning，否则 `res.json({ success: true, data: result })`。",
+      "failureScenario": "模型返回合法 JSON 但键名不同（如 {\"summary_en\":\"...\",\"usage_guide_en\":\"...\"} 或只翻了 summaryEn）：normalizeTranslation 把缺失字段静默替换为中文原文，onParseError 不触发，Agent 与宿主都无任何日志；/translate 返回 success:true、无 warning，Dashboard 把中文原文当作英文 summaryEn/usageGuideEn 保存。模型返回非 JSON 文本时宿主虽有一条 warn 日志，但响应同样 success:true 且无 warning，调用方无法得知未翻译。违反仓库规则“任何 fallback/降级必须有可定位日志或诊断事件”。",
+      "suggestedFix": "在 parseTranslationJson/normalizeTranslation 中区分三种结果：完全解析、部分字段回退、整体回退；部分或整体回退时在返回值上设置 `error`（例如 'translation_parse_fallback: missing summaryEn'），缺字段时也调用 onParseError（或新增 onFallback 观察），并在 Agent 侧通过 Logger 记录 warn（含缺失字段名与 reply 长度，不记录原文）。TranslationJsonResult 已有可选 error 字段，属于类型兼容的行为变更；宿主 /translate 会因此附带 warning（宿主可见行为改进）。补测试：缺字段、部分字段、代码块、非 success 四个分支。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U54-F3",
+      "file": "src/agent/service/AgentRunContracts.ts",
+      "line": 57,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "AgentConcurrencyPlan.abortPolicy 被 profile 声明为 'finish-tier'，但协调器从不读取，实际行为是逐 child 停止新任务",
+      "evidence": "57: `abortPolicy?: 'stop-new' | 'cancel-running' | 'finish-tier';`；generate.profile.ts:25 与 ScopedModuleMiningProfile.ts:30 设置 `abortPolicy: 'finish-tier'`；rg 显示 src 中除这三处外无任何读取。AgentRunCoordinator.ts:104-119 在每个 child 开始前检查 shouldAbort，命中即 createChildAbortedResult，同一 tier 中排队未启动的 child 也被置为 aborted。",
+      "failureScenario": "冷启动 generate-session（tiered，并发 2）在第 1 层运行时用户取消：profile 声明 finish-tier（本层跑完再停），实际同一 tier 中尚在 limit 队列里的维度被直接标记 child-run-aborted，宿主 abortedDimensionIds 包含这些维度。任何按契约字段理解行为的调用方（或下一个新增 profile 选 'cancel-running'）都会得到与声明不符的结果，且没有任何诊断提示该字段被忽略。",
+      "suggestedFix": "二选一并补测试：①删除 abortPolicy 字段及两个 profile 中的声明（仅类型面变化，不影响 451 个运行时绑定），在协调器注释中写明实际语义为 stop-new；②在 AgentRunCoordinator.runChildren 中按 abortPolicy 实现 finish-tier/stop-new/cancel-running，并对未支持取值记录诊断。推荐①，因为当前宿主依赖的就是现行 stop-new 行为；无论哪种，都需在 AgentRunCoordinator 所在单元同步修改。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U54-F4",
+      "file": "src/agent/runs/scan/ScanRunProjection.ts",
+      "line": 29,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "onParseError 选项与 diagnostics.parseError 已失效：宿主传入的解析失败告警回调永不触发",
+      "evidence": "29: `onParseError?: (err: unknown) => void;` 声明在 ScanProjectionOptions，但 41-46 解构 `{ label, task, result, fallback }` 未取 onParseError；116 `parseError = null` 无任何调用方传值，146 恒输出 `parseError: null`。ScanAgentRun.ts 透传 onParseError；宿主 ai.ts /summarize（`onParseError: () => logger.warn('AI summarize failed to parse fallback JSON')`）与 extract.ts 都传入了回调。",
+      "failureScenario": "投影已改为“只认 persisted 回执、不解析 provider 文本”后不再有解析步骤，宿主仍以为解析失败会产生 warn 日志；排查“扫描无 Recipe”时会去找永远不会出现的 'failed to parse fallback JSON' 日志，diagnostics.parseError 恒为 null 也误导读者以为解析成功。",
+      "suggestedFix": "从 ScanProjectionOptions 与 buildScanDiagnostics 删除 onParseError/parseError，并在 RunScanAgentTaskOptions.onParseError 上标注 @deprecated（或一并删除）——属于公开类型面收窄（无运行时绑定变化），宿主三处传参需在 ../Alembic 同步删除，依赖待决事项②（公开面收窄）的决定；在决定前至少给 ScanRunProjection 的选项加注释说明该回调不会被调用。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U54-F5",
+      "file": "src/agent/service/AgentService.ts",
+      "line": 153,
+      "severity": "low",
+      "category": "observability",
+      "title": "runtime 构建与消息组装在 try 之外，失败时只有 'run start' 日志、没有失败日志，且与 execute 失败的返回语义不一致",
+      "evidence": "153-161: `const runtime = this.#runtimeBuilder.build(compiledProfile, {...}); if (input.context.fileCache !== undefined) { runtime.setFileCache?.(input.context.fileCache); } const message = buildAgentMessage(input); try { ...`。AgentRuntimeBuilder.build 中 `CapabilityRegistry.create` 遇到未注册能力抛 `Unknown capability: ${name}`，getPreset/policy 工厂也可能抛错。",
+      "failureScenario": "宿主注册的 capability 未加载（或 preset 的 policy 工厂抛错）时，run() 直接 reject：日志里只有 '[AgentService] run start ...'，没有 'runtime execute failed'，冷启动监控（163-164 行注释所依赖的日志对）会把该维度看成仍在运行；同一类“运行未能开始”的错误，在 execute 内抛出时 resolve 为 status=error 结果，在 build 阶段抛出时却 reject，调用方（如 runTranslationJson 只检查 status）需要两套处理。",
+      "suggestedFix": "把 build/setFileCache/buildAgentMessage 包进 try 或单独 try：失败时记录 '[AgentService] runtime build failed' warn（含 trace 与错误消息），然后保持抛出（不改变现有 reject 语义，避免宿主行为变化）；如要统一为 status=error 结果则属宿主可见行为变更，需另行确认。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U54-F6",
+      "file": "src/agent/service/AgentService.ts",
+      "line": 93,
+      "severity": "low",
+      "category": "cancellation-timeout",
+      "title": "shouldAbort 预检消耗的时间不从 runtime 期限中扣除，单次 run 实际可达 2×timeoutMs",
+      "evidence": "91-99: `const timeout = input.execution?.timeoutMs; const check = await runOperation(() => shouldAbort(), { abortSignal: ..., timeoutMs: typeof timeout === 'number' && ... ? timeout : undefined });` 之后 169/272 行 `runtime.execute(message, buildRuntimeOptions(input))` 仍传入原始 `timeoutMs: input.execution?.timeoutMs`。",
+      "failureScenario": "宿主给维度 child 设置 timeoutMs=600000，shouldAbort 读取持久化取消标志时因锁等待耗时 590s 后返回 false：runtime 再获得完整 600s，整个 run 最长约 1190s，超出调用方声明的显式期限，阶段超时诊断也不会反映预检耗时。",
+      "suggestedFix": "记录预检开始时间，传给 runtime 的 timeoutMs 取 `max(1, timeoutMs - elapsed)`（剩余预算），剩余为 0 时直接走 preflight timeout 分支；在 diagnostics 中记录预检耗时。宿主可见行为仅在预检耗时显著时变化（更严格遵守期限）。",
+      "confidence": "medium",
+      "scope": "local"
+    },
+    {
+      "id": "U54-F7",
+      "file": "src/agent/service/AgentRunContracts.ts",
+      "line": 187,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "多项契约字段只被写入/复制、从不被消费：responseShape、CompiledAgentProfile.projection/serviceKind/lifecycle、AgentProfile 接口",
+      "evidence": "187: `responseShape?: 'agent-result' | 'chat-reply' | 'system-task-result';`（rg 在 src 与 ../Alembic/lib 中无任何读取，仅 TranslationAgentRun.ts:38、ScanAgentRun.ts 等写入）；72-82 `export interface AgentProfile {...}` 无任何引用；104 `projection?: string;` 与 93-94 serviceKind/lifecycle 只由 AgentProfileCompiler 复制，服务/协调/runtime 均不读取。",
+      "failureScenario": "调用方按 responseShape:'chat-reply' 或 profile projection:'json-object' 期待不同形状的结果，实际 AgentService 对所有 profile 返回同一 AgentRunResult；translation-json 声明 projection 'json-object' 却仍需 TranslationAgentRun 自己解析 JSON。新调用方会依据这些字段写出无效配置而得不到任何提示。",
+      "suggestedFix": "在这些字段上加注释标明“仅描述性元数据，运行时不消费”，或删除 responseShape 与 AgentProfile（类型面收窄，无运行时绑定变化），依赖待决事项②（公开面收窄）；若保留 projection/serviceKind，应在 AgentService 日志 trace 中输出以至少产生可观测用途。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U54-F8",
+      "file": "src/agent/service/AgentRuntimeBuilder.ts",
+      "line": 115,
+      "severity": "low",
+      "category": "doc-drift",
+      "title": "注释称“能力实例跨运行复用”，代码却在每次 build 时新建全部 capability 实例；另有 as never 绕过类型且无说明",
+      "evidence": "115: `// 能力实例跨运行复用，这里只传与运行无关的配置；记忆协调器按每次运行经上下文进入循环。`；79-81: `const capabilities = ((preset.capabilities as string[]) || []).map((name) => CapabilityRegistry.create(name, this.#getCapabilityOpts()));`，CapabilityRegistry.create 每次 `return new Cls(opts)`。96-97: `aiProvider: this.#aiProvider as never, toolRegistry: this.#toolRegistry as never,` 无原因注释。",
+      "failureScenario": "维护者依据注释认为 capability 是跨运行单例，可能把 per-run 缓存放进 capability 期望被复用（实际每次丢失），或反过来担心并发 run 共享 capability 状态而做不必要的隔离；as never 让 aiProvider/toolRegistry 的结构不匹配在编译期完全不可见（仓库规则：避免 as any，不得已需注释）。",
+      "suggestedFix": "把注释改为“每次 build 新建 capability 实例；只注入与运行无关的构造配置，per-run 状态（如记忆协调器）经运行上下文进入循环”；为 aiProvider/toolRegistry 声明 AgentRuntime 构造参数所需的最小结构类型替换 as never，或在旁注明宿主注入对象的边界原因。不影响公开面与宿主行为。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U54-F9",
+      "file": "src/agent/runs/scan/ScanRunProjection.ts",
+      "line": 129,
+      "severity": "low",
+      "category": "doc-drift",
+      "title": "diagnostics.collectScanRecipeCallCount 实际统计全部 knowledge 工具调用，名称沿用已删除的 collect_scan_recipe 语义",
+      "evidence": "129: `const collectCalls = toolCalls.filter((tc) => (tc.tool || tc.name) === 'knowledge');` 148: `collectScanRecipeCallCount: collectCalls.length,`；同时 130/149 另有 `knowledgeSubmitCallCount`。",
+      "failureScenario": "运维查看扫描诊断时把 collectScanRecipeCallCount 理解为“收集 Recipe 的调用次数”，但它包括 knowledge 的 search/get 等所有动作；扫描中模型做了 5 次 knowledge 检索、0 次提交时该值为 5，容易被误读为“收集了 5 个候选却全部丢失”。",
+      "suggestedFix": "新增 `knowledgeCallCount` 并保留旧键一个过渡期（标注 deprecated），或直接改名；宿主当前不读取该键（rg ../Alembic/lib 无引用），改名不影响宿主逻辑，仅改变诊断 JSON 形状。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U54-F10",
+      "file": "src/agent/runs/translation/TranslationAgentRun.ts",
+      "line": 10,
+      "severity": "low",
+      "category": "cancellation-timeout",
+      "title": "runTranslationJson 不接受 abortSignal/timeoutMs，HTTP 调用方无法在客户端断开时取消模型请求",
+      "evidence": "10-20: 入参只有 `{ agentService, summary, usageGuide, onParseError }`；25-39 调用 agentService.run 时未设置 execution；期限只来自 translation.profile.ts 的 `timeoutMs: 120_000`。",
+      "failureScenario": "Dashboard 连续触发翻译后用户关闭页面：宿主 /translate 无法把请求的取消信号传入，每个模型请求仍会跑满直到完成或 120s 超时，占用 provider 配额与熔断计数；宿主也无法为该路由设置更短的期限。",
+      "suggestedFix": "增加可选 `abortSignal?: AbortSignal; timeoutMs?: number` 并透传到 `execution`；属于向后兼容的类型扩展（不改变运行时绑定名），宿主可在后续选择传入 req 的 close 信号。",
+      "confidence": "medium",
+      "scope": "public-api"
+    },
+    {
+      "id": "U54-F11",
+      "file": "src/agent/service/AgentService.ts",
+      "line": 292,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "runtimeSourceFor 冗余分支与 coordinated 结果为空时的静默降级分支",
+      "evidence": "292-300: `if (source === 'mcp' || source === 'bootstrap' || source === 'system-workflow') { return 'system'; } return 'system';`（两个分支返回同值）。59-85: `if (this.#runCoordinator.canCoordinate(compiledProfile)) { ... const coordinated = await this.#runCoordinator.run(...); if (coordinated) { ...return coordinated; } }` —— canCoordinate 与 AgentRunCoordinator.run 的 null 条件完全相同，coordinated 为假只可能来自自定义 merger 返回空值，此时代码不记日志就落到单 runtime 路径。",
+      "failureScenario": "宿主注册的自定义 merger 因缺数据返回 undefined：父 generate-session 不报错，而是被当作普通 insight profile 再跑一次单 runtime（父消息、无 child），产生一次额外的模型运行且没有任何日志说明发生了降级，违反“短路/降级必须有日志”规则。",
+      "suggestedFix": "删除 runtimeSourceFor 的冗余 if；对 coordinated 为空的情况改为记录 warn 并抛出 `Error('Agent coordinator returned no result for profile ...')`（或返回 status=error），不要静默回落到单 runtime。不影响公开面；只有自定义 merger 返回空值的异常场景宿主可见行为改变。",
+      "confidence": "medium",
+      "scope": "local"
+    }
+  ],
+  "crossFileNotes": [
+    "AgentService 与 AgentRuntimeBuilder 各自懒建 createDefaultProfileCompiler：宿主 AgentModule 给 AgentService 注入了带宿主 registry 的 agentProfileCompiler，但 AgentRuntimeBuilder.build 收到未编译 ref 时会用默认 registry 编译，绕过宿主定制。目前唯一生产调用点 AgentService 总是传入 CompiledAgentProfile，所以该分支在生产中是死路径；建议 builder 只接受 CompiledAgentProfile（公开面变化，依赖待决事项②）或允许注入同一个 compiler。",
+    "协调路径不经过 AgentService 的 shouldAbort 预检，而由 AgentRunCoordinator 在每个 child 前检查；partitioner 把父 execution（含 timeoutMs）原样复制给每个 child，父 coordinated run 本身没有整体期限，tiered 计划的总耗时是各层 child 期限之和。若需要父级期限，应在协调器单元处理。",
+    "AgentRunResult 的失败语义分裂：输入校验/编译/build/shouldAbort 抛错/coordinated 失败 → reject；runtime.execute 失败 → resolve(status!=success)。runTranslationJson、ScanAgentRun 只处理 status，依赖宿主 try/catch 兜住 reject（ai.ts /translate 有，/summarize 依赖 express 错误中间件）。建议在服务层文档注释中明确两类失败面。",
+    "宿主 ../Alembic/lib/http/routes/ai.ts /summarize 在 projection.error 存在时抛 ValidationError，而 ScanRunProjection 有意在 run 非 success 时同时返回已持久化 recipes 与 error（测试 'does not hide scan timeout while preserving confirmed partial receipts'）：超时但已 created 的 Recipe 会以 400 响应返回，客户端拿不到已创建的 id。这是宿主侧处理问题（cross-repo），记录供宿主窗口评估。",
+    "AgentService 内的 getRecord/stringValue、ScanRunProjection 的 PhaseSummary 读取与 AgentRunProjections（宿主）对 phases/diagnostics 的读取存在多处同构的小工具重复；inferRunStatus 与宿主 resolveGenerateDimensionRunIssue 对 timedOutStages/cancelReason 的判定也是两套平行实现，后续若调整“已恢复超时”规则需两边同步。",
+    "AgentRunContracts 的 profile 定义类型被 src/agent/profiles/** 大量反向引用（profiles → service 的类型依赖），若后续拆分可把 profile 相关类型移到 profiles/ 下再由 service 再导出，保持公开路径不变。"
+  ]
+}

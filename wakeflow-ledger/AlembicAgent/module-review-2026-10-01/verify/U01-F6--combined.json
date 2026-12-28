@@ -1,0 +1,11 @@
+{
+  "verdict": "refuted",
+  "reasoning": "机制属实但不可达，且作用域有意限定。探针（tmp/review-probes/U01-F6/stable.probe.test.ts，4/4 通过）确认：{d:new Date(1)} 与 {d:new Date(2)} 键相同、URL 实例为 {}、Set([1]) 与 [1] 同形、{a:undefined} 产出 '{\"a\":undefined}'（但与 {} 仍不同，只会缓存未命中，不会错误命中）。然而 serialization.ts:1 头注释明确把契约限定为“会话缓存的稳定键…不用于 Core 权威收据哈希”。逐一追踪全部 6 个调用方：SessionStore.ts:651/697 的 params 来自 normalizeCacheArgs(模型工具参数)；duplicateCache.ts:135 的键由 call.args（模型 JSON）加字符串快照/策略组成；accessGates.ts:29 只测参数字节数；SignalDetector.ts:205 也是模型参数；sdkContext.ts:39 先做 JSON 往返。这些输入都是 JSON 解析产物，不含 Date/Set/Map/类实例，探针第 4 条确认 JSON 输入下输出等于规范 JSON。审阅者唯一给出的‘已在比较 result’路径 attempt.ts:46 位于 sameObservation 的第三层兜底：先按 envelope.callId 比较（AgentRuntime 经 createToolReceipt 写入 envelope），再按 args/result 引用相等（onToolCall 观察项是 toolCallHistory 条目的浅拷贝，与 reactLoop 返回的 ctx.toolCalls 共享同一 args/result 引用），只有无 callId 且引用不同的旧宿主才会走到 stableStringify；即便走到，误判也只发生在同工具、同参数、结果仅 Date 字段不同的两条观察之间，matched 集合防止重复配对，后果仅为 envelope 在两条近乎相同的观察间互换。Map 的 localeCompare 只影响进程内会话缓存，进程内结果确定，158f9b1 针对的是跨进程/跨仓校验的哈希，本函数不在其范围。仓内无专门测试，台账无记录，但头注释已声明用途。剩余价值仅为防御性加固（toJSON/非普通原型拒绝），属于 low 级可选改进，不构成当前发现。",
+  "reachable": "no",
+  "realCallChain": "AgentRuntime.reactLoop → toolPipeline(accessGates.measureToolArgBytes / duplicateCache.buildCacheKey) → stableStringify(模型 JSON args)；SessionStore.getCachedResult/cacheToolResult → normalizeCacheArgs(模型 args) → stableStringify；SignalDetector.#detectGenericSignal → stableStringify(args)；sdkContext → JSON 往返后 stableStringify；pipeline/attempt.ts runStageAttempt → sameObservation：callId → 引用相等 → 才到 stableStringify（仅无 callId 且引用不同的旧宿主）。宿主 ../Alembic 未直接导入本函数（StrictPrivateCorpusRuntime 有自己的本地实现）。",
+  "probe": "tmp/review-probes/U01-F6/stable.probe.test.ts：4 条全部通过——Date/URL 折叠为 {}、Set 与数组同形、{a:undefined} 非 JSON 但与 {} 不同、JSON 解析输入下输出等于排序键规范 JSON。机制复现成功，但无调用方会传入非 JSON 值。",
+  "adjustedSeverity": "none",
+  "fixGuidance": "无需作为缺陷修复。若希望防御下一个调用方，可在对象分支对非普通原型（非 Object.prototype/null）抛 TypeError，使误用在 attempt.ts 的 catch 中落为 pipeline_observation_unmatchable 诊断；不建议改变 Set/Map/undefined 的现有输出以免无谓改变会话缓存键。",
+  "behaviorChange": "internal",
+  "contractRisk": "头注释已把契约限定为进程内会话缓存键；全部现有调用方输入都是 JSON 形态。若未来有人把它用于含 Date/类实例的领域对象或跨进程哈希，才会出现碰撞——属于使用方违约，可通过原型拒绝提前暴露。"
+}

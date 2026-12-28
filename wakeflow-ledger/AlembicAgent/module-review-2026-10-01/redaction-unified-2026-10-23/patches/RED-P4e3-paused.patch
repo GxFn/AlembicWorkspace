@@ -1,0 +1,2335 @@
+diff --git a/src/agent/evidence/ProductionEvidenceLedgerAuthority.ts b/src/agent/evidence/ProductionEvidenceLedgerAuthority.ts
+index 9028d33..97ab595 100644
+--- a/src/agent/evidence/ProductionEvidenceLedgerAuthority.ts
++++ b/src/agent/evidence/ProductionEvidenceLedgerAuthority.ts
+@@ -172,32 +172,42 @@ export function openProductionEvidenceLedgerAuthority(
+  * 相同）。上下文由 EvidenceLedgerStore#transform 从草稿或条目的可信元数据推出，append、checkFreshness 的脱敏
+  * 哈希重算与 describeContentTransformation 用的是同一把尺。
+  *
+- * T3 真正追加了遮蔽（merged 路径）或扫描器走了有界启发式的跳过（skips 非空）时记一条 debug 诊断：工具、文件、
+- * 来源类别、路径、各规则命中数、跳过种类与次数、新增遮住的字符数与种子字符数，不含原文或脱敏后的内容。
++ * 走了合并路径或扫描器走了有界启发式的跳过（skips 非空）时记一条 debug 诊断：工具、文件、来源类别、路径、合并
++ * 路径的进入原因、各规则命中数（全部轮次与后续轮）、跳过种类与次数、T3 在原文上新增遮住的字符数、T3 实际贡献的
++ * 字符数、种子字符数、输出是否与门面不同，不含原文或脱敏后的内容。合并路径按 T3 是否实际有贡献分两条消息（RED-P4e3）：
++ * - 有贡献（appendedChars > 0：最终输出比门面多遮了字符）：source policy appended redaction；
++ * - 没有贡献（例如原文上没有 T3 命中、只因未知来源底线没有在 2 轮内收敛而走合并路径；输出可能与门面逐字相同，也可能
++ *   只是渲染不同）：source policy merge pass appended no T3 redaction。
+  * 诊断通道失败只能被吞掉，不影响返回值。
+  */
+ function redactLedgerContent(text: string, context?: EvidenceRedactionContext): string {
+   const result = redactDeveloperTextInContextWithReport(text, context);
+   const source = result.source;
+-  if (source.path === 'merged' || Object.keys(source.skips).length > 0) {
++  const merged = source.path === 'merged';
++  if (merged || Object.keys(source.skips).length > 0) {
++    const contributed = merged && source.appendedChars > 0;
++    const message = !merged
++      ? '[ProductionEvidenceLedger] source policy scanner skipped a bounded heuristic'
++      : contributed
++        ? '[ProductionEvidenceLedger] source policy appended redaction'
++        : '[ProductionEvidenceLedger] source policy merge pass appended no T3 redaction';
+     observeSafely(
+       () =>
+-        Logger.getInstance().debug(
+-          source.path === 'merged'
+-            ? '[ProductionEvidenceLedger] source policy appended redaction'
+-            : '[ProductionEvidenceLedger] source policy scanner skipped a bounded heuristic',
+-          {
+-            ...(context?.tool ? { tool: context.tool } : {}),
+-            ...(context?.file ? { file: context.file } : {}),
+-            sourceClass: source.sourceClass,
+-            path: source.path,
+-            ruleHits: source.ruleHits,
+-            skips: source.skips,
+-            sourceChars: source.sourceChars,
+-            seedChars: source.seedChars,
+-            floorKinds: result.report.kinds,
+-          }
+-        ),
++        Logger.getInstance().debug(message, {
++          ...(context?.tool ? { tool: context.tool } : {}),
++          ...(context?.file ? { file: context.file } : {}),
++          sourceClass: source.sourceClass,
++          path: source.path,
++          mergeReason: source.mergeReason,
++          ruleHits: source.ruleHits,
++          laterRoundHits: source.laterRoundHits,
++          skips: source.skips,
++          sourceChars: source.sourceChars,
++          appendedChars: source.appendedChars,
++          seedChars: source.seedChars,
++          outputChanged: source.outputChanged,
++          floorKinds: result.report.kinds,
++        }),
+       () => undefined
+     );
+   }
+diff --git a/src/agent/utils/redaction/sourcePolicy.ts b/src/agent/utils/redaction/sourcePolicy.ts
+index 3d51c11..eaa70bc 100644
+--- a/src/agent/utils/redaction/sourcePolicy.ts
++++ b/src/agent/utils/redaction/sourcePolicy.ts
+@@ -13,9 +13,10 @@
+  * source、config、no-file 与未知来源没有 T3 规则，输出与 redactDeveloperText 逐字相同。
+  *
+  * 只增（不变量 A）：同一文本在任何来源上下文下的遮蔽都 ⊇ 未知来源下的遮蔽。实现是构造性的：
+- * 1. T3 区间在原文上计算（禁止串接）；该来源有 T3 规则时跑一遍未知来源底线（T3 在原文上有命中时带逐字符来源），
+- *    得到它遮住的输入位置 hidden_u（快路径判定与合并路径的种子共用这一遍；没有命中却要走合并路径的罕见情形再带
+- *    来源补跑一遍，第一轮经共享复用，结果逐位相同）；
++ * 1. T3 区间在原文上计算（禁止串接）；该来源有 T3 规则时跑一遍带逐字符来源的未知来源底线，得到它遮住的输入位置
++ *    hidden_u（快路径判定与合并路径的种子共用这一遍）。RED-P4e3：这一遍一律带来源表。原先只在 T3 原文有命中时
++ *    才带，没有命中却要走合并路径时再补跑一遍带来源表的底线，第 2..k 轮在同样的中间文本上整轮重算（相对门面多出
++ *    5–9 个 HEAD）；来源表只是逐字符记录，文本与报告和不带来源时逐位相同，实测只多 0.1–0.5 个 HEAD；
+  * 2. 合并路径：T3 区间与底线、检测器挂点取并集，hidden_u 作为第一轮的“种子”区间一并并入，之后每轮只会遮得更多，
+  *    所以最终遮蔽 ⊇ hidden_u，无论多轮不动点的组合是否单调；
+  * 3. 两条精确的快路径（直接返回未知来源结果，不跑第二遍）：T3 在原文上没有命中（no-span），或命中的区间都已被
+@@ -23,8 +24,11 @@
+  *    运行与未知来源运行每一轮的遮蔽集合相同，输出逐字相同。
+  * 规则表没有任何“减规则”的分支：规则只产出要遮的区间，不产出放行区间。
+  * 合并路径与未知来源底线从同一原文开始，第一轮的版本部分（四个版本的重放、位掩码、缺口、失配行、结构分析）经
+- * legacyFloor 的 replayShare 只算一次（按次新建，不是模块级状态），所以带来源的调用相对未知来源门面只多出：原文上
+- * 一遍 T3 扫描、一次按位置渲染，以及对合并输出的一次不动点确认（四个冻结版本各一遍、T3 再一遍；这是幂等的保证）。
++ * legacyFloor 的 replayShare 只算一次（按次新建，不是模块级状态），所以带来源的调用相对未知来源门面只多出：第一遍的
++ * 来源表、原文上一遍 T3 扫描、一次按位置渲染，以及合并输出的不动点确认（每轮四个冻结版本各一遍、T3 再一遍；这是
++ * 幂等的保证）。未知来源底线的第 2..k 轮不再重算（test/redaction-source-policy-replay-share.test.ts 按调用序列钉住：
++ * 台账入口的调用以门面的完整调用序列开头，其余只来自合并路径自己的确认轮）。合并路径的确认轮文本可能恰好与门面最后
++ * 一轮相同（原文上没有命中时常见），这一轮的复用要 legacyFloor 的共享支持多段文本，不在本文件范围。
+  * 未知来源底线本身（即门面）必须完整跑完，A 的种子要它的最终遮蔽，所以台账入口的耗时下限是“门面 + 上述额外开销”。
+  *
+  * 每条规则是数据 {id, tier:'T3', sources, pattern, examples[], negativeExamples[]}，由
+@@ -35,6 +39,9 @@
+  * 出现位置线性定位（nextEnvAssignment、verboseHeaderMatches），与声明的 pattern 逐个匹配相同，由测试用模糊语料比对。
+  * 跳过（未知来源、该来源没有规则、规则没有命中、命中但已被底线覆盖）与合并路径都写进 SourcePolicyReport（只含
+  * 计数与种类，不含正文），由有日志通道的调用方记录。预过滤只决定某条规则是否运行，跳过只意味着不追加。
++ * 合并路径的报告（RED-P4e3）区分进入原因（mergeReason：原文上 T3 新增了遮蔽，或只因快路径前提不成立）、统计全部
++ * 轮次的命中（ruleHits；后续轮单列 laterRoundHits）、给出 T3 实际贡献的字符数（appendedChars）与输出是否与门面不同
++ * （outputChanged），调用方据此区分“T3 追加了遮蔽”与“合并路径没有 T3 贡献”。
+  *
+  * 线性：病态长行不回溯；同一行上大量匹配复用终点缓存、行尾缓存与双引号闭合表，每个字符只扫常数次；各规则的
+  * 区间排序合并成互不相交的并集后才交给下游（底线检测器挂点、标记过滤、新增字符计数）逐字符消费。
+@@ -60,7 +67,7 @@ import {
+   type ProvenanceResult,
+   type RedactionFloorOptions,
+ } from './legacyFloor.js';
+-import { markerCores } from './render.js';
++import { coreMarkerLengthAt, markerCores } from './render.js';
+ 
+ /** 条目来源上下文：取自台账草稿或条目的可信元数据（EvidenceRedactionContext 可直接赋值）。 */
+ export interface RedactionSourceContext {
+@@ -213,9 +220,11 @@ export const SOURCE_POLICY_RULES: readonly SourcePolicyRule[] = Object.freeze([
+     tier: 'T3',
+     sources: ['secret-bearing'],
+     description:
+-      'secret-bearing 文件的每个取值都遮：键值行分隔符之后的值（引号内侧）、YAML 块标量与悬空键下更深缩进的行、' +
+-      '序列项、多行引号值的续行（含续行闭引号之后的取值）、JSON 一行内后续键值与数组元素；键名、空值、纯容器开符与' +
+-      '块标量指示符保留',
++      'secret-bearing 文件的每个取值都遮：键值行分隔符之后的值（引号内侧；YAML 单引号的 \'\' 转义、以 """ 开头的' +
++      '多行串与紧贴闭引号的后缀同属取值）、YAML 块标量与悬空键下更深缩进的行、序列项、多行引号值的续行（含续行' +
++      '闭引号之后的取值）、JSON 一行内后续键值与数组元素（数字、布尔、null 与嵌套数组）、行内后续取值引号未闭合时' +
++      '的续行、多行 JSON 数组与 YAML 多行 flow 序列和映射的元素；键名、空值、纯容器开符、INI/TOML 节名与块标量' +
++      '指示符保留，追加的形态不遮注释与结构符号',
+     matcher: 'secret-bearing-values',
+     pattern: SECRET_BEARING_KEY_VALUE,
+     gates: [],
+@@ -260,6 +269,27 @@ export const SOURCE_POLICY_RULES: readonly SourcePolicyRule[] = Object.freeze([
+         text: '//registry.npmjs.org/:_authToken=SYNTHETICnpm7q',
+         secrets: ['SYNTHETICnpm7q'],
+       },
++      // RED-P4e3：description 声明、此前仍露出的形态（四个历史版本也都漏）。
++      {
++        text: '{"user":"svc","backup_codes":[12345678,87654321],"flags":[true,false]}',
++        secrets: ['12345678', '87654321', 'true', 'false'],
++      },
++      {
++        text: '"user": "svc", "note": "SYNTHETICn1\nSYNTHETICn2"',
++        secrets: ['SYNTHETICn1', 'SYNTHETICn2'],
++      },
++      {
++        text: 'codes: [\n  SYNTHETICflow1,\n  SYNTHETICflow2\n]',
++        secrets: ['SYNTHETICflow1', 'SYNTHETICflow2'],
++      },
++      {
++        text: "db_host: 'it''s SYNTHETICsq1'\nDB_HOST=\"db\"SYNTHETICglue1",
++        secrets: ['SYNTHETICsq1', 'SYNTHETICglue1'],
++      },
++      {
++        text: 'key = """\nSYNTHETICtoml1\nSYNTHETICtoml2"""',
++        secrets: ['SYNTHETICtoml1', 'SYNTHETICtoml2'],
++      },
+     ],
+     negativeExamples: [
+       '# deployment settings',
+@@ -268,6 +298,9 @@ export const SOURCE_POLICY_RULES: readonly SourcePolicyRule[] = Object.freeze([
+       'payload: {',
+       'items: []',
+       '-----BEGIN CERTIFICATE-----',
++      '# backup codes [12345678, 87654321]',
++      '[profile prod]\n[[servers]]',
++      'codes: [\n]',
+     ],
+   },
+   {
+@@ -439,13 +472,19 @@ type Span = readonly [number, number];
+  * 扫描器的有界启发式跳过计数（只含种类与次数，不含正文），随检测结果返回、进入 SourcePolicyReport：
+  * - env-line-prefix-over-limit：KEY 前的行首前缀超过上限，按行内形态处理（值取到空白，少追加）；
+  * - quote-continuation-limit：未闭合引号值在上限行数内找不到闭引号，只遮首行（多半是值里的撇号）；
+- * - json-line-unclosed-quote：JSON 风格的一行里引号不闭合，该行的 JSON 扫描停止（其它形态照常）。
++ * - json-line-unclosed-quote：secret-bearing 的一行里有不闭合的双引号，而它不在取值位置（键的冒号之后、容器里），
++ *   无法判断是不是取值（多半是散文里的引号），该行的词法扫描停止，不跟踪续行（其它形态照常）；紧贴闭引号的后缀里
++ *   有不闭合的引号时同样只遮到行尾、不跟踪续行，也计入这一种。RED-P4e3 起，取值位置上的不闭合引号按续行遮，
++ *   不再计入；
++ * - flow-unclosed：secret-bearing 的多行 flow 容器（`[` 或 `{` 跨行）没有闭合，遇到缩进不深于开符所在行的键值行
++ *   或序列项时按已结束处理（之后的行不再当作元素，可能少追加）。
+  * 跳过只意味着 T3 少追加，底线与其它规则照常生效。
+  */
+ type SkipKind =
+   | 'env-line-prefix-over-limit'
+   | 'quote-continuation-limit'
+-  | 'json-line-unclosed-quote';
++  | 'json-line-unclosed-quote'
++  | 'flow-unclosed';
+ type SkipCounter = Partial<Record<SkipKind, number>>;
+ 
+ function countSkip(skips: SkipCounter, kind: SkipKind): void {
+@@ -558,8 +597,14 @@ interface KeyValueHead {
+  * 按 SECRET_BEARING_KEY_VALUE 的语义线性解析一行 [start, end)：可选缩进、可选 `- `，键是闭合的引号串（其后只允许
+  * 空白再接分隔符）或第一个分隔符之前的非空片段（首字符不是空白、分隔符或引号）；分隔符取 `::=`、`:=`、`=`、`:`。
+  * 不用正则逐行匹配：懒惰键加 `[ \t]*` 在病态长行（大段空白、没有分隔符）上会平方级回溯。
++ * yamlSingleQuote 为 true 时单引号键按 YAML 规则闭合（'' 是转义，RED-P4e3 的追加扫描用）；缺省与旧行为相同。
+  */
+-function parseKeyValueHead(text: string, start: number, end: number): KeyValueHead | null {
++function parseKeyValueHead(
++  text: string,
++  start: number,
++  end: number,
++  yamlSingleQuote = false
++): KeyValueHead | null {
+   let at = start;
+   while (at < end && isBlank(text.charCodeAt(at))) {
+     at++;
+@@ -577,7 +622,10 @@ function parseKeyValueHead(text: string, start: number, end: number): KeyValueHe
+   let separator: number;
+   let keyQuoted = false;
+   if (first === '"' || first === "'") {
+-    const close = closingQuote(text, at + 1, end, first);
++    const close =
++      first === "'" && yamlSingleQuote
++        ? closingSingleQuote(text, at + 1, end)
++        : closingQuote(text, at + 1, end, first);
+     if (close < 0) {
+       return null;
+     }
+@@ -638,11 +686,15 @@ type Pending =
+  * - 不含分隔符的序列项 `- value` 遮 value；
+  * - 另外 JSON 一行内不作键的字符串与 `"键": 原子值` 都遮（一行多个键值对、数组元素）。
+  * code.search 分组条目先跳过每行的 `NN: ` 代理前缀，前缀与键名都保留。
++ *
++ * RED-P4e3：这是 RED-P4e2 及之前的扫描器，产出的区间一个不改；description 承诺而它漏掉的形态由
++ * scanSecretBearingAdditions 在同一批行上追加，两者取并集（只增，不会因为新状态机改变旧行的解释而少遮）。
++ * 引号不闭合的跳过计数改由追加扫描器给出（它能处理取值位置上的不闭合引号）。
+  */
+ function scanSecretBearingValues(
+   text: string,
+-  tool: string | undefined,
+-  skips: SkipCounter
++  lines: readonly Line[],
++  tool: string | undefined
+ ): Span[] {
+   const spans: Span[] = [];
+   const push = (span: Span | null) => {
+@@ -654,7 +706,7 @@ function scanSecretBearingValues(
+   // 下一个双引号的位置（按行顺序只前进）：判断“本行有没有双引号”不必切出整行再查找，也不会对没有引号的长尾
+   // 反复向后扫（每次查找从本行起点开始，结果在后续各行复用）。
+   let nextQuote = -1;
+-  for (const line of splitTextLines(text)) {
++  for (const line of lines) {
+     let start = line.start;
+     if (tool === 'code.search') {
+       const prefix = SEARCH_LINE_PREFIX.exec(text.slice(line.start, line.end));
+@@ -745,7 +797,7 @@ function scanSecretBearingValues(
+       }
+     }
+     if (nextQuote < end) {
+-      scanJsonLine(text, start, end, spans, skips);
++      scanJsonLine(text, start, end, spans);
+     }
+   }
+   return spans;
+@@ -754,15 +806,10 @@ function scanSecretBearingValues(
+ /**
+  * JSON 风格的一行（一行多个键值对、数组元素）：按词法从左到右逐个取双引号字符串（识别反斜杠转义），后面紧跟冒号的
+  * 是键，其余字符串遮内侧；键的冒号之后不以引号或容器开符开头的原子值（数字、布尔、null）取到 `,`、`}`、`]` 或行尾。
+- * 引号在本行不闭合时停止：只是本扫描不再追加，已产出的区间与其它形态照常生效。
++ * 引号在本行不闭合时停止：只是本扫描不再追加，已产出的区间与其它形态照常生效（追加扫描器 lexFlowLine 在取值位置上
++ * 按续行处理，不在取值位置时计入 json-line-unclosed-quote）。
+  */
+-function scanJsonLine(
+-  text: string,
+-  start: number,
+-  end: number,
+-  spans: Span[],
+-  skips: SkipCounter
+-): void {
++function scanJsonLine(text: string, start: number, end: number, spans: Span[]): void {
+   let at = start;
+   while (at < end) {
+     const quote = text.indexOf('"', at);
+@@ -771,7 +818,6 @@ function scanJsonLine(
+     }
+     const close = closingQuote(text, quote + 1, end, '"');
+     if (close < 0) {
+-      countSkip(skips, 'json-line-unclosed-quote');
+       return;
+     }
+     let after = close + 1;
+@@ -806,6 +852,796 @@ function scanJsonLine(
+   }
+ }
+ 
++// ---------------------------------------------------------------------------------------------
++// secret-bearing 追加扫描（RED-P4e3）：description 声明、旧扫描器漏掉的形态
++// ---------------------------------------------------------------------------------------------
++
++/** 追加扫描跟踪的引号定界符：双引号、YAML 单引号（'' 为转义）、三引号（TOML 多行基本串、Python 风格）。 */
++type QuoteDelimiter = '"' | "'" | '"""';
++
++/**
++ * YAML 单引号串的闭引号：串内的 '' 是转义的单引号（`'it''s x'` 是一个串）。shell 里相邻的两个单引号串按这条
++ * 规则会被当成一个串，遮蔽范围相同。找不到返回 -1。
++ */
++function closingSingleQuote(text: string, from: number, end: number): number {
++  for (let at = from; at < end; at++) {
++    if (text.charCodeAt(at) !== 39) {
++      continue;
++    }
++    if (at + 1 < end && text.charCodeAt(at + 1) === 39) {
++      at++;
++      continue;
++    }
++    return at;
++  }
++  return -1;
++}
++
++/** 三引号串的闭合定界符起点：反斜杠转义下一个字符（TOML 多行基本串）。找不到返回 -1。 */
++function closingTripleQuote(text: string, from: number, end: number): number {
++  for (let at = from; at + 3 <= end; at++) {
++    const code = text.charCodeAt(at);
++    if (code === 92) {
++      at++;
++      continue;
++    }
++    if (code === 34 && text.charCodeAt(at + 1) === 34 && text.charCodeAt(at + 2) === 34) {
++      return at;
++    }
++  }
++  return -1;
++}
++
++function closingDelimiter(
++  text: string,
++  from: number,
++  end: number,
++  delimiter: QuoteDelimiter
++): number {
++  if (delimiter === '"""') {
++    return closingTripleQuote(text, from, end);
++  }
++  if (delimiter === "'") {
++    return closingSingleQuote(text, from, end);
++  }
++  return closingQuote(text, from, end, '"');
++}
++
++/**
++ * 不闭合的引号之后 [from, end) 是否只剩完整的脱敏标记（至少一个）、空白与结构标点（, ; ) ] }）。这是已遮取值的
++ * 渲染痕迹，不是跨行的引号值：渲染器在闭引号两侧都被遮时把闭引号当作值内部的引号一起遮掉（`'a'b` 遮 a 与 b 后
++ * 渲染成 `'[redacted]`）。追加扫描在后续不动点轮或再脱敏（freshness 重算）里若把它当成未闭合的值，会从下一行起
++ * 一直遮到下一个同类引号，遮蔽随轮次漂移（误伤棘轮在假设通道上量到：后续轮多遮的行无法归到原文上的区间）。
++ * 内容为空时（`KEY="` 在行尾）仍是跨行的值。旧扫描器的续行行为不变（它不经过这里）。
++ */
++function isMaskedRemainder(text: string, from: number, end: number): boolean {
++  let markers = 0;
++  let at = from;
++  while (at < end) {
++    const code = text.charCodeAt(at);
++    if (isBlank(code) || code === 44 || code === 59 || code === 41 || code === 93 || code === 125) {
++      at++;
++      continue;
++    }
++    const length = coreMarkerLengthAt(text, at);
++    if (length === 0) {
++      return false;
++    }
++    markers++;
++    at += length;
++  }
++  return markers > 0;
++}
++
++function pushSpan(spans: Span[], start: number, end: number): void {
++  if (end > start) {
++    spans.push([start, end]);
++  }
++}
++
++/** 紧贴闭引号的后缀在这些字符处结束：逗号、分号、右括号（结构标点）。 */
++function isGlueStop(code: number): boolean {
++  return code === 44 || code === 59 || code === 41 || code === 93 || code === 125;
++}
++
++interface GluedScan {
++  readonly span: Span | null;
++  /**
++   * 后缀里有引号串在本行不闭合：后缀遮到行尾，但不跟踪续行（多半是源码里引号套引号渲染后的残留，例如
++   * `'"[redacted]"'"`；跟踪会把后续各行一直遮到下一个同类引号）。调用方计入 json-line-unclosed-quote。
++   */
++  readonly unclosed: boolean;
++  /** 后缀结束的位置（没有后缀时为 from） */
++  readonly end: number;
++}
++
++/**
++ * 闭引号之后紧贴的取值后缀（`DB_HOST="db"SYNTH`、shell 的相邻串拼接）：紧接空白、冒号或结构标点时不是后缀；否则
++ * 从 from 起取到空白或结构标点为止，途经的引号串按 shell 规则跳过（双引号识别反斜杠转义，单引号串内没有转义，
++ * 引号外的反斜杠转义下一个字符）。某个引号串在本行不闭合时遮到行尾并报告（不跟踪续行，见 GluedScan.unclosed）。
++ */
++function gluedSuffix(text: string, from: number, end: number): GluedScan {
++  if (from >= end) {
++    return { span: null, unclosed: false, end: from };
++  }
++  const head = text.charCodeAt(from);
++  if (isBlank(head) || isGlueStop(head) || head === 58) {
++    return { span: null, unclosed: false, end: from };
++  }
++  let at = from;
++  while (at < end) {
++    const code = text.charCodeAt(at);
++    if (isBlank(code) || isGlueStop(code)) {
++      break;
++    }
++    if (code === 92) {
++      at += 2;
++      continue;
++    }
++    if (code === 34 || code === 39) {
++      const close = code === 34 ? closingQuote(text, at + 1, end, '"') : text.indexOf("'", at + 1);
++      if (close < 0 || close >= end) {
++        return { span: [from, end], unclosed: !isMaskedRemainder(text, at + 1, end), end };
++      }
++      at = close + 1;
++      continue;
++    }
++    at++;
++  }
++  const stop = Math.min(at, end);
++  return { span: stop > from ? [from, stop] : null, unclosed: false, end: stop };
++}
++
++/**
++ * 以引号开头的取值 [from, to)（to 已去掉行尾空白）：三引号、YAML 单引号（'' 转义）或双引号，遮引号内侧与紧贴
++ * 闭引号的后缀；本行不闭合时遮到行尾并报告定界符。
++ */
++function scanQuotedValue(
++  text: string,
++  from: number,
++  to: number,
++  spans: Span[],
++  skips: SkipCounter
++): QuoteDelimiter | null {
++  const delimiter: QuoteDelimiter = text.startsWith('"""', from)
++    ? '"""'
++    : text[from] === "'"
++      ? "'"
++      : '"';
++  const bodyStart = from + delimiter.length;
++  const close = closingDelimiter(text, bodyStart, to, delimiter);
++  if (close < 0) {
++    pushSpan(spans, bodyStart, to);
++    return isMaskedRemainder(text, bodyStart, to) ? null : delimiter;
++  }
++  pushSpan(spans, bodyStart, close);
++  const glued = gluedSuffix(text, close + delimiter.length, to);
++  if (glued.span) {
++    spans.push(glued.span);
++  }
++  if (glued.unclosed) {
++    countSkip(skips, 'json-line-unclosed-quote');
++  }
++  return null;
++}
++
++/** INI/TOML 节名行（`[default]`、`[profile prod]`、`[[servers]]`，可带注释）：整行是结构，不是数组。 */
++const SECTION_HEADER = /^\[\[?[A-Za-z_][^[\]{},"'=]*\]\]?[ \t]*(?:[#;].*)?$/;
++
++/**
++ * 词法扫描的期待：line-start 为行首（顶层，容器栈为空）；value 为取值位置（键的冒号或 `=` 之后、序列容器里）；
++ * key 为映射容器里的键位置；none 为其它（顶层普通文本、取值之后）。
++ */
++type FlowExpect = 'line-start' | 'value' | 'key' | 'none';
++
++/** 跨行的 flow 容器（多行 JSON 数组、YAML 多行 flow 序列与映射）。 */
++interface FlowState {
++  /** 容器开符栈（91 = `[`，123 = `{`） */
++  readonly stack: number[];
++  /** 上一行结束时的期待（行尾正好在键的冒号之后时，下一行开头是取值） */
++  readonly expect: FlowExpect;
++  /** 最外层开符所在行的缩进 */
++  readonly indent: number;
++}
++
++function expectInContainer(stack: readonly number[]): FlowExpect {
++  const top = stack[stack.length - 1];
++  return top === 91 ? 'value' : top === 123 ? 'key' : 'none';
++}
++
++/** 冒号或 `=` 之后是空白、行尾、引号或容器开符时才是键值分隔符（`http://x`、`a==b` 不是）。 */
++function isSeparatorEnd(text: string, at: number, end: number): boolean {
++  if (at >= end) {
++    return true;
++  }
++  const code = text.charCodeAt(at);
++  return isBlank(code) || code === 34 || code === 39 || code === 91 || code === 123;
++}
++
++/** 注释起点：字符串外、行首或空白之后的 `#` 与 `//`。 */
++function isCommentAt(text: string, at: number, lineStart: number): boolean {
++  const code = text.charCodeAt(at);
++  if (code !== 35 && !(code === 47 && text.charCodeAt(at + 1) === 47)) {
++    return false;
++  }
++  return at === lineStart || isBlank(text.charCodeAt(at - 1));
++}
++
++/**
++ * 从 at 起扫描一个无引号原子（取值或映射里的键），返回终点：到 `,`、`]`、`}`、行尾或注释为止，stopAtColon 时（键）
++ * 另在键值分隔的冒号处停止。原子内部开出的 `(`、`[`、`{`（`fn(a, b)`、`a[0]`、模板串里的 `${x}`）在本行内先配平：
++ * 组里的分隔符与闭符不结束原子、也不弹出容器；组在本行没有闭合时原子止于行尾，组不带到下一行（不入容器栈）。
++ * 完整的脱敏标记整段跨过。
++ */
++function scanAtom(
++  text: string,
++  from: number,
++  end: number,
++  lineStart: number,
++  stopAtColon: boolean
++): number {
++  let depth = 0;
++  let at = from;
++  while (at < end) {
++    const code = text.charCodeAt(at);
++    if (code === 91) {
++      const marker = coreMarkerLengthAt(text, at);
++      if (marker > 0) {
++        at += marker;
++        continue;
++      }
++    }
++    if (code === 40 || code === 91 || code === 123) {
++      depth++;
++      at++;
++      continue;
++    }
++    if (depth > 0) {
++      if (code === 41 || code === 93 || code === 125) {
++        depth--;
++      } else if (code === 34 || code === 39 || code === 96) {
++        const close =
++          code === 34 ? closingQuote(text, at + 1, end, '"') : text.indexOf(text[at] ?? '', at + 1);
++        if (close < 0 || close >= end) {
++          return end;
++        }
++        at = close;
++      }
++      at++;
++      continue;
++    }
++    if (code === 44 || code === 93 || code === 125 || isCommentAt(text, at, lineStart)) {
++      break;
++    }
++    if (stopAtColon && code === 58 && isSeparatorEnd(text, at + 1, end)) {
++      break;
++    }
++    at++;
++  }
++  return at;
++}
++
++interface FlowLex {
++  /** 取值位置上不闭合的引号（调用方跟踪续行）；null 表示没有 */
++  readonly open: QuoteDelimiter | null;
++  /** 不在取值位置的双引号不闭合：无法判断是不是取值，本行的扫描停止（计入 json-line-unclosed-quote） */
++  readonly unclosed: boolean;
++  /** 扫描结束时的期待（下一行开头接着用） */
++  readonly expect: FlowExpect;
++}
++
++/**
++ * 一行（或一行的剩余部分 [from, end)）上的 JSON / YAML flow 词法扫描，只追加取值区间，容器栈 stack 原地更新：
++ * - 双引号串：后面紧跟冒号的是键，其余遮内侧；处在取值位置时，闭引号之后紧贴的后缀也遮，以 `"""` 开头时按三引号串；
++ *   取值位置上不闭合时遮到行尾并报告，由调用方跟踪续行；不在取值位置时不闭合（散文或注释里的引号）计入 unclosed、
++ *   停止本行。
++ * - 单引号串只在取值与键的位置识别（YAML 的 '' 转义）；其它位置的撇号是普通字符。
++ * - `[` 与 `{` 只在取值位置（键的冒号之后、容器里、行首）入栈；开符之后本行再没有内容的容器跨行保存（见下方
++ *   注释），行中开出的容器只在本行内配平；行首形如 INI/TOML 节名的 `[default]`、`[[servers]]` 整行是结构；完整的
++ *   脱敏标记是原子。`${VAR}`、`foo[0]` 这类不在取值位置的括号是普通字符，原子内部开出的组在本行内配平（scanAtom）。
++ * - 原子（数字、布尔、null、无引号标量）：取值位置上的才遮，取到 `,`、`]`、`}`、行尾或注释为止；映射容器里键位置
++ *   上的原子是键（遇到冒号转为取值位置），不遮；顶层的普通文本不遮。
++ * - 注释（字符串外、行首或空白之后的 `#` 与 `//`）之后不再扫描：注释不当作取值。
++ * 每个字符只扫常数次（引号与后缀的查找都从当前位置向后、止于行尾，之后从闭合处继续）。
++ */
++function lexFlowLine(
++  text: string,
++  from: number,
++  end: number,
++  lineStart: number,
++  stack: number[],
++  initial: FlowExpect,
++  spans: Span[]
++): FlowLex {
++  const opened: OpenedContainers = { base: stack.length, at: [] };
++  const lex = lexFlowSegment(text, from, end, lineStart, stack, initial, spans, opened);
++  // 只有开符之后本行再没有内容（空白、注释或紧跟的开符）的容器才带到下一行：多行 JSON 数组、YAML 多行 flow 的写法。
++  // 行中开出、本行没闭合的容器不带：它们的闭符多半落在旧扫描器遮到行尾的取值里，渲染后下一轮看到的容器栈会比第一轮
++  // 深，遮蔽随轮次漂移（误伤棘轮在“全部当 secret-bearing”的假设通道上量到）。
++  for (let index = 0; index < opened.at.length; index++) {
++    if (!onlyOpenersAfter(text, (opened.at[index] ?? end) + 1, end, lineStart)) {
++      stack.length = opened.base + index;
++      return { ...lex, expect: 'none' };
++    }
++  }
++  return lex;
++}
++
++/** 本行开出、尚未闭合的容器：base 为本行开始时（扣除本行弹出的旧容器后）的栈深，at 为各开符的位置。 */
++interface OpenedContainers {
++  base: number;
++  readonly at: number[];
++}
++
++/** [from, end) 是否只有空白、开符（`[`、`{`）或注释。 */
++function onlyOpenersAfter(text: string, from: number, end: number, lineStart: number): boolean {
++  for (let at = from; at < end; at++) {
++    const code = text.charCodeAt(at);
++    if (isBlank(code) || code === 91 || code === 123) {
++      continue;
++    }
++    return isCommentAt(text, at, lineStart);
++  }
++  return true;
++}
++
++function lexFlowSegment(
++  text: string,
++  from: number,
++  end: number,
++  lineStart: number,
++  stack: number[],
++  initial: FlowExpect,
++  spans: Span[],
++  opened: OpenedContainers
++): FlowLex {
++  let at = from;
++  let expect = initial;
++  while (at < end) {
++    const code = text.charCodeAt(at);
++    if (isBlank(code)) {
++      at++;
++      continue;
++    }
++    if (isCommentAt(text, at, lineStart)) {
++      break;
++    }
++    if (
++      expect === 'line-start' &&
++      code === 45 &&
++      (at + 1 >= end || isBlank(text.charCodeAt(at + 1)))
++    ) {
++      // YAML 序列标记 `- `：不改变期待（`- [1, 2]` 的 [ 仍在行首位置）。
++      at++;
++      continue;
++    }
++    if (code === 34) {
++      const valuePosition = expect === 'value';
++      if (valuePosition && text.startsWith('"""', at)) {
++        const close = closingTripleQuote(text, at + 3, end);
++        if (close < 0) {
++          pushSpan(spans, at + 3, end);
++          const masked = isMaskedRemainder(text, at + 3, end);
++          return { open: masked ? null : '"""', unclosed: false, expect: 'none' };
++        }
++        pushSpan(spans, at + 3, close);
++        const glued = gluedSuffix(text, close + 3, end);
++        if (glued.span) {
++          spans.push(glued.span);
++        }
++        if (glued.unclosed) {
++          return { open: null, unclosed: true, expect: 'none' };
++        }
++        at = Math.max(close + 3, glued.end);
++        expect = 'none';
++        continue;
++      }
++      const close = closingQuote(text, at + 1, end, '"');
++      if (close < 0) {
++        const masked = isMaskedRemainder(text, at + 1, end);
++        if (valuePosition) {
++          pushSpan(spans, at + 1, end);
++          return { open: masked ? null : '"', unclosed: false, expect: 'none' };
++        }
++        // 只剩标记的渲染痕迹不是需要报告的跳过。
++        return { open: null, unclosed: !masked, expect };
++      }
++      let after = close + 1;
++      while (after < end && isBlank(text.charCodeAt(after))) {
++        after++;
++      }
++      if (after < end && text.charCodeAt(after) === 58) {
++        at = after + 1;
++        expect = 'value';
++        continue;
++      }
++      pushSpan(spans, at + 1, close);
++      at = close + 1;
++      if (valuePosition) {
++        const glued = gluedSuffix(text, at, end);
++        if (glued.span) {
++          spans.push(glued.span);
++          at = glued.end;
++        }
++        if (glued.unclosed) {
++          return { open: null, unclosed: true, expect: 'none' };
++        }
++      }
++      expect = 'none';
++      continue;
++    }
++    if (code === 39 && (expect === 'value' || expect === 'key')) {
++      const close = closingSingleQuote(text, at + 1, end);
++      if (close < 0) {
++        if (expect === 'value') {
++          pushSpan(spans, at + 1, end);
++          const masked = isMaskedRemainder(text, at + 1, end);
++          return { open: masked ? null : "'", unclosed: false, expect: 'none' };
++        }
++        // 键位置上孤立的撇号：当普通字符。
++        at++;
++        expect = 'none';
++        continue;
++      }
++      let after = close + 1;
++      while (after < end && isBlank(text.charCodeAt(after))) {
++        after++;
++      }
++      if (after < end && text.charCodeAt(after) === 58) {
++        at = after + 1;
++        expect = 'value';
++        continue;
++      }
++      if (expect === 'value') {
++        // 取值位置上的单引号串：遮内侧与紧贴闭引号的后缀。键位置上不跟冒号的串（YAML `{'a', b}` 的无值键）不遮。
++        pushSpan(spans, at + 1, close);
++        const glued = gluedSuffix(text, close + 1, end);
++        if (glued.span) {
++          spans.push(glued.span);
++        }
++        if (glued.unclosed) {
++          return { open: null, unclosed: true, expect: 'none' };
++        }
++        at = Math.max(close + 1, glued.end);
++      } else {
++        at = close + 1;
++      }
++      expect = 'none';
++      continue;
++    }
++    if (code === 91) {
++      // 完整的脱敏标记（`[redacted]` 等）是已遮的原子取值，不是数组：不入栈，整段跳过（后续不动点轮的文本里到处是
++      // 标记，按数组解释既白费功夫，也会让标记里的 ] 弹出真正的容器）。
++      const marker = coreMarkerLengthAt(text, at);
++      if (marker > 0) {
++        at += marker;
++        expect = 'none';
++        continue;
++      }
++    }
++    if (code === 91 || code === 123) {
++      if (expect === 'line-start' && code === 91 && SECTION_HEADER.test(text.slice(at, end))) {
++        // 节名行：整行是结构。
++        return { open: null, unclosed: false, expect: 'none' };
++      }
++      if (expect === 'value' || expect === 'line-start') {
++        stack.push(code);
++        opened.at.push(at);
++        expect = code === 91 ? 'value' : 'key';
++      } else {
++        expect = 'none';
++      }
++      at++;
++      continue;
++    }
++    if (code === 93 || code === 125) {
++      if (stack.length > 0) {
++        stack.pop();
++        if (stack.length < opened.base) {
++          opened.base = stack.length;
++        } else {
++          opened.at.pop();
++        }
++      }
++      at++;
++      expect = 'none';
++      continue;
++    }
++    if (code === 44) {
++      expect = expectInContainer(stack);
++      at++;
++      continue;
++    }
++    if ((code === 58 || code === 61) && expect !== 'value' && isSeparatorEnd(text, at + 1, end)) {
++      expect = 'value';
++      at++;
++      continue;
++    }
++    if (expect === 'value') {
++      const stop = scanAtom(text, at, end, lineStart, false);
++      const span = trimmed(text, at, stop);
++      if (span) {
++        spans.push(span);
++      }
++      at = stop;
++      expect = 'none';
++      continue;
++    }
++    if (expect === 'key') {
++      const stop = scanAtom(text, at, end, lineStart, true);
++      if (stop < end && text.charCodeAt(stop) === 58) {
++        at = stop + 1;
++        expect = 'value';
++      } else {
++        at = stop;
++        expect = 'none';
++      }
++      continue;
++    }
++    // 顶层普通文本：不遮。
++    at++;
++    expect = 'none';
++  }
++  return { open: null, unclosed: false, expect };
++}
++
++/**
++ * 追加扫描关心的字符各自的下一个位置（只前进，按次新建）：判断一行里有没有双引号、单引号、容器开符（不含完整的
++ * 脱敏标记）或块标量指示符，不必逐字符扫整行；各指针一共只扫全文常数遍（原生 indexOf）。
++ */
++class SpecialCharCursor {
++  readonly #text: string;
++  #double = -1;
++  #single = -1;
++  #square = -1;
++  #curly = -1;
++  #pipe = -1;
++  #angle = -1;
++
++  constructor(text: string) {
++    this.#text = text;
++  }
++
++  /** 行 [from, end) 内的字符种类（位 1：双引号，2：单引号，4：[ 或 {（不含标记），8：| 或 >）。 */
++  flags(from: number, end: number): number {
++    if (this.#double < from) {
++      this.#double = this.#find('"', from);
++    }
++    if (this.#single < from) {
++      this.#single = this.#find("'", from);
++    }
++    if (this.#square < from) {
++      this.#square = this.#findOpenSquare(from);
++    }
++    if (this.#curly < from) {
++      this.#curly = this.#find('{', from);
++    }
++    if (this.#pipe < from) {
++      this.#pipe = this.#find('|', from);
++    }
++    if (this.#angle < from) {
++      this.#angle = this.#find('>', from);
++    }
++    let flags = 0;
++    if (this.#double < end) {
++      flags |= 1;
++    }
++    if (this.#single < end) {
++      flags |= 2;
++    }
++    if (this.#square < end || this.#curly < end) {
++      flags |= 4;
++    }
++    if (this.#pipe < end || this.#angle < end) {
++      flags |= 8;
++    }
++    return flags;
++  }
++
++  #find(char: string, from: number): number {
++    const found = this.#text.indexOf(char, from);
++    return found < 0 ? this.#text.length : found;
++  }
++
++  /** 下一个不是完整脱敏标记开头的 `[`。 */
++  #findOpenSquare(from: number): number {
++    let found = this.#text.indexOf('[', from);
++    while (found >= 0) {
++      const marker = markerLengthAt(this.#text, found);
++      if (marker === 0) {
++        break;
++      }
++      found = this.#text.indexOf('[', found + marker);
++    }
++    return found < 0 ? this.#text.length : found;
++  }
++}
++
++/** 同 coreMarkerLengthAt，最常见的 `[redacted]` 先按定长比较（后续不动点轮的输出里每行都有标记）。 */
++function markerLengthAt(text: string, at: number): number {
++  if (text.startsWith('[redacted]', at)) {
++    return 10;
++  }
++  return coreMarkerLengthAt(text, at);
++}
++
++/**
++ * 续行在本行闭合之后的剩余内容 [after, end)：在 flow 容器里按词法继续；否则以引号开头的按取值扫描（可再开引号），
++ * 以 `,`、`]`、`}`、`;` 开头的是后续条目（按词法追加后续键值，不整段遮），其余无引号内容整段是取值（RED-P4e2 的
++ * 续行语义），并按词法找其后不闭合的取值。
++ */
++function scanAfterClose(
++  text: string,
++  after: number,
++  end: number,
++  lineStart: number,
++  flow: FlowState | null,
++  spans: Span[],
++  skips: SkipCounter
++): { readonly open: QuoteDelimiter | null; readonly flow: FlowState | null } {
++  const rest = trimmed(text, after, end);
++  if (rest === null) {
++    return { open: null, flow };
++  }
++  const lead = text.charCodeAt(rest[0]);
++  const entries = lead === 44 || lead === 93 || lead === 125 || lead === 59;
++  if (flow === null && !entries && lead !== 34 && lead !== 39) {
++    spans.push(rest);
++  }
++  const stack = flow?.stack ?? [];
++  const lex = lexFlowLine(text, rest[0], end, lineStart, stack, entries ? 'none' : 'value', spans);
++  if (lex.unclosed) {
++    countSkip(skips, 'json-line-unclosed-quote');
++  }
++  return {
++    open: lex.open,
++    flow:
++      stack.length > 0
++        ? { stack, expect: lex.expect, indent: flow?.indent ?? indentOf(text, lineStart, end) }
++        : null,
++  };
++}
++
++/**
++ * secret-bearing 追加扫描（RED-P4e3，第八轮第三批审计确认的形态；四个历史版本也都漏，与 S、A 无关，属 description
++ * 与“每个取值都遮”的承诺）。与旧扫描器 scanSecretBearingValues 共用行表、取并集，只追加：
++ * - 引号开头的取值：YAML 单引号的 '' 转义（`'it''s x'` 整串）、以 `"""` 开头的串（同一行闭合或跨行到闭合的 `"""`）、
++ *   紧贴闭引号的后缀（`"db"SYNTH`）；
++ * - JSON/YAML flow 词法（lexFlowLine）：一行内以 `[` 开头的取值里的原子元素、行内后续取值引号未闭合时的续行、
++ *   多行 JSON 数组与 YAML 多行 flow 序列/映射的元素（容器栈跨行）；
++ * - 续行（open）：按定界符遮到闭合处，闭合之后的内容见 scanAfterClose。
++ * 块标量（`|`、`>`）的内容行由旧扫描器整行遮，这里跳过不解释，免得把块内容里的引号或括号当成结构。
++ * 多行 flow 容器没有闭合时，遇到缩进不深于开符所在行、且不以括号或引号开头的键值行或序列项按已结束处理（计入
++ * flow-unclosed），之后的行不再当作元素（JSON 的键行以引号开头，不受影响）。
++ * 只产出区间、不放行；状态都是本次调用的局部变量。
++ */
++function scanSecretBearingAdditions(
++  text: string,
++  lines: readonly Line[],
++  tool: string | undefined,
++  skips: SkipCounter
++): Span[] {
++  const spans: Span[] = [];
++  let open: QuoteDelimiter | null = null;
++  let blockIndent = -1;
++  let flow: FlowState | null = null;
++  const cursor = new SpecialCharCursor(text);
++  // 全文都没有追加扫描关心的字符（.env 一类纯 KEY=VALUE，或后续不动点轮里只剩标记的输出）时没有可追加的形态，
++  // 不逐行走（各指针的这一遍查找之后还会复用）。
++  if (cursor.flags(0, text.length) === 0) {
++    return spans;
++  }
++  for (const line of lines) {
++    let start = line.start;
++    if (tool === 'code.search') {
++      const prefix = SEARCH_LINE_PREFIX.exec(text.slice(line.start, line.end));
++      if (prefix) {
++        start += prefix[0].length;
++      }
++    }
++    const end = line.end;
++    if (open !== null) {
++      const close = closingDelimiter(text, start, end, open);
++      if (close < 0) {
++        const span = trimmed(text, start, end);
++        if (span) {
++          spans.push(span);
++        }
++        continue;
++      }
++      const span = trimmed(text, start, close);
++      if (span) {
++        spans.push(span);
++      }
++      const after = close + open.length;
++      ({ open, flow } = scanAfterClose(text, after, end, start, flow, spans, skips));
++      continue;
++    }
++    const indent = indentOf(text, start, end);
++    const first = start + indent;
++    if (first >= end) {
++      continue;
++    }
++    const firstCode = text.charCodeAt(first);
++    if (!(firstCode > 32 && firstCode < 127) && text.slice(start, end).trim().length === 0) {
++      continue;
++    }
++    if (blockIndent >= 0) {
++      if (indent > blockIndent) {
++        continue;
++      }
++      blockIndent = -1;
++    }
++    const specials = cursor.flags(first, end);
++    if (flow === null && specials === 0) {
++      continue;
++    }
++    const keyValue = parseKeyValueHead(text, start, end, true);
++    const item =
++      keyValue === null &&
++      firstCode === 45 &&
++      first + 1 < end &&
++      isBlank(text.charCodeAt(first + 1));
++    if (
++      flow !== null &&
++      indent <= flow.indent &&
++      (keyValue !== null || item) &&
++      firstCode !== 91 &&
++      firstCode !== 93 &&
++      firstCode !== 123 &&
++      firstCode !== 125 &&
++      firstCode !== 34 &&
++      firstCode !== 39
++    ) {
++      flow = null;
++      countSkip(skips, 'flow-unclosed');
++    }
++    let lineOpen: QuoteDelimiter | null = null;
++    let valueRange: Span | null = null;
++    if (keyValue !== null) {
++      valueRange = trimmed(text, keyValue.valueStart, end);
++    } else if (item) {
++      valueRange = trimmed(text, first + 1, end);
++    }
++    if (valueRange !== null) {
++      const lead = text.charCodeAt(valueRange[0]);
++      if (
++        keyValue !== null &&
++        (lead === 124 || lead === 62) &&
++        YAML_BLOCK_INDICATOR.test(text.slice(valueRange[0], valueRange[1]))
++      ) {
++        blockIndent = indent;
++        continue;
++      }
++      if (lead === 34 || lead === 39) {
++        lineOpen = scanQuotedValue(text, valueRange[0], valueRange[1], spans, skips);
++      }
++    }
++    // 取值以引号开头且本行不闭合、又不在 flow 容器里时，词法扫描只会走到同一个引号为止（它之前行中开出的容器有后续
++    // 内容，本来就不带到下一行），省掉这一遍（引号未闭合的 YAML 每隔一行就是这种行）。
++    if (flow !== null || (lineOpen === null && (specials & 7) !== 0)) {
++      const stack = flow?.stack ?? [];
++      const initial: FlowExpect =
++        flow === null
++          ? 'line-start'
++          : flow.expect === 'value' || flow.expect === 'key'
++            ? flow.expect
++            : expectInContainer(stack);
++      const lex = lexFlowLine(text, start, end, start, stack, initial, spans);
++      if (lineOpen === null) {
++        lineOpen = lex.open;
++        if (lex.unclosed) {
++          countSkip(skips, 'json-line-unclosed-quote');
++        }
++      }
++      flow =
++        stack.length > 0 ? { stack, expect: lex.expect, indent: flow?.indent ?? indent } : null;
++    }
++    open = lineOpen;
++  }
++  return spans;
++}
++
+ /**
+  * 敏感词表编译成一条不区分大小写的选择正则（不带 g/y 标志，test() 不读写 lastIndex）：键只由 ASCII 键字符组成，
+  * 与“小写后逐词子串比较”等价；同一行上大量键时省掉每个键的小写副本与逐词闭包调用（复查实测这是终端扫描的热点）。
+@@ -1331,8 +2167,15 @@ function runMatcher(
+   skips: SkipCounter
+ ): Span[] {
+   switch (rule.matcher) {
+-    case 'secret-bearing-values':
+-      return scanSecretBearingValues(text, tool, skips);
++    case 'secret-bearing-values': {
++      // 旧扫描器的区间原样保留，追加扫描器只追加（RED-P4e3）；两者共用同一张行表。
++      const lines = splitTextLines(text);
++      const spans = scanSecretBearingValues(text, lines, tool);
++      for (const span of scanSecretBearingAdditions(text, lines, tool, skips)) {
++        spans.push(span);
++      }
++      return spans;
++    }
+     case 'env-assignment':
+       return scanEnvAssignments(text, skips);
+     case 'verbose-http-header':
+@@ -1388,19 +2231,21 @@ export interface SourcePolicyDetection {
+   readonly skips: Readonly<Partial<Record<SkipKind, number>>>;
+ }
+ 
+-/**
+- * 在文本上运行给定规则，返回要遮的区间。预过滤（triggers、gates）不满足的规则直接跳过：跳过只意味着本规则不追加，
+- * 底线与其它规则照常生效。
+- */
+-export function detectSourcePolicySpans(
++/** 同 SourcePolicyDetection，另带各规则自身合并后的区间（合并路径后续轮按规则计数用）。 */
++interface RuleDetection extends SourcePolicyDetection {
++  readonly byRule: ReadonlyArray<readonly [string, ReadonlyArray<readonly [number, number]>]>;
++}
++
++function detectRuleSpans(
+   text: string,
+   rules: readonly SourcePolicyRule[],
+-  tool?: string
+-): SourcePolicyDetection {
++  tool: string | undefined
++): RuleDetection {
+   const hits: Record<string, number> = {};
+   const skips: SkipCounter = {};
++  const byRule: Array<readonly [string, ReadonlyArray<readonly [number, number]>]> = [];
+   if (text.length === 0 || rules.length === 0) {
+-    return { spans: [], hits, skips };
++    return { spans: [], hits, skips, byRule };
+   }
+   const found: Array<readonly [number, number]> = [];
+   for (const rule of rules) {
+@@ -1413,13 +2258,27 @@ export function detectSourcePolicySpans(
+     const ruleSpans = mergeSpans(runMatcher(rule, text, tool, skips));
+     if (ruleSpans.length > 0) {
+       hits[rule.id] = ruleSpans.length;
++      byRule.push([rule.id, ruleSpans]);
+       // 逐个追加而不是展开参数：区间数可达数十万，展开会超出调用栈的参数上限。
+       for (const span of ruleSpans) {
+         found.push(span);
+       }
+     }
+   }
+-  return { spans: mergeSpans(found), hits, skips };
++  return { spans: mergeSpans(found), hits, skips, byRule };
++}
++
++/**
++ * 在文本上运行给定规则，返回要遮的区间。预过滤（triggers、gates）不满足的规则直接跳过：跳过只意味着本规则不追加，
++ * 底线与其它规则照常生效。
++ */
++export function detectSourcePolicySpans(
++  text: string,
++  rules: readonly SourcePolicyRule[],
++  tool?: string
++): SourcePolicyDetection {
++  const { spans, hits, skips } = detectRuleSpans(text, rules, tool);
++  return { spans, hits, skips };
+ }
+ 
+ // ---------------------------------------------------------------------------------------------
+@@ -1441,19 +2300,67 @@ export type SourcePolicyPath =
+   | 'covered'
+   | 'merged';
+ 
++/**
++ * merged 路径的进入原因（RED-P4e3）：
++ * - source-chars：T3 在原文上新增了遮蔽（sourceChars > 0）；
++ * - unstable：T3 在原文上没有新增遮蔽（没有命中，或命中都已被未知来源底线遮住），但快路径的精确前提不成立——未知
++ *   来源底线没有在 2 轮内收敛，或 T3 在它的输出上落到了已有标记之外。原先要补跑带来源表的底线（provenanceRerun）
++ *   的就是这一类里“原文上没有命中”的情形；现在第一遍已带来源表，不再补跑。T3 在这一类里只可能在后续轮有贡献。
++ */
++export type SourcePolicyMergeReason = 'source-chars' | 'unstable';
++
+ export interface SourcePolicyReport {
+   readonly sourceClass: RedactionSourceClass;
+   readonly path: SourcePolicyPath;
+   /** 该来源生效的规则 id（按表序） */
+   readonly ruleIds: readonly string[];
+-  /** 各规则在原文上命中的区间数（只含命中的规则） */
++  /**
++   * 各规则命中的区间数（只含命中的规则），统计全部轮次（RED-P4e3）：原文上的命中，加上合并路径后续各轮在该轮文本上
++   * 落到已有标记之外、真正交给底线的区间（后续轮的部分另见 laterRoundHits）。
++   */
+   readonly ruleHits: Readonly<Record<string, number>>;
++  /** 合并路径第 2 轮起各规则交给底线的区间数（只含命中的规则；其它路径为空） */
++  readonly laterRoundHits: Readonly<Record<string, number>>;
+   /** 原文上扫描器的有界启发式跳过计数（见 SkipKind；只含种类与次数） */
+   readonly skips: Readonly<Partial<Record<SkipKind, number>>>;
+   /** T3 在原文上新增遮住的字符数（相对未知来源输出；不含换行） */
+   readonly sourceChars: number;
++  /**
++   * T3 实际贡献的字符数（RED-P4e3）：最终输出遮住、而未知来源输出（门面）露出的输入字符数，不含换行与输入里原有的
++   * 标记。mergeReason 为 source-chars 时取 sourceChars（第一轮新增的遮蔽一定留在最终输出里，是下界）；为 unstable
++   * 时 T3 只可能在后续轮有贡献，合并路径带逐字符来源表运行，按两份来源表精确计算；其它路径为 0。
++   * 为 0 表示带来源的入口没有比门面多遮任何字符（输出仍可能因一次性渲染与逐轮渲染的差别而不同，见 outputChanged）。
++   */
++  readonly appendedChars: number;
+   /** merged 路径并入的种子字符数（未知来源输出遮住的输入位置数，保证 ⊇） */
+   readonly seedChars: number;
++  /** merged 路径的进入原因；其它路径为 null */
++  readonly mergeReason: SourcePolicyMergeReason | null;
++  /** 输出与未知来源底线（门面）的输出不同；快路径恒为 false */
++  readonly outputChanged: boolean;
++}
++
++/** 没有走合并路径时的报告（不含合并路径的计数）。 */
++function quietReport(
++  sourceClass: RedactionSourceClass,
++  path: Exclude<SourcePolicyPath, 'merged'>,
++  ruleIds: readonly string[],
++  ruleHits: Readonly<Record<string, number>>,
++  skips: Readonly<Partial<Record<SkipKind, number>>>
++): SourcePolicyReport {
++  return {
++    sourceClass,
++    path,
++    ruleIds,
++    ruleHits,
++    laterRoundHits: {},
++    skips,
++    sourceChars: 0,
++    appendedChars: 0,
++    seedChars: 0,
++    mergeReason: null,
++    outputChanged: false,
++  };
+ }
+ 
+ export interface SourcePolicyResult extends FloorResult {
+@@ -1595,15 +2502,13 @@ function runSourcePolicyFloor(
+       text: base.text,
+       report: base.report,
+       origin: base.origin,
+-      source: {
++      source: quietReport(
+         sourceClass,
+-        path: context ? 'no-source-rules' : 'unknown-source',
++        context ? 'no-source-rules' : 'unknown-source',
+         ruleIds,
+-        ruleHits: {},
+-        skips: {},
+-        sourceChars: 0,
+-        seedChars: 0,
+-      },
++        {},
++        {}
++      ),
+     };
+   }
+   const tool = context?.tool;
+@@ -1611,16 +2516,14 @@ function runSourcePolicyFloor(
+   // 本次调用新建的重放共享：未知来源底线与合并路径的底线都从同一原文开始，第一轮四个版本的冻结输出与追踪重放
+   // 只算一次（合并路径原本要整整多跑一遍，复查实测逗号分隔形态因此到了 HEAD 的 8.8–9.9 倍）。
+   const share = createFloorReplayShare(text);
+-  // 未知来源底线跑一次：covered 判定的新增字符计数与合并路径的种子都要它遮住的确切位置（逐字符来源）。
+-  // T3 在原文上没有命中时只可能走 no-span 快路径，不需要来源表，按门面原样跑（语料上绝大多数调用走这里）；
+-  // 快路径不成立时再带来源补跑一遍（第一轮经 share 复用），见下方 provenanceRerun。
+-  const unknownWithOrigin = wantOrigin || first.spans.length > 0;
+-  let unknown: ProvenanceResult = unknownWithOrigin
+-    ? applyRedactionFloorWithProvenance(text, { ...unknownOptions, replayShare: share })
+-    : {
+-        ...applyRedactionFloor(text, { ...unknownOptions, replayShare: share }),
+-        origin: new Int32Array(0),
+-      };
++  // 未知来源底线跑一次，一律带逐字符来源（RED-P4e3）：covered 判定的新增字符计数与合并路径的种子都要它遮住的确切
++  // 位置。原先 T3 在原文上没有命中时按门面原样跑、不带来源表，快路径又不成立时再补跑一遍带来源表的底线，而共享只
++  // 覆盖第一轮，第 2..k 轮在同样的中间文本上整轮重算（第八轮第三批审计：相对门面多出 5–9 个 HEAD）。来源表只是
++  // 逐字符记录，文本与报告和不带来源时逐位相同，所以种子、快路径判定与合并路径的输入都不变，输出与改动前逐字相同。
++  const unknown: ProvenanceResult = applyRedactionFloorWithProvenance(text, {
++    ...unknownOptions,
++    replayShare: share,
++  });
+   // 两条快路径共同的精确条件：未知来源一轮收敛（第二轮确认不动点），且 T3 在它的输出上只落在已有标记内。
+   // 此时若 T3 在原文上没有命中（no-span），或命中的区间都已被未知来源遮住（covered，sourceChars 为 0），
+   // 带来源的运行每一轮的遮蔽集合都与未知来源运行相同，输出逐字相同，不必再跑合并路径。
+@@ -1644,23 +2547,9 @@ function runSourcePolicyFloor(
+       text: unknown.text,
+       report: unknown.report,
+       origin: wantOrigin ? unknown.origin : new Int32Array(0),
+-      source: {
+-        sourceClass,
+-        path: 'no-span',
+-        ruleIds,
+-        ruleHits: {},
+-        skips: first.skips,
+-        sourceChars: 0,
+-        seedChars: 0,
+-      },
++      source: quietReport(sourceClass, 'no-span', ruleIds, {}, first.skips),
+     };
+   }
+-  if (!unknownWithOrigin) {
+-    // provenanceRerun（罕见）：T3 在原文上没有命中，但未知来源没有一轮收敛，或 T3 在它的输出上落到了标记之外，
+-    // 要走合并路径，而种子需要确切的被遮位置。补跑一遍带来源的未知来源底线：第一轮经 share 复用，底线是确定性的，
+-    // 输出与报告和第一遍逐位相同（只多出来源表）。这只是性能上的补算，不改变任何判定，所以不单独记入报告。
+-    unknown = applyRedactionFloorWithProvenance(text, { ...unknownOptions, replayShare: share });
+-  }
+   // 未知来源没有改动文本（第一轮就是不动点）时没有被遮的输入位置，种子为空，不必从来源表推导。
+   const hiddenUnknown =
+     unknown.text === text ? null : hiddenFromOrigin(text.length, unknown.origin);
+@@ -1671,31 +2560,27 @@ function runSourcePolicyFloor(
+       text: unknown.text,
+       report: unknown.report,
+       origin: wantOrigin ? unknown.origin : new Int32Array(0),
+-      source: {
+-        sourceClass,
+-        path: 'covered',
+-        ruleIds,
+-        ruleHits: first.hits,
+-        skips: first.skips,
+-        sourceChars: 0,
+-        seedChars: 0,
+-      },
++      source: quietReport(sourceClass, 'covered', ruleIds, first.hits, first.skips),
+     };
+   }
+   // 合并路径：种子（未知来源最终遮住的输入位置）只在第一轮原文上并入，之后每轮只会遮得更多，
+   // 所以最终遮蔽 ⊇ 未知来源遮蔽（不变量 A），与多轮组合是否单调无关。T3 区间每轮都在该轮原文上重算（不串接）；
+   // 第一轮的原文就是 text，直接复用上面已经算好的区间。第一轮的版本部分（重放、位掩码、缺口、结构分析）经 share
+   // 复用未知来源那一遍的结果，合并路径的第一轮只并入区间并渲染一次。
++  // 进入原因（RED-P4e3）：sourceChars 为 0 时 T3 在原文上没有新增遮蔽，只是快路径前提不成立（原先的补跑情形属于
++  // 这一类），T3 只可能在后续轮有贡献。
++  const mergeReason: SourcePolicyMergeReason = sourceChars > 0 ? 'source-chars' : 'unstable';
+   const seed = hiddenUnknown === null ? [] : maskToSpans(hiddenUnknown);
+   let seedChars = 0;
+   for (const [start, end] of seed) {
+     seedChars += end - start;
+   }
+   const firstOutside = spansOutsideMarkers(text, first.spans, textCores);
++  // 后续轮的计数（RED-P4e3：ruleHits 统计全部轮次，后续轮单列）：只记落到该轮已有标记之外、真正交给底线的区间。
++  // 按次新建的局部对象，不是模块级状态；交给底线的区间与原先逐字相同（先合并全部规则的区间再过滤标记）。
++  const later: LaterRounds = { hits: {} };
+   const sourceDetector: FloorDetector = (current) =>
+-    current === text
+-      ? firstOutside
+-      : spansOutsideMarkers(current, detectSourcePolicySpans(current, rules, tool).spans);
++    current === text ? firstOutside : laterRoundSpans(current, rules, tool, later);
+   // 未知来源的检测器表（unknownOptions.detectors，缺省即默认 T1 表）原样保留，不替换；T3 区间与种子走
+   // sourceDetectors：同一轮并入、不串接，且不按级联触发前缀切开（种子要整段并入才保证 ⊇，见 legacyFloor）。
+   const sourceDetectors: FloorDetector[] = [sourceDetector];
+@@ -1707,25 +2592,103 @@ function runSourcePolicyFloor(
+     sourceDetectors,
+     replayShare: share,
+   };
+-  const merged: ProvenanceResult = wantOrigin
++  // unstable 时 T3 只可能在后续轮有贡献，原文上的计数说明不了它（原先的补跑情形里，有的条目输出与门面逐字相同、
++  // 有的只是一次性渲染与逐轮渲染的差别、少数确实多遮了）：合并路径带来源表运行，按两份来源表精确计算贡献。
++  // 来源表只是逐字符记录，文本与报告逐位相同；这条路径罕见，额外开销约 0.1–0.5 个 HEAD。
++  const mergedWithOrigin = wantOrigin || mergeReason === 'unstable';
++  const merged: ProvenanceResult = mergedWithOrigin
+     ? applyRedactionFloorWithProvenance(text, options)
+     : { ...applyRedactionFloor(text, options), origin: new Int32Array(0) };
++  const appendedChars =
++    mergeReason === 'source-chars'
++      ? sourceChars
++      : merged.text === unknown.text
++        ? 0
++        : countAppendedChars(text, merged.origin, hiddenUnknown, textCores);
++  const ruleHits: Record<string, number> = { ...first.hits };
++  for (const [id, hits] of Object.entries(later.hits)) {
++    ruleHits[id] = (ruleHits[id] ?? 0) + hits;
++  }
+   return {
+     text: merged.text,
+     report: merged.report,
+-    origin: merged.origin,
++    origin: wantOrigin ? merged.origin : new Int32Array(0),
+     source: {
+       sourceClass,
+       path: 'merged',
+       ruleIds,
+-      ruleHits: first.hits,
++      ruleHits,
++      laterRoundHits: later.hits,
+       skips: first.skips,
+       sourceChars,
++      appendedChars,
+       seedChars,
++      mergeReason,
++      outputChanged: merged.text !== unknown.text,
+     },
+   };
+ }
+ 
++/**
++ * 最终输出遮住、而未知来源输出露出的输入字符数（不含换行与输入里原有的标记）：由最终输出的逐字符来源表推出被遮
++ * 位置，与未知来源的被遮位置表比较。hiddenUnknown 为 null 表示未知来源没有遮任何位置。
++ */
++function countAppendedChars(
++  text: string,
++  mergedOrigin: Int32Array,
++  hiddenUnknown: Uint8Array | null,
++  cores: ReadonlyArray<readonly [number, number]>
++): number {
++  const hiddenMerged = hiddenFromOrigin(text.length, mergedOrigin);
++  for (const [start, end] of cores) {
++    hiddenMerged.fill(0, start, end);
++  }
++  let count = 0;
++  for (let index = 0; index < text.length; index++) {
++    if (hiddenMerged[index] !== 1 || hiddenUnknown?.[index] === 1) {
++      continue;
++    }
++    const code = text.charCodeAt(index);
++    if (code !== 10 && code !== 13) {
++      count++;
++    }
++  }
++  return count;
++}
++
++/** 合并路径第 2 轮起的 T3 计数（按次新建）。 */
++interface LaterRounds {
++  readonly hits: Record<string, number>;
++}
++
++/**
++ * 合并路径第 2 轮起，在该轮文本上重算的 T3 区间（交给底线的是落到已有标记之外的区间，与原先逐字相同），并把各规则
++ * 交给底线的区间数记进 later。
++ */
++function laterRoundSpans(
++  current: string,
++  rules: readonly SourcePolicyRule[],
++  tool: string | undefined,
++  later: LaterRounds
++): Array<readonly [number, number]> {
++  const detection = detectRuleSpans(current, rules, tool);
++  if (detection.spans.length === 0) {
++    return [];
++  }
++  const cores = markerCores(current);
++  const outside = spansOutsideMarkers(current, detection.spans, cores);
++  if (outside.length === 0) {
++    return outside;
++  }
++  for (const [id, ruleSpans] of detection.byRule) {
++    const count = spansOutsideMarkers(current, ruleSpans, cores).length;
++    if (count > 0) {
++      later.hits[id] = (later.hits[id] ?? 0) + count;
++    }
++  }
++  return outside;
++}
++
+ /**
+  * 带来源上下文的底线：未知来源选项（与 redactDeveloperText 相同）之上追加 T3。纯函数，报告只含计数与种类。
+  * unknownOptions 必须与门面 redactDeveloperText 使用的选项相同，否则不变量 A 的比较对象不一致。
+diff --git a/test/redaction-source-policy-performance.test.ts b/test/redaction-source-policy-performance.test.ts
+index cd34c2f..683b5bf 100644
+--- a/test/redaction-source-policy-performance.test.ts
++++ b/test/redaction-source-policy-performance.test.ts
+@@ -13,10 +13,20 @@
+  *   不断言，复查不以台账入口总倍数 >8× 判阻塞。其余形态（复查点名的三种、门面留有余量的密集形态）仍断言 ≤8×，
+  *   作为回退保护保留（实测最高约 6.8×，不是裁定新增的要求）。
+  * - 扫描器本身（detectSourcePolicySpans）在全部对抗形态上 4 倍输入耗时 ≤7 倍。
+- * 计时交错执行、取多次最小值，抵消并行负载的波动。样本全部是合成值。
++ * - RED-P4e3（第八轮第三批审计）：原文上没有 T3 命中、未知来源底线又没有在 2 轮内收敛的形态（PROVENANCE_RERUN_SHAPES：
++ *   审计的冒号写法与三份真实源码夹具）原先补跑带来源表的底线、第 2..k 轮整轮重算，额外开销 5–9 个 HEAD；这里同样
++ *   断言 (a)(b)，并核对形态确实走到这条路径（合并路径且原文上没有命中）。门面本身已是 HEAD 的 6–7 倍，总倍数只报告。
++ * 计时交错执行、取多次最小值，抵消并行负载的波动。样本全部是合成值或去掉路径信息的真实源码夹具。
+  */
++import { readFileSync } from 'node:fs';
++import path from 'node:path';
++import { fileURLToPath } from 'node:url';
+ import { describe, expect, test } from 'vitest';
+-import { redactDeveloperText, redactDeveloperTextInContext } from '../src/agent/utils/Redaction.js';
++import {
++  redactDeveloperText,
++  redactDeveloperTextInContext,
++  redactDeveloperTextInContextWithReport,
++} from '../src/agent/utils/Redaction.js';
+ import {
+   detectSourcePolicySpans,
+   type RedactionSourceContext,
+@@ -176,6 +186,49 @@ const DENSE_SHAPES: ReadonlyArray<{
+   },
+ ];
+ 
++/**
++ * 原文上没有 T3 命中、未知来源底线又没有在 2 轮内收敛的形态（第八轮第三批审计，RED-P4e3）：快路径不成立，走合并
++ * 路径。原先台账入口会补跑一遍带来源表的未知来源底线，第 2..k 轮在同样的中间文本上整轮重算，相对门面多出
++ * 5–9 个 HEAD，越过 EXTRA_GATE；DENSE_SHAPES 每个形态都有 T3 命中，覆盖不到这条路径。门面本身已是 HEAD 的 6–7 倍，
++ * 总倍数只报告，断言线性与额外开销。count 为规模：冒号形态是行数，真实文件是三份夹具首尾相接的份数。
++ */
++const fixtureDir = path.join(
++  path.dirname(fileURLToPath(import.meta.url)),
++  'fixtures/redaction-provenance-rerun'
++);
++const REAL_SOURCE = ['real-source-a.txt', 'real-source-b.txt', 'real-source-c.txt']
++  .map((name) => readFileSync(path.join(fixtureDir, name), 'utf8'))
++  .join('\n');
++
++const PROVENANCE_RERUN_SHAPES: ReadonlyArray<{
++  name: string;
++  context: RedactionSourceContext;
++  build: (count: number) => string;
++  small: number;
++  large: number;
++}> = [
++  {
++    name: 'colon-separated mixed carrier (terminal)',
++    context: { tool: 'terminal.exec' },
++    small: 2_000,
++    large: 8_000,
++    build: (count) =>
++      JSON.stringify({
++        stdout: Array.from(
++          { length: count },
++          (_, index) => `DB_PASSWORD: abc;x${index} token: Data${index}[1] https://u:p${index}@h/x`
++        ).join('\n'),
++      }),
++  },
++  {
++    name: 'real source files read through the terminal',
++    context: { tool: 'terminal.exec' },
++    small: 1,
++    large: 4,
++    build: (count) => Array.from({ length: count }, () => REAL_SOURCE).join('\n'),
++  },
++];
++
+ /** 扫描器的对抗形态（字符数约为 size）。 */
+ const SCANNER_SHAPES: ReadonlyArray<{ name: string; build: (size: number) => string }> = [
+   ...REVIEW_SHAPES.map(({ name, build }) => ({ name, build: (size: number) => build(size / 8) })),
+@@ -290,4 +343,44 @@ describe('source policy performance (D13 gates on the ledger entry)', () => {
+     },
+     180_000
+   );
++
++  test.for(PROVENANCE_RERUN_SHAPES)(
++    'no T3 hit on the original but merged later: $name grows linearly and adds bounded overhead (RED-P4e3)',
++    ({ build, context: scoped, small, large }, context) => {
++      const redact = (text: string) => redactDeveloperTextInContext(text, scoped);
++      const smallInput = build(small);
++      const largeInput = build(large);
++      // 形态本身必须走到这条路径，否则门禁空转：合并路径，且原文上没有任何 T3 命中。
++      for (const input of [smallInput, largeInput]) {
++        const result = redactDeveloperTextInContextWithReport(input, scoped);
++        expect(result.source.path).toBe('merged');
++        expect(
++          detectSourcePolicySpans(
++            input,
++            sourcePolicyRulesFor(result.source.sourceClass),
++            scoped.tool
++          ).spans
++        ).toEqual([]);
++      }
++      bestOf([smallInput, largeInput], [redactAtB60a61e, redactDeveloperText, redact], 1);
++      const [, , smallLedger = 0] = bestOf(
++        [smallInput],
++        [redactAtB60a61e, redactDeveloperText, redact],
++        7
++      );
++      const [head = 0, facade = 0, ledger = 0] = bestOf(
++        [largeInput],
++        [redactAtB60a61e, redactDeveloperText, redact],
++        9
++      );
++      const growth = ledger / smallLedger;
++      const extra = (ledger - facade) / head;
++      void context.annotate(
++        `ledger entry ${(ledger / head).toFixed(2)}x HEAD (reported only), facade ${(facade / head).toFixed(2)}x HEAD, extra ${extra.toFixed(2)} HEAD (gate ${EXTRA_GATE}), 4x input -> ${growth.toFixed(2)}x time`
++      );
++      expect(growth).toBeLessThanOrEqual(GROWTH_GATE);
++      expect(extra).toBeLessThanOrEqual(EXTRA_GATE);
++    },
++    180_000
++  );
+ });
+diff --git a/test/redaction-source-policy-replay-share.test.ts b/test/redaction-source-policy-replay-share.test.ts
+index 2474ff5..50c3834 100644
+--- a/test/redaction-source-policy-replay-share.test.ts
++++ b/test/redaction-source-policy-replay-share.test.ts
+@@ -1,18 +1,26 @@
+ /**
+- * 脱敏阶段 4e：台账入口的第一轮版本部分复用（总控裁定的台账入口性能口径第 (c) 项，2026-10-22）。
++ * 脱敏阶段 4e：台账入口不重做门面已经算过的“版本 + 文本”组合（总控裁定的台账入口性能口径第 (c) 项，2026-10-22；
++ * RED-P4e3 扩展到全部轮次）。
+  *
+- * redactDeveloperTextInContext 走合并路径时，未知来源底线与合并底线都从同一原文开始；合并底线的第一轮四个版本的
+- * 冻结输出、追踪重放、位掩码、缺口与结构分析经 legacyFloor 的 replayShare 复用，不重做整轮。这里在模块边界计数
+- * frozenRedact 与 replayTracked 在原文上的调用次数，确定性地钉住：带来源入口在原文上的整轮重放次数与门面相同
+- * （每个版本至多一次），合并路径与“补跑带来源表的未知来源底线”都不再在原文上重放。计时口径另见
+- * redaction-source-policy-performance。
++ * redactDeveloperTextInContext 带来源时，先跑一遍未知来源底线（即门面的计算），快路径不成立时再跑合并路径。
++ * 这里在模块边界按调用顺序记录 frozenRedact 与 replayTracked 的每一次调用（版本 + 文本），确定性地钉住：
++ * 1. 台账入口的调用序列以门面的完整调用序列开头：未知来源底线恰好算一遍，第 2..k 轮也不重算（RED-P4e3：
++ *    原先 T3 在原文上没有命中、而底线没有在 2 轮内收敛时，会补跑一遍带来源表的底线，第 2..k 轮在同样的中间
++ *    文本上整轮重算）；
++ * 2. 其余调用只来自合并路径自己的不动点轮（第 2 轮起、每轮四个版本各一次冻结输出）：合并路径的第一轮经
++ *    legacyFloor 的 replayShare 复用原文上的版本部分，原文上不再有任何调用；
++ * 3. 合并路径各轮之间也没有重复的组合。
++ * 合并路径的不动点确认是文件头声明的结构性开销（幂等的保证）；它的文本可能恰好与门面最后一轮的文本相同。
++ * 计时口径另见 redaction-source-policy-performance。
+  */
++import { readFileSync } from 'node:fs';
++import path from 'node:path';
++import { fileURLToPath } from 'node:url';
+ import { beforeEach, describe, expect, test, vi } from 'vitest';
+ 
+-const counters = vi.hoisted(() => ({
+-  target: '',
+-  frozenOnTarget: 0,
+-  replayOnTarget: 0,
++const recorder = vi.hoisted(() => ({
++  on: false,
++  calls: [] as Array<{ kind: 'frozen' | 'replay'; revision: string; text: string }>,
+ }));
+ 
+ vi.mock('../src/agent/utils/redaction/trackedReplay.js', async (importOriginal) => {
+@@ -21,14 +29,14 @@ vi.mock('../src/agent/utils/redaction/trackedReplay.js', async (importOriginal)
+   return {
+     ...actual,
+     frozenRedact: (...args: Parameters<typeof actual.frozenRedact>) => {
+-      if (args[1] === counters.target) {
+-        counters.frozenOnTarget++;
++      if (recorder.on) {
++        recorder.calls.push({ kind: 'frozen', revision: args[0], text: args[1] });
+       }
+       return actual.frozenRedact(...args);
+     },
+     replayTracked: (...args: Parameters<typeof actual.replayTracked>) => {
+-      if (args[1].text === counters.target) {
+-        counters.replayOnTarget++;
++      if (recorder.on) {
++        recorder.calls.push({ kind: 'replay', revision: args[0], text: args[1].text });
+       }
+       return actual.replayTracked(...args);
+     },
+@@ -38,68 +46,197 @@ vi.mock('../src/agent/utils/redaction/trackedReplay.js', async (importOriginal)
+ const { redactDeveloperText, redactDeveloperTextInContextWithReport } = await import(
+   '../src/agent/utils/Redaction.js'
+ );
++const { detectSourcePolicySpans, sourcePolicyRulesFor } = await import(
++  '../src/agent/utils/redaction/sourcePolicy.js'
++);
+ const { adversarialInputs } = await import('./fixtures/redaction-catalog/fuzzCorpus.js');
+ 
+ const TERMINAL = { tool: 'terminal.exec' } as const;
+ const SECRET_BEARING = { tool: 'code.read', file: 'deploy/.env' } as const;
+ 
+-/** 在 run 期间统计原文 input 上的 frozenRedact / replayTracked 调用次数。 */
+-function countOnInput(input: string, run: () => void): { frozen: number; replay: number } {
+-  counters.target = input;
+-  counters.frozenOnTarget = 0;
+-  counters.replayOnTarget = 0;
+-  run();
+-  const result = { frozen: counters.frozenOnTarget, replay: counters.replayOnTarget };
+-  counters.target = '';
+-  return result;
++const fixtureDir = path.join(
++  path.dirname(fileURLToPath(import.meta.url)),
++  'fixtures/redaction-provenance-rerun'
++);
++
++/**
++ * 三仓语料中按 terminal 入账时走“原文上没有 T3 命中、未知来源底线 3 轮才收敛”这条路径的真实文件（第八轮第三批
++ * 审计列出的 11 个之三，复制成夹具时去掉了路径信息）。
++ */
++const REAL_FILES: readonly string[] = [
++  'real-source-a.txt',
++  'real-source-b.txt',
++  'real-source-c.txt',
++].map((name) => readFileSync(path.join(fixtureDir, name), 'utf8'));
++
++/** 审计构造的冒号写法（不触发 env 规则），JSON stdout 载体：同一条路径。 */
++function colonShape(count: number): string {
++  return JSON.stringify({
++    stdout: Array.from(
++      { length: count },
++      (_, index) => `DB_PASSWORD: abc;x${index} token: Data${index}[1] https://u:p${index}@h/x`
++    ).join('\n'),
++  });
++}
++
++type Call = (typeof recorder.calls)[number];
++
++function record(run: () => void): Call[] {
++  recorder.calls = [];
++  recorder.on = true;
++  try {
++    run();
++  } finally {
++    recorder.on = false;
++  }
++  const calls = recorder.calls;
++  recorder.calls = [];
++  return calls;
++}
++
++/** 版本 + 文本的组合键（文本按内容比较；长度加内容本身，测试内存可以承受）。 */
++function keyOf(call: Call): string {
++  return `${call.kind}|${call.revision}|${call.text}`;
++}
++
++interface Comparison {
++  readonly path: string;
++  /** T3 在原文上有没有任何命中（与报告无关，直接在原文上检测）。 */
++  readonly originalHits: boolean;
++  readonly facade: readonly Call[];
++  readonly ledger: readonly Call[];
++  readonly rest: readonly Call[];
++  readonly mergedRounds: number;
++}
++
++function compare(input: string, context: { tool: string; file?: string }): Comparison {
++  const facade = record(() => {
++    redactDeveloperText(input);
++  });
++  let pathTaken = '';
++  let mergedRounds = 0;
++  let sourceClass = '';
++  const ledger = record(() => {
++    const result = redactDeveloperTextInContextWithReport(input, context);
++    pathTaken = result.source.path;
++    sourceClass = result.source.sourceClass;
++    mergedRounds = result.report.rounds;
++  });
++  const rules =
++    sourceClass === 'terminal' || sourceClass === 'secret-bearing'
++      ? sourcePolicyRulesFor(sourceClass)
++      : [];
++  return {
++    path: pathTaken,
++    originalHits: detectSourcePolicySpans(input, rules, context.tool).spans.length > 0,
++    facade,
++    ledger,
++    rest: ledger.slice(facade.length),
++    mergedRounds,
++  };
++}
++
++/** 三条确定性断言（见文件头）；返回违例描述，空数组为通过。 */
++function violations(input: string, comparison: Comparison): string[] {
++  const problems: string[] = [];
++  const { facade, ledger, rest } = comparison;
++  const prefix = ledger.slice(0, facade.length).map(keyOf);
++  if (
++    prefix.length !== facade.length ||
++    prefix.some((key, index) => key !== keyOf(facade[index] as Call))
++  ) {
++    problems.push('the ledger entry does not start with exactly the facade computation');
++  }
++  const onOriginal = rest.filter((call) => call.text === input).length;
++  if (onOriginal > 0) {
++    problems.push(`${onOriginal} extra call(s) on the original text`);
++  }
++  const frozenRest = rest.filter((call) => call.kind === 'frozen').length;
++  const expectedFrozen = comparison.path === 'merged' ? 4 * (comparison.mergedRounds - 1) : 0;
++  if (frozenRest !== expectedFrozen) {
++    problems.push(
++      `${frozenRest} extra frozenRedact call(s), expected ${expectedFrozen} (path ${comparison.path}, merged rounds ${comparison.mergedRounds})`
++    );
++  }
++  if (comparison.path !== 'merged' && rest.length > 0) {
++    problems.push(`${rest.length} extra call(s) on the ${comparison.path} path`);
++  }
++  const restKeys = rest.map(keyOf);
++  if (new Set(restKeys).size !== restKeys.length) {
++    problems.push('a version + text combination is computed twice after the facade computation');
++  }
++  return problems;
+ }
+ 
+ describe('ledger entry reuses the first round on the original text (merged path does not redo it)', () => {
+   beforeEach(() => {
+-    counters.target = '';
++    recorder.calls = [];
++    recorder.on = false;
+   });
+ 
+   test('merged path: the original text is replayed exactly as often as by the facade', () => {
+     const input =
+       'MY_SERVICE_PASS_HINT=SYNTHETIChint42\n> X-Session-Id: SYNTHETICsess1on\npassword=x';
+-    const facade = countOnInput(input, () => {
+-      redactDeveloperText(input);
+-    });
++    const comparison = compare(input, TERMINAL);
++    const onOriginal = (calls: readonly Call[], kind: Call['kind']) =>
++      calls.filter((call) => call.kind === kind && call.text === input).length;
+     // 门面在原文上每个版本恰好一次冻结输出（第一轮），改动了文本的版本各重放一次。
+-    expect(facade.frozen).toBe(4);
+-    expect(facade.replay).toBeGreaterThan(0);
+-    expect(facade.replay).toBeLessThanOrEqual(4);
+-    let path = '';
+-    const ledger = countOnInput(input, () => {
+-      path = redactDeveloperTextInContextWithReport(input, TERMINAL).source.path;
+-    });
+-    expect(path).toBe('merged');
+-    expect(ledger).toEqual(facade);
++    expect(onOriginal(comparison.facade, 'frozen')).toBe(4);
++    expect(onOriginal(comparison.facade, 'replay')).toBeGreaterThan(0);
++    expect(onOriginal(comparison.facade, 'replay')).toBeLessThanOrEqual(4);
++    expect(comparison.path).toBe('merged');
++    expect(onOriginal(comparison.ledger, 'frozen')).toBe(4);
++    expect(onOriginal(comparison.ledger, 'replay')).toBe(onOriginal(comparison.facade, 'replay'));
++    expect(violations(input, comparison)).toEqual([]);
++  });
++
++  test('no T3 hit on the original but merged later: rounds 2..k of the unknown-source floor are not recomputed (RED-P4e3)', () => {
++    const inputs = [...REAL_FILES, colonShape(40), colonShape(160)];
++    for (const input of inputs) {
++      const comparison = compare(input, TERMINAL);
++      // 这些输入走的正是原先的补跑路径：合并路径、原文上没有任何 T3 命中、未知来源底线不止 2 轮。
++      expect(comparison.path, input.slice(0, 80)).toBe('merged');
++      expect(comparison.originalHits, input.slice(0, 80)).toBe(false);
++      expect(
++        comparison.facade.filter((call) => call.kind === 'frozen').length,
++        'the facade needs more than two rounds'
++      ).toBeGreaterThan(8);
++      expect(violations(input, comparison), input.slice(0, 80)).toEqual([]);
++    }
+   });
+ 
+-  test('every path on adversarial and dense inputs replays the original at most once per version', () => {
++  test('every path on adversarial, dense and real inputs computes no facade combination twice', () => {
+     const inputs = [
+       ...adversarialInputs(150, 0x5e7a),
++      ...adversarialInputs(150, 0x1234),
+       'KEY_1=value1\nKEY_2=value2',
+       '  k0: "v0\n  k1: "v1\n  k2: "v2',
+       '> Authorization: Bearer t0\n< Set-Cookie: s=1; Path=/',
++      ...REAL_FILES,
++      colonShape(12),
+     ];
+     const paths = new Map<string, number>();
++    let laterOnly = 0;
++    const failures: string[] = [];
+     for (const input of inputs) {
+       for (const context of [TERMINAL, SECRET_BEARING]) {
+-        const facade = countOnInput(input, () => {
+-          redactDeveloperText(input);
+-        });
+-        let path = '';
+-        const ledger = countOnInput(input, () => {
+-          path = redactDeveloperTextInContextWithReport(input, context).source.path;
+-        });
+-        paths.set(path, (paths.get(path) ?? 0) + 1);
+-        expect(ledger, `${path}: ${JSON.stringify(input)}`).toEqual(facade);
++        const comparison = compare(input, context);
++        paths.set(comparison.path, (paths.get(comparison.path) ?? 0) + 1);
++        if (comparison.path === 'merged' && !comparison.originalHits) {
++          laterOnly++;
++        }
++        const problems = violations(input, comparison);
++        if (problems.length > 0) {
++          failures.push(
++            `${comparison.path} ${JSON.stringify(input).slice(0, 120)}: ${problems.join('; ')}`
++          );
++        }
+       }
+     }
+-    // 不能空转：合并路径与快路径都要被覆盖到。
++    expect(failures.slice(0, 5)).toEqual([]);
++    // 不能空转：合并路径、快路径与“原文上没有命中却走合并路径”都要被覆盖到。
+     expect(paths.get('merged') ?? 0).toBeGreaterThan(20);
+     expect((paths.get('no-span') ?? 0) + (paths.get('covered') ?? 0)).toBeGreaterThan(20);
++    expect(laterOnly).toBeGreaterThan(10);
+   });
+ });
+diff --git a/test/redaction-source-policy.test.ts b/test/redaction-source-policy.test.ts
+index bd408a0..f5cdcda 100644
+--- a/test/redaction-source-policy.test.ts
++++ b/test/redaction-source-policy.test.ts
+@@ -26,6 +26,7 @@ import {
+   createFloorReplayShare,
+   type FloorDetector,
+ } from '../src/agent/utils/redaction/legacyFloor.js';
++import { markerCores } from '../src/agent/utils/redaction/render.js';
+ import {
+   classifyRedactionSource,
+   detectSourcePolicySpans,
+@@ -424,6 +425,432 @@ describe('secret-bearing: quoted values left open on their line (RED-P4e2)', ()
+   });
+ });
+ 
++describe('secret-bearing: every value is masked, including the shapes its description promises (RED-P4e3)', () => {
++  // 第八轮第三批审计：secret-bearing-every-value 在它自己 description 声明的形态与“每个取值都遮”的承诺上仍露出
++  // 取值（四个历史版本也都漏，不影响 S 与 A）。每种写法一条：秘密的任何不短于 4 字符的片段都不得出现在输出里，
++  // 键名、注释与结构符号保留；A、S、幂等与裸换行守恒照常成立。
++  const JSON_FILE = { tool: 'code.read', file: 'config/credentials.json' } as const;
++  const YAML_FILE = { tool: 'code.read', file: 'deploy/secrets.yaml' } as const;
++  const ENV_FILE = { tool: 'code.read', file: 'deploy/.env' } as const;
++  const TOML_FILE = { tool: 'code.read', file: 'deploy/secrets.toml' } as const;
++
++  const cases: ReadonlyArray<{
++    name: string;
++    context: RedactionSourceContext;
++    input: string;
++    secrets: readonly string[];
++    /** 输出里必须原样保留的片段（键名、结构符号）。 */
++    keep: readonly string[];
++    /** 能精确钉住时的完整输出。 */
++    expected?: string;
++  }> = [
++    {
++      name: 'JSON one-line values that start with [ (number, boolean and null arrays)',
++      context: JSON_FILE,
++      input:
++        '{"user":"svc","backup_codes":[12345678,87654321],"otp":[111111],"flags":[true,false,null],"nested":[[4321,8765],{"pin":24680}]}',
++      secrets: ['12345678', '87654321', '111111', 'true', 'false', 'null', '4321', '8765', '24680'],
++      keep: ['"backup_codes":[', '"otp":[', '"flags":[', '"nested":[[', '{"pin":'],
++    },
++    {
++      name: 'JSON line with an unclosed quote: later key-values and the continuation line',
++      context: JSON_FILE,
++      input: '"user": "svc", "note": "SYNTHETICn1\nSYNTHETICn2"',
++      secrets: ['SYNTHETICn1', 'SYNTHETICn2'],
++      keep: ['"user": "', '"note": "'],
++    },
++    {
++      name: 'a closed value then an unclosed quote at the end of the line, with continuations',
++      context: YAML_FILE,
++      input:
++        '"a": "b", "c": "SYNTHETICjtail1\nSYNTHETICjtail2", "d": "SYNTHETICjtail3"\na: "x", b: "SYNTHETICam1\n  SYNTHETICam1b"\nlast: ok',
++      secrets: [
++        'SYNTHETICjtail1',
++        'SYNTHETICjtail2',
++        'SYNTHETICjtail3',
++        'SYNTHETICam1',
++        'SYNTHETICam1b',
++      ],
++      keep: ['"a": "', '"c": "', 'a: "', 'b: "', 'last: '],
++    },
++    {
++      name: 'multi-line JSON array elements',
++      context: JSON_FILE,
++      input:
++        '{\n  "backup_codes": [\n    12345678,\n    87654321\n  ],\n  "pins": [\n    "SYNTHETICpin1",\n    true\n  ]\n}',
++      secrets: ['12345678', '87654321', 'SYNTHETICpin1', 'true'],
++      keep: ['  "backup_codes": [\n', '  ],\n', '  "pins": [\n', '\n  ]\n}'],
++    },
++    {
++      name: 'YAML multi-line flow sequence',
++      context: YAML_FILE,
++      input: 'codes: [\n  SYNTHETICflow1,\n  SYNTHETICflow2\n]\nnext: SYNTHETICafterflow',
++      secrets: ['SYNTHETICflow1', 'SYNTHETICflow2', 'SYNTHETICafterflow'],
++      keep: ['codes: [\n', ',\n', '\n]\nnext: '],
++      expected: 'codes: [\n  [redacted],\n  [redacted]\n]\nnext: [redacted]',
++    },
++    {
++      name: 'YAML multi-line flow mapping and flow collections nested in a sequence',
++      context: YAML_FILE,
++      input:
++        'cfg: {\n  user: SYNTHETICfm1, pass:\n    SYNTHETICfm2\n}\nitems: [\n  {name: SYNTHETICobj1},\n  [SYNTHETICinner1, SYNTHETICinner2]\n]',
++      secrets: [
++        'SYNTHETICfm1',
++        'SYNTHETICfm2',
++        'SYNTHETICobj1',
++        'SYNTHETICinner1',
++        'SYNTHETICinner2',
++      ],
++      keep: ['cfg: {\n', '\n}\nitems: [\n'],
++    },
++    {
++      name: "YAML single-quoted scalars with the '' escape (one line and continued)",
++      context: YAML_FILE,
++      input: "db_host: 'it''s SYNTHETICsq1'\nnote: 'it''s\n  SYNTHETICsq2 tail'\nport: 1",
++      secrets: ['SYNTHETICsq1', 'SYNTHETICsq2'],
++      keep: ["db_host: '", "note: '", 'port: '],
++    },
++    {
++      name: 'a suffix glued to the closing quote',
++      context: ENV_FILE,
++      input: 'DB_HOST="db"SYNTHETICglue1\nREGION=\'a\'SYNTHETICglue2\nPORT="1" # comment kept',
++      secrets: ['SYNTHETICglue1', 'SYNTHETICglue2'],
++      keep: ['DB_HOST="', "REGION='", 'PORT="', '" # comment kept'],
++    },
++    {
++      name: 'a value glued to the closing quote of a later JSON value',
++      context: JSON_FILE,
++      input: '{"a": "x", "k": "v"SYNTHETICglue3}',
++      secrets: ['SYNTHETICglue3'],
++      keep: ['{"a": "', '"k": "'],
++    },
++    {
++      name: 'values that start with """ (YAML-looking and TOML multi-line strings)',
++      context: TOML_FILE,
++      input:
++        'k = """SYNTHETICap1\nk2 = ""SYNTHETICap2\n"""\nkey = """\nSYNTHETICtoml1\nSYNTHETICtoml2"""\nother = "SYNTHETICtoml3"',
++      secrets: [
++        'SYNTHETICap1',
++        'SYNTHETICap2',
++        'SYNTHETICtoml1',
++        'SYNTHETICtoml2',
++        'SYNTHETICtoml3',
++      ],
++      keep: ['k = """', 'key = """\n', '"""\nother = "'],
++    },
++    {
++      name: 'the audit forms under a YAML context: """ value then ""-prefixed value',
++      context: YAML_FILE,
++      input: 'k: """SYNTHETICap3\nk2: ""SYNTHETICap4',
++      secrets: ['SYNTHETICap3', 'SYNTHETICap4'],
++      keep: ['k: """'],
++    },
++  ];
++
++  test.each(cases)('$name', ({ context, input, secrets, keep, expected }) => {
++    const output = redactDeveloperTextInContext(input, context);
++    expect(leakedFragments(output, secrets), JSON.stringify(output)).toEqual([]);
++    for (const fragment of keep) {
++      expect(output, `${JSON.stringify(fragment)} kept in ${JSON.stringify(output)}`).toContain(
++        fragment
++      );
++    }
++    if (expected !== undefined) {
++      expect(output).toBe(expected);
++    }
++    expect(newlineSkeleton(output)).toBe(newlineSkeleton(input));
++    expect(invariantViolations(input, context)).toEqual([]);
++    // 非 secret-bearing 来源不受本规则影响：与门面逐字相同。
++    const facade = redactDeveloperText(input);
++    for (const name of NON_T3_CONTEXTS) {
++      expect(redactDeveloperTextInContext(input, CONTEXTS[name]), name).toBe(facade);
++    }
++  });
++
++  test('a glued suffix on a sensitive key is masked; the floor may then over-mask the following lines (only more)', () => {
++    // 已知副作用（只多遮）：敏感键的取值被四个历史版本遮住、紧贴闭引号的后缀又被 T3 遮住时，渲染器把夹在两段被遮
++    // 内容之间的闭引号当作值内部的引号一起遮掉（`PASSWORD="[redacted]`）；下一轮 v2/v3 的“引号未闭合”规则把其后
++    // 各行一直遮到下一个同类引号（T3 的续行跟踪对同一渲染痕迹的处理与之一致）。A、S、幂等与裸换行守恒照常成立。
++    const input = 'PASSWORD="abc"SYNTHETICglue4\nPORT=1\nHOST="h"';
++    const output = redactDeveloperTextInContext(input, ENV_FILE);
++    expect(leakedFragments(output, ['SYNTHETICglue4'])).toEqual([]);
++    expect(output.startsWith('PASSWORD="[redacted]')).toBe(true);
++    expect(newlineSkeleton(output)).toBe(newlineSkeleton(input));
++    expect(invariantViolations(input, ENV_FILE)).toEqual([]);
++    // 未知来源（门面）露出后缀：这是四个历史版本共有的缺口，T3 补上了它。
++    expect(redactDeveloperText(input)).toContain('SYNTHETICglue4');
++  });
++
++  test('negatives: comments, keys and structure symbols of a secret-bearing file stay as they are', () => {
++    // 注释行不带 : 或 =：旧扫描器把行内第一个分隔符之后都当取值（含注释行），那是既有行为，不在本包范围。
++    const negatives = [
++      '# backup codes [12345678, 87654321] and {pin 24680}',
++      '// pins [1, 2]',
++      '[default]\n[profile prod]\n[[servers]]',
++      '{\n  "backup_codes": [\n  ],\n  "nested": {}\n}',
++      'codes: [\n]\nmap: {\n}',
++      'payload: {',
++      'items: []',
++    ];
++    for (const negative of negatives) {
++      for (const context of [JSON_FILE, YAML_FILE, ENV_FILE]) {
++        expect(redactDeveloperText(negative), 'floor keeps it').toBe(negative);
++        expect(
++          redactDeveloperTextInContext(negative, context),
++          `${context.file}: ${JSON.stringify(negative)}`
++        ).toBe(negative);
++      }
++    }
++  });
++
++  test('comments around masked values keep their text; only the values change', () => {
++    const input = 'codes: [\n  SYNTHETICc1, # first\n  SYNTHETICc2 # second\n] # end';
++    const output = redactDeveloperTextInContext(input, YAML_FILE);
++    expect(leakedFragments(output, ['SYNTHETICc1', 'SYNTHETICc2'])).toEqual([]);
++    expect(output).toBe('codes: [\n  [redacted], # first\n  [redacted] # second\n] # end');
++  });
++});
++
++describe('report: merged-path diagnostics count every round and tell the trigger apart (RED-P4e3)', () => {
++  const REAL_SOURCES = ['real-source-a.txt', 'real-source-b.txt', 'real-source-c.txt'].map((name) =>
++    readFileSync(path.join(repoRoot, 'test/fixtures/redaction-provenance-rerun', name), 'utf8')
++  );
++
++  test('no T3 hit on the original, merged because the floor needs more rounds: no contribution reported', () => {
++    for (const input of REAL_SOURCES) {
++      const result = redactDeveloperTextInContextWithReport(input, CONTEXTS.terminal);
++      expect(result.source).toMatchObject({
++        path: 'merged',
++        mergeReason: 'unstable',
++        ruleHits: {},
++        laterRoundHits: {},
++        sourceChars: 0,
++        appendedChars: 0,
++        outputChanged: false,
++      });
++      expect(result.text).toBe(redactDeveloperText(input));
++    }
++  });
++
++  test('T3 hits on the original: merge reason source-chars; fast paths report no merge', () => {
++    const result = redactDeveloperTextInContextWithReport(
++      'MY_SERVICE_PASS_HINT=SYNTHETIChint42',
++      CONTEXTS.terminal
++    );
++    expect(result.source).toMatchObject({
++      path: 'merged',
++      mergeReason: 'source-chars',
++      ruleHits: { 'terminal-env-sensitive-key': 1 },
++      laterRoundHits: {},
++      sourceChars: 'SYNTHETIChint42'.length,
++      appendedChars: 'SYNTHETIChint42'.length,
++      outputChanged: true,
++    });
++    for (const fast of [
++      redactDeveloperTextInContextWithReport('PORT=1\nok', CONTEXTS.terminal),
++      redactDeveloperTextInContextWithReport('PORT=1', CONTEXTS.source),
++    ]) {
++      expect(fast.source).toMatchObject({
++        mergeReason: null,
++        laterRoundHits: {},
++        appendedChars: 0,
++        outputChanged: false,
++      });
++    }
++  });
++
++  test('a T3 hit that only appears in a later round is counted and reported as a contribution', () => {
++    // 原文上 env 规则命中的区间都已被底线遮住（sourceChars 为 0），底线又要 3 轮才收敛，所以走合并路径；底线渲染出
++    // `JWT_SECRET=[redacted],` 后，下一轮 env 规则把紧跟的逗号当作取值的一部分遮掉：台账输出比门面多遮一个字符。
++    // 旧报告的 ruleHits 只统计第一轮，看不出这一轮。
++    const input =
++      'interface Creds {\n  password: string;\n}, JWT_SECRET==abc;SYNTHETICY3Z84XgWk, rotated';
++    const original = detectSourcePolicySpans(
++      input,
++      sourcePolicyRulesFor('terminal'),
++      'terminal.exec'
++    );
++    const result = redactDeveloperTextInContextWithReport(input, CONTEXTS.terminal);
++    expect(result.source).toMatchObject({
++      path: 'merged',
++      mergeReason: 'unstable',
++      sourceChars: 0,
++      outputChanged: true,
++    });
++    const later = result.source.laterRoundHits['terminal-env-sensitive-key'] ?? 0;
++    expect(later).toBeGreaterThan(0);
++    expect(result.source.ruleHits['terminal-env-sensitive-key']).toBe(
++      (original.hits['terminal-env-sensitive-key'] ?? 0) + later
++    );
++    expect(result.source.appendedChars).toBeGreaterThan(0);
++    expect(result.text).not.toBe(redactDeveloperText(input));
++  });
++
++  test('the reported contribution equals what the ledger hides beyond the facade (fuzz, both T3 sources)', () => {
++    // 怀疑者在 25 个种子的 adversarialInputs 上发现：原文上没有命中、走合并路径的条目里，有一部分台账输出严格多于
++    // 门面，来自后续轮的 T3 命中；旧报告看不出来。现在 unstable 合并路径的 appendedChars 由两份逐字符来源表精确计算：
++    // 它大于 0 当且仅当台账比门面多遮了内容字符（不计换行与信息等价的定界引号），且这种多遮一定伴随后续轮的命中。
++    // 输出不同而没有多遮（一次性渲染与逐轮渲染的差别）不算贡献。
++    let unstable = 0;
++    let strictlyMore = 0;
++    let renderOnly = 0;
++    const failures: string[] = [];
++    for (let seed = 1; seed <= 8; seed++) {
++      for (const input of adversarialInputs(400, seed * 0x1234)) {
++        for (const name of ['terminal', 'secret-bearing'] as const) {
++          const context = CONTEXTS[name];
++          const result = redactDeveloperTextInContextWithReport(input, context);
++          if (result.source.mergeReason !== 'unstable') {
++            continue;
++          }
++          unstable++;
++          const facade = redactDeveloperTextInContextWithProvenance(input, undefined);
++          const scoped = redactDeveloperTextInContextWithProvenance(input, context);
++          const visibleFacade = visibleMask(input.length, facade.origin);
++          const visibleScoped = visibleMask(input.length, scoped.origin);
++          const exempt = exemptPositions(input);
++          let more = 0;
++          for (let index = 0; index < input.length; index++) {
++            const code = input.charCodeAt(index);
++            if (
++              visibleFacade[index] === 1 &&
++              visibleScoped[index] !== 1 &&
++              exempt[index] !== 1 &&
++              code !== 10 &&
++              code !== 13
++            ) {
++              more++;
++            }
++          }
++          const label = `${name} ${JSON.stringify(input).slice(0, 120)}`;
++          const later = Object.keys(result.source.laterRoundHits).length;
++          if (result.source.sourceChars !== 0) {
++            failures.push(`unstable merge with source chars: ${label}`);
++          }
++          if (more > 0) {
++            strictlyMore++;
++            if (result.source.appendedChars < more || later === 0) {
++              failures.push(
++                `hides ${more} more but reports ${result.source.appendedChars}: ${label}`
++              );
++            }
++          } else if (result.source.appendedChars > 0 && result.text === facade.text) {
++            failures.push(`reports a contribution for an output equal to the facade: ${label}`);
++          }
++          if (result.source.appendedChars > 0 && later === 0) {
++            failures.push(`contribution without a later-round hit: ${label}`);
++          }
++          if (result.source.outputChanged && result.source.appendedChars === 0) {
++            renderOnly++;
++          }
++          if (result.source.outputChanged !== (result.text !== facade.text)) {
++            failures.push(`outputChanged disagrees with the facade comparison: ${label}`);
++          }
++          expect(JSON.stringify(result.source)).not.toContain('SYNTHETIC');
++        }
++      }
++    }
++    expect(failures.slice(0, 5)).toEqual([]);
++    expect(unstable).toBeGreaterThan(100);
++    expect(strictlyMore).toBeGreaterThan(5);
++    expect(renderOnly).toBeGreaterThan(5);
++  }, 120_000);
++});
++
++describe('differential: the ledger entry output equals the pre-change rerun algorithm (RED-P4e3)', () => {
++  // 改动前（bf72957）的台账入口在原文上没有 T3 命中时：先按门面跑一遍不带来源表的未知来源底线，快路径不成立时再补跑
++  // 一遍带来源表的底线取种子，然后跑合并路径。这里只用公开的积木把那条流程原样写一遍作参照；改动后第一遍就带来源表，
++  // 种子、快路径判定与合并路径的输入都不变，输出必须逐字相同。终端来源的 T3 规则本包没有改，所以终端上下文下可以
++  // 直接比较全部输出。
++  function outsideMarkers(
++    text: string,
++    spans: ReadonlyArray<readonly [number, number]>
++  ): Array<readonly [number, number]> {
++    const cores = markerCores(text);
++    return spans.filter(([start, end]) => {
++      for (let index = start; index < end; index++) {
++        if (!cores.some(([from, to]) => from <= index && index < to)) {
++          return true;
++        }
++      }
++      return false;
++    });
++  }
++
++  function preChangeRerun(text: string, context: RedactionSourceContext): string {
++    const rules = sourcePolicyRulesFor(classifyRedactionSource(context));
++    const first = detectSourcePolicySpans(text, rules, context.tool);
++    const share = createFloorReplayShare(text);
++    const plain = applyRedactionFloor(text, { replayShare: share });
++    const unknown = applyRedactionFloorWithProvenance(text, { replayShare: share });
++    expect(unknown.text, 'the rerun reproduces the first pass').toBe(plain.text);
++    expect(unknown.report).toEqual(plain.report);
++    const seed: Array<readonly [number, number]> = [];
++    if (unknown.text !== text) {
++      const visible = visibleMask(text.length, unknown.origin);
++      for (let index = 0; index < text.length; index++) {
++        if (visible[index] === 1) {
++          continue;
++        }
++        const start = index;
++        while (index < text.length && visible[index] !== 1) {
++          index++;
++        }
++        seed.push([start, index]);
++      }
++    }
++    const firstOutside = outsideMarkers(text, first.spans);
++    const sourceDetector: FloorDetector = (current) =>
++      current === text
++        ? firstOutside
++        : outsideMarkers(current, detectSourcePolicySpans(current, rules, context.tool).spans);
++    const sourceDetectors: FloorDetector[] = [sourceDetector];
++    if (seed.length > 0) {
++      sourceDetectors.push((current) => (current === text ? seed : []));
++    }
++    return applyRedactionFloor(text, { sourceDetectors, replayShare: share }).text;
++  }
++
++  const REAL_SOURCES = ['real-source-a.txt', 'real-source-b.txt', 'real-source-c.txt'].map((name) =>
++    readFileSync(path.join(repoRoot, 'test/fixtures/redaction-provenance-rerun', name), 'utf8')
++  );
++  const colonShape = (count: number) =>
++    JSON.stringify({
++      stdout: Array.from(
++        { length: count },
++        (_, index) => `DB_PASSWORD: abc;x${index} token: Data${index}[1] https://u:p${index}@h/x`
++      ).join('\n'),
++    });
++
++  test('no T3 hit on the original but merged later: real files, the colon shape and fuzz inputs', () => {
++    let compared = 0;
++    for (const input of [
++      ...REAL_SOURCES,
++      colonShape(30),
++      ...adversarialInputs(400, 0x5e7a),
++      ...adversarialInputs(400, 0x1234),
++    ]) {
++      const result = redactDeveloperTextInContextWithReport(input, CONTEXTS.terminal);
++      const original = detectSourcePolicySpans(
++        input,
++        sourcePolicyRulesFor('terminal'),
++        'terminal.exec'
++      );
++      if (result.source.path !== 'merged' || original.spans.length > 0) {
++        continue;
++      }
++      compared++;
++      expect(result.text, JSON.stringify(input).slice(0, 120)).toBe(
++        preChangeRerun(input, CONTEXTS.terminal as RedactionSourceContext)
++      );
++      expect(redactDeveloperTextInContextWithProvenance(input, CONTEXTS.terminal).text).toBe(
++        result.text
++      );
++    }
++    expect(compared).toBeGreaterThan(20);
++  }, 120_000);
++});
++
+ describe('report: counts and kinds only, no content', () => {
+   test('path distinguishes unknown source, no rules, no span, covered and merged', () => {
+     expect(redactDeveloperTextInContextWithReport('PORT=1', undefined).source.path).toBe(
+@@ -516,14 +943,29 @@ describe('report: counts and kinds only, no content', () => {
+     const longResult = redactDeveloperTextInContextWithReport(longPrefix, CONTEXTS.terminal);
+     expect(longResult.source.skips).toEqual({ 'env-line-prefix-over-limit': 1 });
+     expect(longResult.text).toBe(`${' '.repeat(300)}MY_TOKEN=[redacted] tail`);
+-    // JSON 风格的一行里引号不闭合：该行 JSON 扫描停止，键值形态照常遮。
+-    const unclosed = redactDeveloperTextInContextWithReport(
++    // 一行里取值位置上的引号不闭合（RED-P4e3）：按续行遮，不再是跳过（原先计入 json-line-unclosed-quote，取值露出）。
++    const openValue = redactDeveloperTextInContextWithReport(
+       '"region": "eu-west-1", "note": "SYNTHETICopen',
+       CONTEXTS['secret-bearing']
+     );
++    expect(openValue.source.skips).toEqual({});
++    expect(openValue.text).not.toContain('eu-west-1');
++    expect(openValue.text).not.toContain('SYNTHETICopen');
++    // 不在取值位置的引号不闭合（散文里的引号，无法判断是不是取值）：该行的词法扫描停止并计数，键值形态照常遮。
++    const unclosed = redactDeveloperTextInContextWithReport(
++      '"region": "eu-west-1", note "SYNTHETICopen',
++      CONTEXTS['secret-bearing']
++    );
+     expect(unclosed.source.skips).toEqual({ 'json-line-unclosed-quote': 1 });
+     expect(unclosed.text).not.toContain('eu-west-1');
+-    for (const result of [strayResult, truncated, longResult, unclosed]) {
++    // 多行 flow 序列没有闭合：遇到缩进不深于开符所在行的键值行时按已结束处理并计数，之后的行不再当作元素。
++    const flow = redactDeveloperTextInContextWithReport(
++      'codes: [\n  SYNTHETICflowA,\nnext: plain-SYNTHETICv\n# comment stays',
++      CONTEXTS['secret-bearing']
++    );
++    expect(flow.source.skips).toEqual({ 'flow-unclosed': 1 });
++    expect(flow.text).toBe('codes: [\n  [redacted],\nnext: [redacted]\n# comment stays');
++    for (const result of [strayResult, truncated, longResult, openValue, unclosed, flow]) {
+       expect(JSON.stringify(result.source)).not.toContain('SYNTHETIC');
+     }
+   });

@@ -1,0 +1,89 @@
+{
+  "packages": [
+    {
+      "key": "W2a-11r1",
+      "layer": "L2-ai",
+      "id": "P21",
+      "issueIds": [],
+      "title": "W2a-11 补修：探针按连通性判定（thinking 模型只返回推理 token 不再判为不可用）；未覆写 chatWithTools 归为运行时缺陷、一次即终止",
+      "severity": "medium",
+      "category": "audit-followup",
+      "behaviorChange": "visible",
+      "files": [
+        "src/ai/AiProvider.ts",
+        "src/ai/AiFactory.ts",
+        "src/agent/runtime/AgentRuntime.ts",
+        "test/ai-provider-probe-thinking.test.ts",
+        "test/agent-runtime-provider-contract-defect.test.ts"
+      ],
+      "deps": [],
+      "decision": {
+        "recommendation": "用户 2026-10-20 对全局事项全部按推荐答复，W2a 收窄按批执行（decisions.md 第 4、5 节）。",
+        "agentSidePart": "总控判定（2026-10-23）：W2a-11 规划第 1 步批准的语义是“主 provider 不可用时进入 fallback 链”；把一个连通、鉴权通过、已计费的健康 provider 因探针无可见文本而切走，违背该语义，修正属于已批准范围。规划第 2 步要求“未覆写 chatWithTools 不可重试”，实测仍走 2 次重试，照规划落实。",
+        "dependsOn": "1d03823 已落地"
+      },
+      "note": "这是第八轮审计第四批（W2a-11 1d03823）报给总控裁定的两项，总控已裁定修正。先读 git show 1d03823 与规划文档（工作区台账 module-review-2026-10-01/w1-w2-plan-2026-10-21.md）W2a-11 小节。\n仓库规则照旧：catch (err: unknown) 加类型守卫，禁止 as any，只 throw Error，花括号，简体中文注释，每个 fallback/降级/跳过/重试/错误归类都有日志或诊断。公开出口与绑定数以 config/agent-public-api-signatures.json 当前值（15/415）为准，本包不得改变。先写 RED 再修，提交说明单独一段“可见行为变化”。本运行与“脱敏统一设计”只读工作流并行，不要改 src/agent/utils/Redaction.ts、src/agent/utils/redaction/、src/agent/evidence/、src/agent/runtime/processEvents.ts（脱敏重构将整体改写）。\n【一、探针误判】审计用 mock 复现：默认 google 模型 gemini-3-flash-preview 是 thinking 模型，探针 maxOutputTokens=16 时应答只有推理计费（thoughtsTokenCount=16）、没有可见候选（finishReason=MAX_TOKENS，src/ai/transport/sdkProtocol.ts:271 注释记录这是真实形态）；1d03823 上 getProviderWithFallback 记 primary_probe_unavailable 并切到 openai，3726766 上保留 google。修法：probe 回答的是“此刻能否连通并通过鉴权”，一次成功返回的 API 调用（有用量计费，或 finishReason 为 MAX_TOKENS/长度截断）即判可用，不以可见文本是否为空判定；必要时为 thinking 模型调整探针预算或关闭思考（只在 provider 支持的参数内），在注释与诊断里写明口径。RED：对 Gemini、OpenAI（reasoning 模型返回空 content 但有 reasoning_tokens）、Claude、DeepSeek、Ollama 各构造“成功调用但无可见文本”的 mock 应答，断言 probe 为 true 且 getProviderWithFallback 保留主 provider；真正的失败（鉴权错误、网络错误、期限超时）仍为 false 或抛出，并进入 fallback。另补一条日志：AiFactory.getProviderWithFallback 在全部 fallback 构造失败、静默回到主 provider 时（AiFactory.ts:174-190 附近）记一条汇总 warn。\n【二、未覆写 chatWithTools】AiProvider 基类抛 Error('<name> must override chatWithTools')，没有 code；AgentRuntime.#handleAiError（AgentRuntime.ts:1720 附近）按消息文本把它当普通 AI 错误：第一次等 2000ms 重试，第二次 cancelReason=provider_error，非 system 会话回复“AI 服务暂时不可用……请稍后重试”，对永久性集成缺陷有误导。修法：给这个错误一个明确的 code（例如 PROVIDER_CONTRACT_VIOLATION），AgentRuntime 按 code 归为运行时缺陷，参照 #handleLlmInputAssemblyFailure 的做法：不重试、不计熔断、cancelReason=runtime_defect、记诊断、回复写明是 provider 集成缺陷（未实现 chatWithTools），并抑制强制摘要。RED：只实现 chat() 的自定义 provider 跑一次 reactLoop，断言 provider 只被调用 0 次 chatWithTools 重试、没有 2000ms 等待（用假时钟）、cancelReason=runtime_defect、诊断码正确。\n【可见行为变化（提交说明照写）】thinking 类模型在探针预算内只产出推理时不再被判为不可用、不再被切到 fallback；全部 fallback 构造失败时多一条汇总 warn；未覆写 chatWithTools 的 provider 一次即终止并给出集成缺陷说明，不再等待重试。"
+    },
+    {
+      "key": "W-SEC1",
+      "layer": "L4-tools-runtime",
+      "id": "P08",
+      "issueIds": [],
+      "title": "终端安全收紧：路径写法、反斜杠转义与未知 wrapper 承载的 DENIED_BINS，以及 sudo-rs/sudo.ws 等提权程序名",
+      "severity": "medium",
+      "category": "security",
+      "behaviorChange": "visible",
+      "files": [
+        "src/tools/runtime/handlers/terminalSafety.ts",
+        "test/runtime-terminal-safety.test.ts",
+        "test/terminal-safety-path-escape-wrappers.test.ts"
+      ],
+      "deps": [],
+      "decision": {
+        "recommendation": "安全收紧类修复，用户 2026-10-02 批准安全类全部修复。",
+        "agentSidePart": "总控判定（2026-10-23）：terminalSafety.ts 文件头写明“不在 EXEC_WRAPPERS 里的 wrapper 不求值，字面出现的 DENIED_BINS/eval 由 (a) 兜底”，实测路径写法与反斜杠转义的 DENIED_BINS 不被 (a) 命中，生产路径 terminal.exec 放行，属于与文档承诺不符的既有安全缺陷，按缺陷修复。",
+        "dependsOn": "无"
+      },
+      "note": "第八轮审计第四批（W2a-07 审计）在范围外线索中确认：生产路径 terminal.exec 的 checkTerminalCommandSafety 放行“未知 wrapper + 路径写法或反斜杠转义的 DENIED_BINS”，例如 'caffeinate /usr/bin/sudo -i'、'caffeinate \\\\sudo -i'、'arch -arm64 /usr/bin/sudo -i'、'flock /tmp/l /bin/dd if=/dev/zero of=/dev/disk2'、'caffeinate /sbin/shutdown -h now'、'strace /sbin/reboot'、'doas /usr/bin/passwd'、'unshare /sbin/mkfs.ext4 /dev/sda1'、'caffeinate /usr/bin/killall Finder'；不加 wrapper 的 'sudo-rs whoami'、'sudo.ws whoami' 也放行。这个缺口在 d8025c9 之前就存在。原因：(a) 的词边界正则 DENIED_NAME_PATTERN 只认名字前是行首、空白、; | & ( ) 或反引号（可带一个引号），不认 '/' 路径前缀与 '\\' 转义；normalizeBinName 只规整 basename、mkfs.* 与 GNU 前缀别名（terminalSafety.ts:1059 注释写明 '/sudo' 不算 (a) 命中，:2260 附近）。\n仓库规则照旧：catch (err: unknown) 加类型守卫，禁止 as any，只 throw Error，花括号，简体中文注释，每个 fallback/降级/跳过/重试/错误归类都有日志或诊断。公开出口与绑定数以 config/agent-public-api-signatures.json 当前值（15/415）为准，本包不得改变。先写 RED 再修，提交说明单独一段“可见行为变化”。本运行与“脱敏统一设计”只读工作流并行，不要改 src/agent/utils/Redaction.ts、src/agent/utils/redaction/、src/agent/evidence/、src/agent/runtime/processEvents.ts（脱敏重构将整体改写）。\n【要做的事】\n1. (a) 兜底认路径写法（任意目录前缀的 /…/sudo）与反斜杠转义（\\sudo、s\\udo 这类 shell 去引号后等于 DENIED_BIN 的写法），命中后沿用现有放行判定（只读取证命令的参数、查询类 wrapper 操作数、注释、已检查的嵌套命令串）；normalizeBinName 同步规整这些写法，使 (b) 在已知 wrapper 与命令位置上也能识别。\n2. 提权程序名补齐：sudo-rs、sudo.ws（及 doas、pkexec、run0 等若已在 DENIED_BINS 语义范围内的同类）按名字族识别，避免逐个枚举遗漏；写明判定口径。\n3. 误伤控制：只读查看与取证不得被拦，至少覆盖 'ls -l /usr/bin/sudo'、'which sudo'、'file /bin/dd'、'cat /etc/sudoers'、'grep -n sudo README.md'、'rg \"\\\\bsudo\\\\b\" src'、'man shutdown'、'git log -S sudo'、'echo \"use sudo\"'、注释里的 sudo；断言这些仍为 safe。\n4. RED：审计列出的全部形态与 30 种常见 wrapper（caffeinate、arch、flock、strace、ltrace、chroot、doas、pkexec、unshare、setsid、stdbuf、taskset、ionice、chrt、numactl、firejail、runuser、su -c 等）× 10 个目标（sudo、dd、shutdown、reboot、halt、passwd、killall、mkfs.*、eval 等）的组合在 HEAD 上判 safe、修后判 unsafe；拼写模糊（大小写、引号、转义位置）测试；性能：超长命令仍在 MAX_TERMINAL_COMMAND_LENGTH 内线性。\n5. 更新文件头注释，使“(a) 兜底”的承诺与实现一致；每个新增拦截分支记诊断（不含完整命令原文，只含命中的规范化名字与写法种类）。\n【可见行为变化】上述写法由放行改为拦截；只读查看与取证写法不变。"
+    },
+    {
+      "key": "W-CL1",
+      "layer": "L8-agent-entry-and-root",
+      "id": "P00",
+      "issueIds": [],
+      "title": "W 线收尾清理：过时注释与文档、兼容分支说明、测试残留、诊断文案",
+      "severity": "low",
+      "category": "cleanup",
+      "behaviorChange": "none",
+      "files": [
+        "src/agent/runtime/HookSystem.ts",
+        "src/agent/runtime/AgentState.ts",
+        "src/agent/memory/SessionStore.ts",
+        "src/agent/profiles/AgentProfileCompiler.ts",
+        "src/tools/runtime/registry.ts",
+        "src/agent/runtime/toolPipeline/contracts.ts",
+        "docs/tool-host-integration.md",
+        "docs/side-effect-doctrine-census.md",
+        "docs/memory-runtime.md",
+        "config/side-effect-doctrine.json",
+        "scripts/lint-doctrine.mjs",
+        "CLAUDE.md",
+        "test/exit-controller-runtime-timeout.test.ts",
+        "test/conversation-capability.test.ts",
+        "test/ActiveContext.test.ts",
+        "test/llm-input-layering.test.ts",
+        "test/memory-consolidation-empty-candidate-guard.test.ts",
+        "test/memory-session-store-lazy-cleanup.test.ts",
+        "test/loopLedger-synthesis-dimension-ids.test.ts"
+      ],
+      "deps": [],
+      "decision": {
+        "recommendation": "第八轮审计第二至四批的范围外遗留，均为注释、文档、测试残留与诊断文案，不改行为。",
+        "agentSidePart": "总控判定：只做下列逐项复核后的清理；generateLightweightSchemas 与 SearchCacheEntry 的进一步收窄未获授权，不做；MemoryCoordinator.getDiagnostics/#writeFailures 与 ActiveContext.clear 的去留留给 W2b，不做。",
+        "dependsOn": "W 线全部落地（1d03823）"
+      },
+      "note": "这是 W 线的收尾清理包。逐项先在当前 HEAD 复核：已不存在或已被后续提交修正的跳过并在 notes 记录，只改仍然过时的内容。\n仓库规则照旧：catch (err: unknown) 加类型守卫，禁止 as any，只 throw Error，花括号，简体中文注释，每个 fallback/降级/跳过/重试/错误归类都有日志或诊断。公开出口与绑定数以 config/agent-public-api-signatures.json 当前值（15/415）为准，本包不得改变。先写 RED 再修，提交说明单独一段“可见行为变化”。本运行与“脱敏统一设计”只读工作流并行，不要改 src/agent/utils/Redaction.ts、src/agent/utils/redaction/、src/agent/evidence/、src/agent/runtime/processEvents.ts（脱敏重构将整体改写）。\n【清单】\n1. src/agent/runtime/HookSystem.ts 约 365-368 行：注释仍写“observationRecord 已移出默认装配”，W1-04 已删除实现，改准。\n2. src/agent/runtime/AgentState.ts 约 203 行：toJSON 注释“AgentRuntime 把它写进 result.state”在 W1-06 后过时，改准。\n3. src/agent/memory/SessionStore.ts 的 RETIRED_CONFIG_KEYS 兼容分支：按工作区规则补写消费者、原因、删除条件、清理触发与负责人；为“传入退役键只记一条 debug 日志”补测试。\n4. 测试中残留的 cleanupIntervalMs（test/ActiveContext.test.ts、llm-input-layering、memory-consolidation-empty-candidate-guard 等，以 git grep 为准）：除专门测试退役键告警的用例外删掉，测试照常通过。\n5. src/agent/profiles/AgentProfileCompiler.ts 的 warnPolicySessionFields：对已删除的 maxSessionTokens 告警建议“改用阶段 maxSessionInputTokens”有误导（阶段级 maxSessionInputTokens 只触发压缩，不终止运行，见 BudgetController.ts:5,20），改为准确说明“已不再有按累计终止的上限；如需上限请用 …（写明现存的真实手段）”，补测试钉住文案要点。\n6. src/tools/runtime/registry.ts 约 732 行 evidence.get 描述：“never touches the file system”与读回原文（RED-P2/RED-P2b 的 freshness 会读当前文件）不符，且未说明 verbatim/redaction 字段，改准（模型可见文案，提交说明写明）。\n7. test/loopLedger-synthesis-dimension-ids.test.ts：openLoopEvidence 已要求 sourceDigests，测试补传一张表（或说明为何走实例级表）。\n8. src/agent/runtime/toolPipeline/contracts.ts 的 ToolRuntimePort 仍 Pick 'emitProgress'、'bus'，已无读取方：若删除不改变签名快照计数，删除并补类型守护；否则不动并在 notes 说明。\n9. 文档：docs/tool-host-integration.md 约 13 行（prime 已不接受 knowledgeRepo）；docs/side-effect-doctrine-census.md 中指向 src/tools/v2/ 的路径与 ConversationStore、timerRegistry 的过时行号；docs/memory-runtime.md 中“会话结束时只 dispose SessionStore”写的是宿主派发行 D15 落地后的状态，补一句现状说明；config/side-effect-doctrine.json 中 timerRegistry 的 agentUsage 文案（W1-04 起 SessionStore 不再有清理定时器）；scripts/lint-doctrine.mjs 头注释中 LLMGateway 懒单例的说法（W2a-11 已删模块级单例）。只改文字，lint:doctrine 等照常通过。\n10. 本仓 CLAUDE.md“工具系统契约单源”一节若仍列出已删除的 handler 等表面，按当前代码改准，只改事实陈述，不改规则。\n11. 测试文件头的过时描述：test/exit-controller-runtime-timeout.test.ts:6（policy_stop + needsSummary）、test/conversation-capability.test.ts:16-19（cacheToolResult/recordObservation）。\n【不做】generateLightweightSchemas、SearchCacheEntry 的收窄；MemoryCoordinator.getDiagnostics、ActiveContext.clear 的删除；任何行为改动。"
+    }
+  ],
+  "maxRunning": 3
+}

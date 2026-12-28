@@ -1,0 +1,492 @@
+{
+  "task": "R03 catalog/schema-query review",
+  "date": "2026-09-21",
+  "status": "authorized-fixes-complete-frozen-awaiting-root-final-gates",
+  "baseAgentCommit": "d1646f0cd0d4c44159f8c08e3fd9f11b7296ee90",
+  "mainCommit": "b4758d991c906d157188c71d55b0f75643d7191d",
+  "scope": {
+    "completeReads": "All 589 source lines in the three assigned files were read. RuntimeCapabilityCatalog, selection/intersection helpers, Runtime initialization/admission, Main wiring and relevant tests were read as bounded supporting evidence; no claim of complete review of those larger areas.",
+    "ownedProductFiles": [
+      "src/tools/catalog/CapabilityCatalog.ts",
+      "src/tools/catalog/UnifiedToolCatalog.ts",
+      "src/tools/catalog/schemaQuery.ts",
+      "test/tool-schema-projection.test.ts"
+    ],
+    "noCommitReason": "Root explicitly owns final independent review, complete check/build and commit. Product/test files were frozen at root request after compatibility GREEN; no build/dist, commit, adjacent source or Wakeflow mutation by this subagent.",
+    "probeBoundary": "Current source loaded through an in-memory TypeScript hook, no package build. AgentRuntime, catalog and gates are real; model and external host execution are controlled in-memory fixtures. fetch is disabled, and the host only records tool requests without writing files or a knowledge store.",
+    "initialReview": "Read-only review of the three assigned files, followed by explicit root authorization for bounded repairs.",
+    "sharedOwnership": "Root Manifest import migration in CapabilityCatalog/UnifiedToolCatalog is preserved. snapshotToolSelection is owned by tool_flow in kernel/toolSelection; apiModelId contract and Runtime producer wiring are owned by root. The attached four-file diff includes those pre-existing root import changes and does not claim them as this subagent’s edits."
+  },
+  "files": [
+    {
+      "path": "src/tools/catalog/CapabilityCatalog.ts",
+      "reviewedEntirely": true,
+      "baseLineRange": [
+        1,
+        109
+      ],
+      "role": "Manifest registration/listing, selection by registered IDs, and generic flat schema projection. Subclasses override projection but share selection behavior.",
+      "consumers": [
+        "src/tools/catalog/UnifiedToolCatalog.ts:132",
+        "src/agent/runtime/AgentRuntime.ts:2286 via queryToolSchemas",
+        "src/tools/index.ts:1 public export",
+        "test/tool-schema-projection.test.ts:233"
+      ],
+      "findings": [
+        "CAT-03"
+      ],
+      "retain": [
+        "Map-based registration and rejection of duplicate IDs; disabled manifests stay out of discovery.",
+        "Missing/null selection means registered tools, while explicit empty array/map or empty action list disables tools.",
+        "Generic flat parameters are not replaced with the builtin action/params envelope, and generic custom action words are not fabricated from the builtin registry.",
+        "Inherited manifest-only registration is used by Main's UnifiedToolCatalog even when no handler definition exists."
+      ],
+      "integrate": [
+        "Give public schema projections ownership of their JSON schema values rather than exposing the registered schema object. Preserve handler identity and do not clone/freeze functions.",
+        "Manifest/type relocation belongs to root's separate work; this reviewer did not alter import paths.",
+        "getManifest/list intentionally remain direct metadata access today; changing those APIs to immutable snapshots would need a separate compatibility decision. The confirmed issue is query-result mutation contaminating later projections."
+      ],
+      "testsRead": [
+        "test/tool-schema-projection.test.ts:233",
+        "test/tool-schema-projection.test.ts:249",
+        "test/tool-system.test.ts:521"
+      ],
+      "reviewedBaseSha256": "6c7a4567812a54e1998e01cb16f23aa418ff80e0bbe71a772acda3ee44d25d03",
+      "reviewedBaseLines": 109,
+      "finalCurrentSha256": "f2c4690495d3d9ff85af0bffa7b694818b12c3a6b590c9c65dfd96ee8b58aaf4"
+    },
+    {
+      "path": "src/tools/catalog/UnifiedToolCatalog.ts",
+      "reviewedEntirely": true,
+      "baseLineRange": [
+        1,
+        299
+      ],
+      "role": "Manifest-backed generic definitions plus handler lookup, router binding, model-specific schema projection and explicit lazy expansion state. Supports both full definitions and inherited manifest-only registration.",
+      "consumers": [
+        "../Alembic/lib/injection/modules/AgentModule.ts:61",
+        "../Alembic/lib/injection/ServiceMap.ts:201",
+        "src/agent/runtime/AgentRuntime.ts:249",
+        "src/agent/runtime/AgentRuntime.ts:2286",
+        "src/agent/runtime/AgentRuntime.ts:2303"
+      ],
+      "findings": [
+        "CAT-02",
+        "CAT-03"
+      ],
+      "retain": [
+        "Main uses this catalog for Dashboard/Skill manifest/self-introspection storage, separately from runtime builtin schema queries.",
+        "Definition map and inherited manifest map serve different supported registration forms; name similarity is not evidence that RuntimeCapabilityCatalog should replace this class.",
+        "Handler/router compatibility access, public wrappers, unregister cleanup of definitions and expanded state, first-round/full/lightweight/mixed behavior must remain.",
+        "Model override selection currently uses insertion order and a simple one-star prefix/suffix match. Do not silently replace it with an unrelated glob engine or ranking policy."
+      ],
+      "integrate": [
+        "Support the canonical provider:model values supplied by actual Runtime while retaining established bare model patterns and explicit provider-qualified patterns.",
+        "Clone projected model-override schemas; currently they expose the original override object.",
+        "Keep lazy state API compatible. Current Runtime computes firstRound from catalog.expandedCount and queries once per loop; Main's actual RuntimeCapabilityCatalog deliberately ignores lazy/model stripping. A broader per-run lazy-state redesign is not required by this review."
+      ],
+      "testsRead": [
+        "test/tool-schema-projection.test.ts:252",
+        "test/tool-system.test.ts:521"
+      ],
+      "reviewedBaseSha256": "83c750a7fbfe2ffe485db02b9e8ee8d9e7fe8af36e7ef0af517eaed9b8174c66",
+      "reviewedBaseLines": 299,
+      "finalCurrentSha256": "d31b18cecf294bff54469960dde27b6f4269ce226129b92b8a34db19d174f3d6"
+    },
+    {
+      "path": "src/tools/catalog/schemaQuery.ts",
+      "reviewedEntirely": true,
+      "baseLineRange": [
+        1,
+        181
+      ],
+      "role": "Single Runtime consumption boundary for the new schema query port and legacy schema-method compatibility. Validates returned shapes, intersects requested/advertised actions and narrows envelope enums.",
+      "consumers": [
+        "src/agent/runtime/AgentRuntime.ts:43",
+        "src/agent/runtime/AgentRuntime.ts:724",
+        "src/agent/runtime/AgentRuntime.ts:2277"
+      ],
+      "findings": [
+        "CAT-01",
+        "CAT-04",
+        "CAT-05"
+      ],
+      "retain": [
+        "New querySchemas takes precedence over compatibility probing; malformed new results are rejected rather than silently falling back to broader old methods.",
+        "Requested and returned action sets are complete sets: absent/empty keys cannot grant permission.",
+        "Runtime receives schemas and effective actions from the same query result; actual execution must retain its own allowlist and host availability checks.",
+        "Do not deep-clone runtime resources such as coordinator or ledger handles merely to isolate selection data."
+      ],
+      "integrate": [
+        "Snapshot the original selection before invoking either new or legacy ports, and give ports a separate selection value. Compute effective intersection against the protected original snapshot.",
+        "Reject Promise/thenable schema ports explicitly and observe their rejection, keeping the query contract synchronous.",
+        "Keep compatibility probing centralized here; consider mode-aware legacy method choice only with the documented fallback policy in OBS-01.",
+        "Completed observer isolation for legacy path diagnostics; method notification is not authorization or a business commit step."
+      ],
+      "testsRead": [
+        "test/tool-schema-projection.test.ts:334",
+        "test/tool-schema-projection.test.ts:364",
+        "test/tool-schema-projection.test.ts:394",
+        "test/tool-schema-projection.test.ts:412"
+      ],
+      "reviewedBaseSha256": "99fe546ad99bd980e1c21b238b5021c1ed7627fa130cf38aef18fa1c3f2646fa",
+      "reviewedBaseLines": 181,
+      "finalCurrentSha256": "9c7f37d45af1a0fdbdb4839949b231df6160ee66020ea037636695108fc93b17"
+    }
+  ],
+  "consumerMap": [
+    {
+      "chain": [
+        "../Alembic/lib/injection/modules/AgentModule.ts:29",
+        "RuntimeCapabilityCatalog({availability})",
+        "../Alembic/lib/tools/ToolContextFactory.ts:130 getAvailability",
+        "ToolRouter.describeAvailability"
+      ],
+      "meaning": "Builtin schemas reflect real configured host ports/current run resources without creating a scope or executing a capability probe."
+    },
+    {
+      "chain": [
+        "../Alembic/lib/injection/modules/AgentModule.ts:61",
+        "UnifiedToolCatalog.register(DashboardOperation/Skill manifests)",
+        "AgentRuntimeBuilder toolRegistry injection"
+      ],
+      "meaning": "Generic catalog owns manifest/self-introspection information. Main does not currently use it as the builtin LLM schema producer or populate full ToolDefinition handlers here."
+    },
+    {
+      "chain": [
+        "src/agent/runtime/AgentRuntime.ts:2238 capability contract",
+        "schemaQuery.queryToolSchemas",
+        "AgentRuntime.ts:731 allowedToolIds/allowedToolActions",
+        "toolPipeline/accessGates.ts:49 allowlistGate",
+        "toolPipeline/runtimeBridge.ts:76 request.runtime.allowedTools",
+        "ToolRouterAdapter.execute -> ToolRouter.explain/execute"
+      ],
+      "meaning": "The query result becomes execution admission data. Ordinary overbroad returned metadata is correctly intersected, but mutating the input before the intersection currently bypasses the original mask (CAT-01)."
+    },
+    {
+      "chain": [
+        "../Alembic/lib/http/routes/ai.ts:724 querySchemas({runtime:{}}).schemas",
+        "../Alembic/lib/http/routes/ai.ts:618 direct-tool catalog lookup",
+        "ToolRouterAdapter execution"
+      ],
+      "meaning": "HTTP capability listing uses the real query port. getManifest/schema visibility is not permission: RuntimeCapabilityCatalog intentionally returns null for getManifest; filling that method with metadata is not a substitute for host authorization. Direct HTTP/DAG permission redesign is outside this three-file review."
+    }
+  ],
+  "findings": [
+    {
+      "id": "CAT-01",
+      "severity": "P2",
+      "status": "fixed-verified-frozen",
+      "path": "src/tools/catalog/schemaQuery.ts",
+      "line": 95,
+      "issue": "The requested allowlist is derived only after the query port runs, while the port receives the original mutable query/selection. A new port can replace query.selection, and a legacy action-aware port can modify the original action map; both changes become the requested authority used for the final intersection.",
+      "repro": "Actual AgentRuntime with a ReadOnly capability {code:['read']} and a controlled model proposing code.write. An overbroad return without mutation is correctly blocked. querySchemas(query) that normalizes query.selection={code:null}, or legacy toMixedSchemasForActions(actions) that sets actions.code=null, causes the actual Runtime gate to send code.write to the recording external host.",
+      "observed": "catalog-source-probe.log: modernMaskControl executed=[]; modernMaskMutation and legacyMaskMutation each executed one code.write. Runtime forwarded widened allowedTools (all builtin code actions or null). No actual write handler ran.",
+      "suggestion": "Capture/validate an owned original selection before port invocation, give the port a separate data selection, and intersect output against the immutable original. Preserve runtime resource identity. Add same actual Runtime cases for modern replacement and legacy mutation with zero host calls expected.",
+      "consumerScope": "Confirmed public custom/new/legacy schema-port boundary. Main's current builtin RuntimeCapabilityCatalog does not mutate its input in the inspected implementation; this is not a claim that Main currently has such a port installed.",
+      "resolution": {
+        "location": "src/tools/catalog/schemaQuery.ts:107",
+        "implementation": "Reuse kernel snapshotToolSelection before any port call; pass an owned structuredClone of declaration selection/IDs through a shallow query copy, while keeping runtime/ledger/coordinator references. All effective authorization is computed from the protected original selection, even after host or diagnostic mutation.",
+        "red": "catalog-mask-red.log: 6 failed / 22 skipped",
+        "green": "catalog-mask-green.log: 6 passed / 32 skipped",
+        "tests": [
+          "test/tool-schema-projection.test.ts:498 actual Runtime modern/legacy/diagnostic mutation",
+          "test/tool-schema-projection.test.ts:550 modern/legacy/diagnostic ID mutation"
+        ]
+      }
+    },
+    {
+      "id": "CAT-02",
+      "severity": "P2",
+      "status": "fixed-verified-frozen",
+      "path": "src/tools/catalog/UnifiedToolCatalog.ts",
+      "line": 107,
+      "issue": "Established bare model patterns such as gpt-* do not match the canonical provider:model value sent by real AgentRuntime, so per-model schema/description overrides silently disappear on that path.",
+      "repro": "ToolDefinition has modelOverrides['gpt-*'] with a different description and required compact parameter. Direct toToolSchemasForModel(['flat'],'gpt-4o') selects it. Actual Runtime with provider.name=openai and provider.model=gpt-4o passes openai:gpt-4o and the first real chatWithTools sees the base schema instead.",
+      "observed": "catalog-source-probe.log: runtimeModelOverride.schemas contains base description/value schema; overrideSchemaReference demonstrates the bare-model method selected the override.",
+      "suggestion": "Define compatible matching for both canonical and bare model names without dropping explicit provider-qualified pattern support or silently changing existing first-match precedence. Add actual Runtime model-override regression, not just direct method calls.",
+      "consumerScope": "Agent's supported generic catalog path. Main currently uses RuntimeCapabilityCatalog for builtin generation schemas, so its builtin projection does not rely on these model overrides.",
+      "resolution": {
+        "location": "src/tools/catalog/UnifiedToolCatalog.ts:103",
+        "implementation": "Match each override, in the original declaration order, against model plus an optional explicitly supplied apiModelId. Catalog does not split model strings or maintain a provider-name table. Root supplies apiModelId from Runtime’s documented provider:model identity; original model remains unchanged. Old wrappers have unchanged arguments and exact original model-string semantics.",
+        "initialRed": "catalog-model-red.log: 2 failed / 2 qualified-name controls passed",
+        "initialGreen": "catalog-model-green.log: 4 passed",
+        "rework": "Independent reviewer found that the initial implicit first-colon split broke direct bare qwen2:latest when an earlier latest override existed. Root chose explicit optional identity; a new direct legacy wrapper regression failed before the rework and both old wrappers are now checked.",
+        "reworkRed": "catalog-model-compatibility-red.log: 1 failed / 40 skipped",
+        "finalGreen": "catalog-model-compatibility-green.log: 5 passed / 36 skipped (legacy bare-colon plus four actual Runtime cases)",
+        "tests": [
+          "test/tool-schema-projection.test.ts:237 legacy bare-colon wrappers",
+          "test/tool-schema-projection.test.ts:296 four actual Runtime qualified/unqualified cases"
+        ],
+        "independentClosure": "catalog-cross-review.json: CAT-CROSS-01 verified-fixed, original direct probe and explicit apiModelId query replayed"
+      }
+    },
+    {
+      "id": "CAT-03",
+      "severity": "P2",
+      "status": "fixed-verified-frozen",
+      "path": "src/tools/catalog/CapabilityCatalog.ts",
+      "line": 100,
+      "related": "src/tools/catalog/UnifiedToolCatalog.ts:96",
+      "issue": "Full schema and model-override projections return registered inputSchema objects by reference. A consumer editing its returned schema changes the catalog's future projections and, for the base case, its registered manifest contract.",
+      "repro": "Call queryToolSchemas on a real CapabilityCatalog, append to the returned parameters.properties.value.enum, then query again/getManifest: both contain the appended value. Call real UnifiedToolCatalog.toToolSchemasForModel, append a required field, then query again: the model override retains the mutation.",
+      "observed": "catalog-source-probe.log: genericSchemaReference future/registered contain enum ['original','mutated']; overrideSchemaReference requires ['compact','mutated'].",
+      "suggestion": "Return owned JSON-schema projections for both base and override paths. Do not clone/freeze the handler function, impose builtin envelope structure, or change getDefinition/getManifest mutation contracts incidentally. Cover nested schema arrays/objects and model overrides with same-entrypoint mutation regressions.",
+      "resolution": {
+        "location": [
+          "src/tools/catalog/CapabilityCatalog.ts:103",
+          "src/tools/catalog/UnifiedToolCatalog.ts:99"
+        ],
+        "implementation": "Clone only projected JSON schema parameters on full base and per-model override paths. Callers can edit their projection without changing subsequent queries; getDefinition/handler identity and services are not cloned or frozen.",
+        "red": "catalog-schema-alias-red.log: 2 failed",
+        "green": "catalog-schema-alias-green.log: 2 passed",
+        "tests": [
+          "test/tool-schema-projection.test.ts:255 nested required/enum mutation on both producer paths plus definition/handler identity controls"
+        ]
+      }
+    },
+    {
+      "id": "CAT-04",
+      "severity": "P2",
+      "status": "fixed-verified-frozen",
+      "path": "src/tools/catalog/schemaQuery.ts",
+      "line": 95,
+      "related": "src/tools/catalog/schemaQuery.ts:166",
+      "issue": "Invalid asynchronous schema ports are rejected synchronously by shape validation, but their rejected Promise is left unobserved. The Runtime fails closed while a separate unhandledRejection still escapes.",
+      "repro": "Use actual Runtime with an async querySchemas that throws a fixture error, then an async legacy toToolSchemas that throws. Catch the Runtime's Invalid...schema error and observe the process unhandledRejection event after setImmediate.",
+      "observed": "catalog-source-probe-extended.log: Invalid ToolSchemaQueryPort result / Invalid legacy schema result from toToolSchemas plus two independent unhandled rejections.",
+      "suggestion": "Explicitly reject Promise/thenable port results and attach a rejection observer before throwing the synchronous contract error. Keep the contract synchronous; do not start supporting async availability calls or await them in the execution path.",
+      "consumerScope": "Malformed custom host-port boundary; current Main methods are synchronous. The probe observes the escaped rejections and does not claim a real process crash.",
+      "resolution": {
+        "location": "src/tools/catalog/schemaQuery.ts:40",
+        "implementation": "Reject Promise/thenable port results with a clear synchronous-contract Error before diagnosis or model/host execution; use shared observation utility to receive any later rejected Promise. No async query support is added.",
+        "red": "catalog-async-red.log: 4 failed plus 2 unhandled rejections",
+        "green": "catalog-async-green.log: 4 passed with no unhandled error",
+        "tests": [
+          "test/tool-schema-projection.test.ts:478 actual Runtime modern/legacy resolve/reject Promise results"
+        ]
+      }
+    },
+    {
+      "id": "CAT-05",
+      "severity": "P2",
+      "status": "fixed-verified-frozen",
+      "discoveredBy": "root independent diff review",
+      "path": "src/tools/catalog/schemaQuery.ts",
+      "line": 188,
+      "issue": "Legacy diagnostic callback could throw synchronously and stop a valid query, or return a rejected Promise that escaped unhandled.",
+      "repro": "Actual queryToolSchemas with a real RuntimeCapabilityCatalog-backed legacy port and sync/async failing diagnostic callback; the original stage selection remains code.read.",
+      "red": "catalog-observer-red.log: 2 failed plus 1 unhandled rejection",
+      "implementation": "Wrap onLegacy through shared observeSafely. Failure emits only the fixed [ToolSchemaQuery] legacy_diagnostic_failed warning, without the raw host error; the warning channel itself is also isolated by the utility.",
+      "green": "catalog-observer-green.log: 2 passed; code.read schema/authorization unchanged and no private marker in diagnostics.",
+      "tests": [
+        "test/tool-schema-projection.test.ts:448"
+      ]
+    }
+  ],
+  "observations": [
+    {
+      "id": "OBS-01",
+      "priority": "P3",
+      "path": "src/tools/catalog/schemaQuery.ts:147",
+      "issue": "Legacy method precedence ignores query.mode. With both mixed and full-model methods, query.mode=full invokes toMixedSchemas and passes firstRound undefined, returning lightweight parameters.",
+      "evidence": "catalog-source-probe.log legacyFullMode records only method=mixed and parameters.properties={}. Actual Runtime currently always requests mixed, so no active Main full-mode failure is claimed.",
+      "suggestion": "If the helper is intended to honor the whole ToolSchemaQuery contract for other callers, choose compatible legacy methods by mode or make the supported mixed-only fallback explicit. Avoid deleting wrappers merely because current Runtime uses one path.",
+      "disposition": "retained-with-reason",
+      "decision": "Root explicitly deferred legacy full-mode precedence; current Runtime uses mixed and no new compatibility interface was added."
+    },
+    {
+      "id": "OBS-02",
+      "priority": "retain",
+      "issue": "The two catalog families must not be merged solely based on names. RuntimeCapabilityCatalog projects real builtin action schemas and host availability; UnifiedToolCatalog supports arbitrary manifests/handlers, flat parameters, model overrides and lazy expansion.",
+      "evidence": [
+        "src/tools/runtime/adapter/RuntimeCapabilityCatalog.ts:41",
+        "src/tools/catalog/UnifiedToolCatalog.ts:132",
+        "../Alembic/lib/injection/modules/AgentModule.ts:29",
+        "../Alembic/lib/injection/modules/AgentModule.ts:61"
+      ]
+    }
+  ],
+  "positiveChecks": [
+    "Unmutated overbroad modern port result is intersected with the stage mask, and actual Runtime blocks code.write before the host.",
+    "Missing/null selection projects all seven builtin tools; explicit empty IDs/map/empty code actions project no tools.",
+    "New query-port errors do not fall back to old methods and widen visibility.",
+    "Builtin RuntimeCapabilityCatalog normalizes against actual registered actions, uses sparse host availability as additional restrictions, clones unavailable entries, and preserves execution-time rechecks.",
+    "Generic flat schemas stay flat; action words in a generic capability do not force builtin action/params fields."
+  ],
+  "validation": [
+    {
+      "kind": "source-probe",
+      "command": "node22 tmp/agent-tools-contract-review-2026-09-21/catalog-source-probe.mjs",
+      "result": "exit0; real Runtime/catalog/admission with recording host and model fixtures; no real network or tool write",
+      "log": "catalog-source-probe.log"
+    },
+    {
+      "kind": "extended-invalid-port-probe",
+      "command": "same source-probe with invalid modern/legacy async-port cases",
+      "result": "exit0; captured two escaped rejections while Runtime rejected both invalid ports",
+      "log": "catalog-source-probe-extended.log"
+    },
+    {
+      "kind": "baseline",
+      "command": "node22 node_modules/vitest/vitest.mjs run test/tool-schema-projection.test.ts test/tool-system.test.ts test/tool-availability.test.ts",
+      "result": "exit0; 3 suites / 66 tests before repair tests",
+      "log": "catalog-baseline.log"
+    },
+    {
+      "kind": "mask-red",
+      "command": "vitest projection -t original-stage-mask/isolates-tool-IDs",
+      "result": "exit1; 6 failed",
+      "log": "catalog-mask-red.log"
+    },
+    {
+      "kind": "mask-green",
+      "command": "same mask entrypoints",
+      "result": "exit0; 6 passed",
+      "log": "catalog-mask-green.log"
+    },
+    {
+      "kind": "model-red",
+      "command": "vitest projection -t real-Runtime-model-reference",
+      "result": "exit1; 2 failed / 2 controls passed",
+      "log": "catalog-model-red.log"
+    },
+    {
+      "kind": "model-green-initial",
+      "command": "same four Runtime model cases",
+      "result": "exit0; 4 passed before bare-colon compatibility review",
+      "log": "catalog-model-green.log"
+    },
+    {
+      "kind": "schema-alias-red",
+      "command": "vitest projection -t owns-nested-JSON-schema",
+      "result": "exit1; 2 failed",
+      "log": "catalog-schema-alias-red.log"
+    },
+    {
+      "kind": "schema-alias-green",
+      "command": "same schema mutation entrypoints",
+      "result": "exit0; 2 passed",
+      "log": "catalog-schema-alias-green.log"
+    },
+    {
+      "kind": "async-red",
+      "command": "vitest projection -t asynchronous-contract",
+      "result": "exit1; 4 failed / 2 unhandled errors",
+      "log": "catalog-async-red.log"
+    },
+    {
+      "kind": "async-green",
+      "command": "same actual Runtime async-port entrypoints",
+      "result": "exit0; 4 passed",
+      "log": "catalog-async-green.log"
+    },
+    {
+      "kind": "observer-red",
+      "command": "vitest projection -t legacy-diagnostic-observer",
+      "result": "exit1; 2 failed / 1 unhandled error",
+      "log": "catalog-observer-red.log"
+    },
+    {
+      "kind": "observer-green",
+      "command": "same actual query observer entrypoints",
+      "result": "exit0; 2 passed",
+      "log": "catalog-observer-green.log"
+    },
+    {
+      "kind": "targeted-pre-model-rework",
+      "command": "node22 node_modules/vitest/vitest.mjs run test/tool-schema-projection.test.ts test/tool-system.test.ts test/tool-availability.test.ts",
+      "result": "exit0; 3 suites / 107 tests before the final explicit-apiModelId rework",
+      "log": "catalog-final-tests.log"
+    },
+    {
+      "kind": "typecheck-pre-model-rework",
+      "command": "node22 node_modules/typescript/bin/tsc -p tsconfig.json --noEmit",
+      "result": "exit0 before final explicit-apiModelId rework; final combined types/check is root-owned",
+      "log": "catalog-types.log"
+    },
+    {
+      "kind": "lint-pre-model-rework",
+      "command": "biome check four owned files",
+      "result": "exit0; no warnings/fixes before final explicit-apiModelId rework; root owns final frozen check",
+      "log": "catalog-lint.log"
+    },
+    {
+      "kind": "source-probe-green",
+      "command": "same source loader/actual Runtime probe",
+      "result": "exit0; all three write proposals denied, schemas no longer alias, correct Runtime override, async rejection list empty",
+      "log": "catalog-source-probe-green.log"
+    },
+    {
+      "kind": "model-compatibility-red",
+      "command": "vitest projection -t legacy-bare-model-ID-containing-a-colon",
+      "result": "exit1; 1 regression failed",
+      "log": "catalog-model-compatibility-red.log"
+    },
+    {
+      "kind": "model-compatibility-green-final",
+      "command": "vitest projection -t legacy-bare-model-ID-containing-a-colon|real-Runtime-model-reference",
+      "result": "exit0; 5 passed / 36 skipped after explicit identity wiring",
+      "log": "catalog-model-compatibility-green.log"
+    },
+    {
+      "kind": "final-diff-check",
+      "command": "git diff --check -- four owned files",
+      "result": "exit0 after final model rework"
+    },
+    {
+      "kind": "final-independent-cross-review",
+      "result": "CAT-CROSS-01 verified-fixed; original bare and mixed wrappers plus explicit API identity probe passed; no new P1/P2 in inspected diff",
+      "log": "catalog-cross-review.json"
+    }
+  ],
+  "nextStep": "Frozen four-file implementation and evidence handed to root. Root is running the final complete check and owns acceptance/build/commit; no further product edits from this subagent without notifying root.",
+  "evidenceSha256": {
+    "catalog-source-probe.log": "1cdb8bba175845fe9f051099635b6f77ed120b5e6fca86311491db79e7317d2d",
+    "catalog-source-probe-extended.log": "743457ab99948b3ed85e4bfd7385ebf66b76204dd4ff23f0273237b31cf77fbc",
+    "catalog-baseline.log": "b21fc3f232124838933c332e62f46299edafbd51c08751450c2adaf8f82ec39b",
+    "catalog-mask-red.log": "fe24a1ffa8eac73c73e27f762c9bc1bc85b029c72cac48c07f0e9fadfec22e6d",
+    "catalog-mask-green.log": "1f7e69c8f18f3cee68d9bebffebe379112463c3d629a4557b0ec616e52d3349b",
+    "catalog-model-red.log": "31f45d0d49a224371032eda83f3e85693f7256c95c42aaedba79c4c71762e4c0",
+    "catalog-model-green.log": "f5dddcb7e72850ce1c3ae6e0e5dede6e4d9144fdd0a61f06d0e135cb85fb361d",
+    "catalog-schema-alias-red.log": "5fb1367674300a056a53e6d5f969bda917572cec81044c2b251e88d2da303f54",
+    "catalog-schema-alias-green.log": "ad81c396441f7050d117a2163a4fce85fa9ff94b2429683ea41db90fa1ed5a5e",
+    "catalog-async-red.log": "7e1c1d179f8056bb5c2de8a1ca4a91dc87554a5ccbd39b75cdc1412446e9a6bc",
+    "catalog-async-green.log": "46bf09b3a0277e7d8816e2584a2fa647fa4e64bde4e9bb417e04be7fe4f3eed9",
+    "catalog-observer-red.log": "e5cbb65f09d43df6793b5a0ebff69a1663a552f4579d7afdee813395f8238918",
+    "catalog-observer-green.log": "87627865901015212791f629d17745ba06b1a86255bcc1b9dc7c7d5b403d881e",
+    "catalog-final-tests.log": "a156beb1181cb63cc74ff9b12d12eb7ae9ebb2c6b39062ca9ea01513ffb1daa9",
+    "catalog-types.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "catalog-lint.log": "294fcd86d6b030f341ddc423664e21a2e217bbdd0982552d7dacd293acd0308f",
+    "catalog-source-probe-green.log": "623b4b3158b6013b5966fb676b59a1664ec321652af9c62255dd1f7c8b6fe520",
+    "catalog-model-compatibility-red.log": "2062197c063e55e106a67fa0618bc32bf404728a4a4ea486233352349e70a1a2",
+    "catalog-model-compatibility-green.log": "5f8187a377c83b44ac6398b0ab5948e222d8907c926b122ba5629d40726c7417",
+    "catalog-cross-review.json": "b5ac74728723f7f4f80be36f9b77d91c6c05107c96a6ea0c37dc7f4c412d31d7",
+    "catalog-owned-files.diff": "abeb3082092a692d927377bb8149e2ac83be5883f458499a573a8c5ca282b1f7"
+  },
+  "probeSourceSha256": "a2eb8537ba300a35b88d77f1c637b5ff6d38b574a353738e545226a48ca48d0d",
+  "ownedDiff": "catalog-owned-files.diff",
+  "frozenOwnedFileSha256": {
+    "src/tools/catalog/CapabilityCatalog.ts": "f2c4690495d3d9ff85af0bffa7b694818b12c3a6b590c9c65dfd96ee8b58aaf4",
+    "src/tools/catalog/UnifiedToolCatalog.ts": "d31b18cecf294bff54469960dde27b6f4269ce226129b92b8a34db19d174f3d6",
+    "src/tools/catalog/schemaQuery.ts": "9c7f37d45af1a0fdbdb4839949b231df6160ee66020ea037636695108fc93b17",
+    "test/tool-schema-projection.test.ts": "941ec584b95540c2009300d2cfaaeaa1341294a422ce2745d94e67421a7dcbeb"
+  },
+  "dependencyFacts": {
+    "snapshotToolSelection": {
+      "owner": "tool_flow",
+      "path": "src/tools/kernel/toolSelection.ts",
+      "meaning": "Single validated immutable selection/allowlist vocabulary; no parallel catalog implementation"
+    },
+    "apiModelId": {
+      "owner": "root",
+      "paths": [
+        "src/tools/kernel/toolSchema.ts",
+        "src/agent/runtime/AgentRuntime.ts"
+      ],
+      "meaning": "Optional explicit API model identity from the documented Runtime provider:model value; catalog preserves original model string"
+    },
+    "verificationPaths": "Root renamed test/tool-v2-contract.test.ts to test/tool-runtime-contract.test.ts and moved ordinary output/guard tests into tool-system; future final checks must use current paths, not old-file presence."
+  },
+  "remainingOpenP1P2": []
+}

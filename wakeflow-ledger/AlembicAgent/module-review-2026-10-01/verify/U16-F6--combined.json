@@ -1,0 +1,12 @@
+{
+  "id": "U16-F6",
+  "verdict": "confirmed",
+  "reasoning": "现象属实：buildTerminalAuditEntry（terminal.ts:418）对所有 failure 一律写 error: 'terminal.exec failed'，data 只有 commandHash；空命令、cwd 越界、安全规则拦截、allowlist 拦截、缺沙箱拒绝、非零退出、137 中断、执行器抛错这 8 条路径进入审计后完全相同。探针 tmp/review-probes/U16-F6/audit-indistinct.probe.test.ts 用 ToolRouter.execute 实测 sudo whoami 拦截、无沙箱拒绝、exit 2、exit 137、执行器抛错五种情况，审计的 {result,error} 全部等于 {failure,'terminal.exec failed'}（测试通过）。可达性：Core resolveGenerateTerminalToolset 默认 toolset=terminal-run，analyze/evolve 阶段默认挂 terminal 工具；宿主 ToolContextFactory.ts:165 把容器里的 auditLogger 注入为 auditSink，AuditLogger 把 error 写入 AuditStore.error_message 并推送 audit:entry 到 Dashboard，是生产持久审计。上游 SafetyPolicy（也拦 sudo）只在 profile 声明 type:'safety' 时生效，全仓与宿主均无此声明，因此处理器内的拦截就是实际生效的一层。有意设计方面：941a31e 引入审计时测试只断言不泄露命令原文（not.toContain(command)），没有任何注释、测试或台账说明有意隐藏失败分类；建议的稳定码（规则 id、exit 码、终态）不含命令原文，不违背该脱敏意图。降级理由：拦截原因并未从所有观测面消失——工具结果 error 带 'Command blocked: ...(rule)'，缺沙箱路径 _meta.resultStatus='blocked' 且有 terminal_sandbox_required 诊断，bootstrap 报告统计 terminal.blocked，运行期可定位；缺口只在持久审计这一面，属于审计粒度不足而非问题无法定位，故判为 low。",
+  "reachable": "yes",
+  "realCallChain": "宿主 analyze/evolve 阶段（Core GenerateTerminalToolset 默认 terminal-run → AgentStageFactoryRegistry additionalTools=['terminal']）→ AgentRuntime 工具管线 → ToolRouterAdapter/ToolRouter.execute → handlers/terminal.ts handleExec → finish(..., 'failure') → recordTerminalAudit → ctx.auditSink.log（宿主 ToolContextFactory.ts:165 注入的 AuditLogger）→ AuditStore.save(error_message='terminal.exec failed')",
+  "probe": "AlembicAgent/tmp/review-probes/U16-F6/audit-indistinct.probe.test.ts：五种不同结局（安全拦截 sudo whoami、缺沙箱拒绝、exit 2、exit 137、执行器抛错）的审计 {result,error} 全部相等，测试通过（1 passed）。",
+  "adjustedSeverity": "low",
+  "fixGuidance": "让 finish 额外接收一个稳定的失败分类码，buildTerminalAuditEntry 用它写 error，例如 invalid:missing_command、blocked:cwd_outside_root、blocked:<securityCheck.block.rule>、blocked-allowlist:<rule>、blocked:terminal_sandbox_required、exit:<code>、interrupted:<aborted|timeout|unknown>、executor-threw:<status>；只用规则 id 与状态码，不写 block.reason 或命令片段，保持现有 not.toContain(command) 脱敏断言成立。ToolAuditEntry.error 已是可选 string，无需改类型与公开导出。补测试断言安全拦截与非零退出的审计 error 不同。",
+  "behaviorChange": "visible",
+  "contractRisk": "不改公开导出与类型；宿主 AuditStore 的 error_message 内容由固定串变为分类码，若有宿主查询或 Dashboard 按 'terminal.exec failed' 字面匹配需同步（宿主 lib 中未发现此类匹配）。现有测试只断言 result:'failure' 与 data，不会因此失败。"
+}

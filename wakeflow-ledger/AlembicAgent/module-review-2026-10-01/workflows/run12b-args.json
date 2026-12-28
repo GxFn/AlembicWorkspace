@@ -1,0 +1,142 @@
+{
+ "packages": [
+  {
+   "key": "RED-P4a",
+   "layer": "L5-agent-execution",
+   "id": "P04",
+   "issueIds": [
+    "I26"
+   ],
+   "title": "脱敏阶段 4a：冻结 HEAD 为 v3、追踪重放底线与按位置渲染（阶段 4 基础）",
+   "severity": "high",
+   "category": "security-tightening",
+   "behaviorChange": "visible",
+   "files": [
+    "src/agent/utils/Redaction.ts",
+    "src/agent/utils/redaction/frozenBaselines.ts",
+    "src/agent/utils/redaction/trackedReplay.ts",
+    "src/agent/utils/redaction/render.ts",
+    "src/agent/utils/redaction/hiddenSpans.ts",
+    "src/agent/utils/redaction/legacyFloor.ts",
+    "test/redaction-tracked-replay.test.ts",
+    "test/redaction-render.test.ts",
+    "test/Redaction.test.ts",
+    "test/redaction-legacy-floor.test.ts",
+    "test/redaction-floor-properties.test.ts",
+    "test/redaction-floor-fuzz.test.ts",
+    "test/redaction-floor-performance.test.ts",
+    "test/redaction-differential-safety.test.ts",
+    "test/fixtures/redaction-catalog/",
+    "test/fixtures/redaction-baselines/",
+    "test/fixtures/redaction-catalog/catalog.json",
+    "test/fixtures/redaction-catalog/legacyRegressionOracle.ts",
+    "test/fixtures/redaction-catalog/trackedReplay.ts"
+   ],
+   "deps": [],
+   "decision": null,
+   "note": "本包是脱敏重新设计的阶段 4 的一个只增小包。设计文档：工作区台账 module-review-2026-10-01 目录（“完整描述”里 layers/ 的上一级）下的 redaction-design-2026-10-19.md，必须先完整阅读第 4.2（不变量 S、A、R、I）、4.3、4.4、4.6、6（阶段 4 的改动、测试要求 1–9、验收标准，以及“门禁与复查口径”）、8（D3、D8、D10、D13）节。已落地的前序提交：阶段 1 d0462bf（门面 redactDeveloperText、frozenBaselines v0–v2、hiddenSpans 对齐、legacyFloor 补遮与不动点、精确 oracle 与模糊门禁、test/fixtures/redaction-catalog/legacyRegressionOracle.ts 的 assertNoLegacyRegression 攻击夹具）、阶段 2 2729487、阶段 3 Agent 侧 b4ace47。先读 git show d0462bf --stat 与 src/agent/utils/redaction/ 下各文件头注释，再动手。\n【硬约束】不变量 S（四个历史版本 246055e、1b394ce、d113986、b60a61e 任一遮住的非换行字符，新输出必须遮住）在每一步都成立：阶段 1 的全部门禁（test/redaction-*.test.ts、test/Redaction.test.ts、fixtures 的 oracle）必须继续通过，不得为了新规则放宽任何旧判定；检测器只增不减（不变量 A）；不换标记文字（沿用 [redacted]、[redacted-private-key]、[redacted-api-key]、[redacted-google-api-key]、[redacted-token]、[redacted-nested-value]、[redacted-unaligned]，词表锁定测试照旧）；redactDeveloperText 签名不变，不从任何 index 转出新符号，公开面 15 个出口、451 个绑定不变；幂等、裸换行守恒、确定性、不用模块级可变状态（config/side-effect-doctrine.json 规则）。所有失败即关、降级、跳过路径都要进 FloorReport（计数与种类，不含正文）。\n【误伤棘轮（设计要求 5）】每个包要在回报 notes 里给出三仓语料（AlembicAgent/src、AlembicCore/src、Alembic/lib，可复用阶段 1 的语料脚本思路，放 tmp/ 下用后删除）的改写行统计，分 old→new、HEAD(b60a61e)→new、上一包→new 三个方向；本包新增的改写行必须能归到本包某条检测器的正例，否则视为未批准的误伤，要修掉或在回报里标为 needs-review。\n【复查口径（覆盖通用复查维度中与之冲突的部分）】阻塞：任一基线遮住、新版没遮住的字符出现在脱敏出口里（复查者用 assertNoLegacyRegression 与自构输入机械判定，至少 30 个攻击输入）；追踪重放或对齐自检失配；幂等或裸换行守恒破坏；词表外新标记；新增改写行归不到已批准检测器的正例；性能门禁超标；改公开面。不阻塞：四个版本都漏且本包未声称覆盖的写法（记 nonBlocking 进 backlog）。\n【本包要做的事（设计 6 节阶段 4 改动的前三条与 D3 的阶段 4 子项）】\n1. 把 HEAD 的现行规则（Redaction.ts 内部的 redactWithCurrentRules，与 b60a61e 逐字节相同）原样冻结进 frozenBaselines.ts 作为 v3（redactAtB60a61e），Redaction.ts 只保留门面与内部辅助；黄金摘要测试扩到 v3。\n2. 新增 trackedReplay.ts：对 v0..v3 逐趟追踪重放，每次替换记下被删除的输入位置，得到每个版本的遮蔽位置集合；运行时自检：重放得到的文本必须等于冻结原版对同一输入的输出，否则该行失败即关（整行遮 [redacted-unaligned] 并计入 FloorReport）。Floor = 四个版本位置之并。\n3. 新增 render.ts：只依据原文与遮蔽位置渲染（设计 4.6）：历史替换文本只有完全由标记、引号、换行组成时才沿用（如 JSON 数值位置的 \"[redacted]\"）；原子标记（输入里已有的完整标记视为原子，被遮区间触到就扩到整个标记，只由标记组成的区间原样输出）；被遮区间内的裸换行按原顺序重新输出；不做等长占位。标记文字不变。\n4. D3 阶段 4 子项：可解析的 JSON 字符串字面量内、被遮区间里的转义换行（\\n 两个字符）放回，用来修复 M-12 的行数漂移；只暴露换行个数，不暴露任何字符。顺带消除阶段 1 复查者发现的对齐器问题（R-Q 换行修剪与 D3 严格口径互斥，复现输入见 d0462bf 复查记录：含 GITHUB_TOKEN:\\n\\\" 的 JSON 载体会抛 superset misses d113986@N，无泄漏）：阶段 4 以追踪重放为运行时底线后，对齐 H⁺ 只作测试期独立 oracle 与性能不达标时的回退路径，两者的换行口径必须统一并有测试钉住。\n5. 门面流程改为：Floor（追踪重放位置并集）→ 渲染一次 → 不动点（≤8 轮）；检测器挂点（后续包 4b–4e 追加的区间在原文上计算后与 Floor 取并集，禁止串接）要预留清晰的内部接口，但本包不实现任何新检测器。\n【测试】设计阶段 4 要求 6（追踪重放等价：全部语料与矩阵上失配为 0）、要求 7（阶段 1 全部门禁继续通过，必要时按新口径更新断言并在回报里逐条说明）、要求 9（lib/secret_key.rb:10-14 一类标注与 code.search 的 NN: 保持原样，本包只需不劣化；代理字节在 4f 做）；渲染的原子标记与换行用例；性能 D13：语料 ≤2.5× HEAD、对抗输入 ≤4× 且线性，在 notes 给出实测倍数，不达标就按设计退回对齐 H⁺ 加非规范载体守卫并说明。\n【验收】以上通过；15/451 不变；提交说明写明台账哈希影响（只有带 range 的条目可能一次性 stale，storeConfigHash 不改）。\n【接手说明（2026-10-21，优先级最高）】上一次运行里本包实施已完成并经过第一轮复查，唯一阻塞项是性能门禁的口径，总控已决定（见下）；复查在返工途中被停止，工作树里是本包的半成品（只认 src/agent/utils/ 与 test/redaction-*、test/fixtures/redaction-* 下的改动；PlanTracker.ts、ExplorationStrategies.test.ts、strict-production-rework.test.ts 等是另一个并行运行 run13 的在途文件，不属于本包，不要读改也不要列进 filesChanged），备份在 tmp/review-patches/RED-P4a-wip.patch 与 RED-P4a-wip-new.tar。先 git diff 通读，接着完成，不要推倒重写。\n【总控决定：性能门禁口径】D13 的“阶段 4 对抗输入 ≤4×”是阶段 4 整体的验收口径，在 4f（关键字预过滤快路径 + processEvents 实例级 LRU）落地后验收；4a–4e 沿用阶段 1 的硬门禁（语料 ≤2.5× HEAD、对抗输入 ≤8× 且线性），测试里把 4× 作为目标值报告而不断言。不要为了门禁退回对齐路径：保留追踪重放作为运行时底线，对齐 H⁺ 只作测试期 oracle 与自检失败时的回退。复查者对此项不得再判阻塞。\n【本次一并处理的复查非阻塞意见（都在本包文件内）】1）hiddenSpans.ts groupSupersetRange 的 R-Q 修剪改为按记号（整个转义换行记号 \\n 或裸换行）做最长公共后缀，不再按字符把记号末字符 n 与被遮值末字符 n 当成同一位置；补“载体内多行引号值末字符为 n / 末尾为字面 \\n”家族的用例，测试期对齐自检失配归零。2）render.ts 的换行放回：记号先归一到解码后的换行字符再做多重集差，\\u000a/\\u000d 载体不再多放一次换行。3）render.ts 缺口铺满：同一区间优先用 v3 缺口加原样豁免字符，不吞掉信息等价的转义反斜杠，载体 JSON 保持合法（用 password=SYNTHETIC\\\"quoted\\\" 载体用例钉住）。4）legacyFloor.ts 自检失败即关路径：divergence 时 mismatchLines 并上“输入 vs 冻结输出”不同的行；渲染后换行数与输入不同则退回 ALL_LINES，并进 FloorReport。5）test/redaction-tracked-replay.test.ts 第 271 行附近那条恒真用例改成独立断言或删除。"
+  },
+  {
+   "key": "RED-P4b",
+   "layer": "L5-agent-execution",
+   "id": "P04",
+   "issueIds": [
+    "I26"
+   ],
+   "title": "脱敏阶段 4b：T1 高置信格式层检测器与凭据语法生成器 G",
+   "severity": "high",
+   "category": "security-tightening",
+   "behaviorChange": "visible",
+   "files": [
+    "src/agent/utils/redaction/detectors.ts",
+    "src/agent/utils/Redaction.ts",
+    "src/agent/utils/redaction/render.ts",
+    "test/redaction-detectors.test.ts",
+    "test/fixtures/redaction-catalog/",
+    "test/redaction-floor-fuzz.test.ts",
+    "test/redaction-floor-properties.test.ts"
+   ],
+   "deps": [
+    "RED-P4a"
+   ],
+   "decision": null,
+   "note": "本包是脱敏重新设计的阶段 4 的一个只增小包。设计文档：工作区台账 module-review-2026-10-01 目录（“完整描述”里 layers/ 的上一级）下的 redaction-design-2026-10-19.md，必须先完整阅读第 4.2（不变量 S、A、R、I）、4.3、4.4、4.6、6（阶段 4 的改动、测试要求 1–9、验收标准，以及“门禁与复查口径”）、8（D3、D8、D10、D13）节。已落地的前序提交：阶段 1 d0462bf（门面 redactDeveloperText、frozenBaselines v0–v2、hiddenSpans 对齐、legacyFloor 补遮与不动点、精确 oracle 与模糊门禁、test/fixtures/redaction-catalog/legacyRegressionOracle.ts 的 assertNoLegacyRegression 攻击夹具）、阶段 2 2729487、阶段 3 Agent 侧 b4ace47。先读 git show d0462bf --stat 与 src/agent/utils/redaction/ 下各文件头注释，再动手。\n【硬约束】不变量 S（四个历史版本 246055e、1b394ce、d113986、b60a61e 任一遮住的非换行字符，新输出必须遮住）在每一步都成立：阶段 1 的全部门禁（test/redaction-*.test.ts、test/Redaction.test.ts、fixtures 的 oracle）必须继续通过，不得为了新规则放宽任何旧判定；检测器只增不减（不变量 A）；不换标记文字（沿用 [redacted]、[redacted-private-key]、[redacted-api-key]、[redacted-google-api-key]、[redacted-token]、[redacted-nested-value]、[redacted-unaligned]，词表锁定测试照旧）；redactDeveloperText 签名不变，不从任何 index 转出新符号，公开面 15 个出口、451 个绑定不变；幂等、裸换行守恒、确定性、不用模块级可变状态（config/side-effect-doctrine.json 规则）。所有失败即关、降级、跳过路径都要进 FloorReport（计数与种类，不含正文）。\n【误伤棘轮（设计要求 5）】每个包要在回报 notes 里给出三仓语料（AlembicAgent/src、AlembicCore/src、Alembic/lib，可复用阶段 1 的语料脚本思路，放 tmp/ 下用后删除）的改写行统计，分 old→new、HEAD(b60a61e)→new、上一包→new 三个方向；本包新增的改写行必须能归到本包某条检测器的正例，否则视为未批准的误伤，要修掉或在回报里标为 needs-review。\n【复查口径（覆盖通用复查维度中与之冲突的部分）】阻塞：任一基线遮住、新版没遮住的字符出现在脱敏出口里（复查者用 assertNoLegacyRegression 与自构输入机械判定，至少 30 个攻击输入）；追踪重放或对齐自检失配；幂等或裸换行守恒破坏；词表外新标记；新增改写行归不到已批准检测器的正例；性能门禁超标；改公开面。不阻塞：四个版本都漏且本包未声称覆盖的写法（记 nonBlocking 进 backlog）。\n【本包要做的事（设计 4.4 T1 与 D10）】\n1. 新增 detectors.ts：规则写成数据 {id, tier:'T1', sources, pattern, examples[], negativeExamples[]}；T1 内容：带前缀的 token（ghp_/gho_/ghu_/ghs_/ghr_、github_pat_、glpat-、xox[abposr]-、(sk|rk)_(live|test)_、npm_、sk-ant-、AIza，统一 gitleaks 式左右边界；D10：AWS AKIA… 与 Stripe 测试 key 也遮）；JWT（三段 base64url，前两段解码为 JSON）；Authorization/Proxy-Authorization/Cookie 头；URL userinfo（口令段花括号配平，能吸收 ${…:-…}）。无关键字的高熵段不做（D10）。可参考 b4ace47 的 src/agent/evidence/witnessGate.ts 规则表（那是闸门的子集，只拒绝不改写；本包是改写用的检测器，两者保持各自独立的数据表，不互相导入也不合并）。\n2. 区间在原文上计算，与 Floor 取并集后渲染（不串接）；标记：前缀 token 用 [redacted-api-key]，JWT 与认证头用 [redacted-token]，URL userinfo 口令段用 [redacted]。\n3. 新增凭据语法生成器 G（设计阶段 4 要求 2）放在 test/fixtures/redaction-catalog/ 下：判据来自生成器自身元数据，不调用被测实现；维度为秘密 × 写法（含 YAML 块标量、URL basic auth、注释、CSV）× 载体（原文、JSON、二次 JSON、CRLF、\\n 转义）× 行前缀（N|、cat -n、path:N:、NN: 、diff +/-、//、#、*、>、INFO 、pytest 的 E   ）× 截断位置（行中，后接 ...、…、[truncated]、[N lines omitted]）。若某基线遮住的秘密不在 G 的凭据位置上，报“G 缺维度”并判失败。本包先覆盖 T1 的写法维度，后续包扩展。\n4. 评估阶段 1 复查者列出的、四版都漏的 URL 类写法并逐条定夺（附正反例）：无 userinfo 的 Azure SAS sig= 尾段；mongodb+srv://u:pw@host/db；x-access-token 形态。不纳入的写明理由进 nonBlocking。\n【测试】规则表正反例在构建期强制校验（正例中秘密的任何不短于 4 字符的片段都不得出现在输出里，反例逐字保留）；G 生成器 + 固定种子模糊（CI 约 5 万例）；阶段 1 门禁继续通过；误伤棘轮三方向报告。"
+  },
+  {
+   "key": "RED-P4c",
+   "layer": "L5-agent-execution",
+   "id": "P04",
+   "issueIds": [
+    "I26"
+   ],
+   "title": "脱敏阶段 4c：单一 PEM 状态机与无 BEGIN 的私钥正文行",
+   "severity": "high",
+   "category": "security-tightening",
+   "behaviorChange": "visible",
+   "files": [
+    "src/agent/utils/redaction/pemStateMachine.ts",
+    "src/agent/utils/Redaction.ts",
+    "test/redaction-pem.test.ts",
+    "test/fixtures/redaction-catalog/",
+    "test/redaction-floor-fuzz.test.ts"
+   ],
+   "deps": [
+    "RED-P4b"
+   ],
+   "decision": null,
+   "note": "本包是脱敏重新设计的阶段 4 的一个只增小包。设计文档：工作区台账 module-review-2026-10-01 目录（“完整描述”里 layers/ 的上一级）下的 redaction-design-2026-10-19.md，必须先完整阅读第 4.2（不变量 S、A、R、I）、4.3、4.4、4.6、6（阶段 4 的改动、测试要求 1–9、验收标准，以及“门禁与复查口径”）、8（D3、D8、D10、D13）节。已落地的前序提交：阶段 1 d0462bf（门面 redactDeveloperText、frozenBaselines v0–v2、hiddenSpans 对齐、legacyFloor 补遮与不动点、精确 oracle 与模糊门禁、test/fixtures/redaction-catalog/legacyRegressionOracle.ts 的 assertNoLegacyRegression 攻击夹具）、阶段 2 2729487、阶段 3 Agent 侧 b4ace47。先读 git show d0462bf --stat 与 src/agent/utils/redaction/ 下各文件头注释，再动手。\n【硬约束】不变量 S（四个历史版本 246055e、1b394ce、d113986、b60a61e 任一遮住的非换行字符，新输出必须遮住）在每一步都成立：阶段 1 的全部门禁（test/redaction-*.test.ts、test/Redaction.test.ts、fixtures 的 oracle）必须继续通过，不得为了新规则放宽任何旧判定；检测器只增不减（不变量 A）；不换标记文字（沿用 [redacted]、[redacted-private-key]、[redacted-api-key]、[redacted-google-api-key]、[redacted-token]、[redacted-nested-value]、[redacted-unaligned]，词表锁定测试照旧）；redactDeveloperText 签名不变，不从任何 index 转出新符号，公开面 15 个出口、451 个绑定不变；幂等、裸换行守恒、确定性、不用模块级可变状态（config/side-effect-doctrine.json 规则）。所有失败即关、降级、跳过路径都要进 FloorReport（计数与种类，不含正文）。\n【误伤棘轮（设计要求 5）】每个包要在回报 notes 里给出三仓语料（AlembicAgent/src、AlembicCore/src、Alembic/lib，可复用阶段 1 的语料脚本思路，放 tmp/ 下用后删除）的改写行统计，分 old→new、HEAD(b60a61e)→new、上一包→new 三个方向；本包新增的改写行必须能归到本包某条检测器的正例，否则视为未批准的误伤，要修掉或在回报里标为 needs-review。\n【复查口径（覆盖通用复查维度中与之冲突的部分）】阻塞：任一基线遮住、新版没遮住的字符出现在脱敏出口里（复查者用 assertNoLegacyRegression 与自构输入机械判定，至少 30 个攻击输入）；追踪重放或对齐自检失配；幂等或裸换行守恒破坏；词表外新标记；新增改写行归不到已批准检测器的正例；性能门禁超标；改公开面。不阻塞：四个版本都漏且本包未声称覆盖的写法（记 nonBlocking 进 backlog）。\n【本包要做的事（设计 4.4 的“PEM 单一状态机”一节）】\n1. 新增 pemStateMachine.ts，按设计实现：与 HEAD（v3）的 PEM 区间取并集，不加任何可信度过滤；进入正文态后，一行里只要有长度不少于 16 的 base64 段就是正文行，该行全部 base64 段都遮；第一条非正文行是停止行，它上面的 base64 段也遮；... [N lines omitted] ...、…、[truncated] 视为透明继续扫描；停止后在同标签 END 之前做一次间隙续扫，最多看 K 行，遇到长度不少于 32 且含数字或 +、/ 的 base64 段就遮；字符串拼接、JSON 数组逐项、XML &#13;、properties 的 \\ 续行都按“去掉载体后的正文”处理；停止行也遮，所以 L-15 的吞键露值在并集下不会出现。16、32、K 写进规则数据，配专项生成器的正反例。\n2. 无 BEGIN 的 PEM 正文行：连续多行 64 字符 base64、以 MII 开头的块，按正文遮（T1）。\n3. 必须覆盖阶段 1 复查者列出的、四版都漏的 PEM 写法：正文行带 #、NN|、path:N: 前缀（HEAD 会误遮行号或路径、正文却不遮，如 11|-----BEGIN…\\n12|MIIE… 与 key.pem:2:MIIE…）；截断 PEM 吞掉下一行 DATABASE_URL 前半后 DSN 尾段露出。行号与路径等结构字节的处理按 D8：本包只保证正文被遮，代理字节的还原由 4f 做。\n【测试】PEM 专项生成器（设计阶段 4 要求 3）：秘密的任何不短于 4 字符的 base64 片段都不得出现在输出里；覆盖载体、前缀、截断位置矩阵；阶段 1 门禁继续通过；误伤棘轮三方向报告。"
+  },
+  {
+   "key": "RED-P4d",
+   "layer": "L5-agent-execution",
+   "id": "P04",
+   "issueIds": [
+    "I26"
+   ],
+   "title": "脱敏阶段 4d：T2 关键字扩展、分隔符与 YAML 块标量",
+   "severity": "medium",
+   "category": "security-tightening",
+   "behaviorChange": "visible",
+   "files": [
+    "src/agent/utils/redaction/keywordRules.ts",
+    "src/agent/utils/Redaction.ts",
+    "test/redaction-keyword-rules.test.ts",
+    "test/fixtures/redaction-catalog/",
+    "test/redaction-floor-fuzz.test.ts"
+   ],
+   "deps": [
+    "RED-P4c"
+   ],
+   "decision": null,
+   "note": "本包是脱敏重新设计的阶段 4 的一个只增小包。设计文档：工作区台账 module-review-2026-10-01 目录（“完整描述”里 layers/ 的上一级）下的 redaction-design-2026-10-19.md，必须先完整阅读第 4.2（不变量 S、A、R、I）、4.3、4.4、4.6、6（阶段 4 的改动、测试要求 1–9、验收标准，以及“门禁与复查口径”）、8（D3、D8、D10、D13）节。已落地的前序提交：阶段 1 d0462bf（门面 redactDeveloperText、frozenBaselines v0–v2、hiddenSpans 对齐、legacyFloor 补遮与不动点、精确 oracle 与模糊门禁、test/fixtures/redaction-catalog/legacyRegressionOracle.ts 的 assertNoLegacyRegression 攻击夹具）、阶段 2 2729487、阶段 3 Agent 侧 b4ace47。先读 git show d0462bf --stat 与 src/agent/utils/redaction/ 下各文件头注释，再动手。\n【硬约束】不变量 S（四个历史版本 246055e、1b394ce、d113986、b60a61e 任一遮住的非换行字符，新输出必须遮住）在每一步都成立：阶段 1 的全部门禁（test/redaction-*.test.ts、test/Redaction.test.ts、fixtures 的 oracle）必须继续通过，不得为了新规则放宽任何旧判定；检测器只增不减（不变量 A）；不换标记文字（沿用 [redacted]、[redacted-private-key]、[redacted-api-key]、[redacted-google-api-key]、[redacted-token]、[redacted-nested-value]、[redacted-unaligned]，词表锁定测试照旧）；redactDeveloperText 签名不变，不从任何 index 转出新符号，公开面 15 个出口、451 个绑定不变；幂等、裸换行守恒、确定性、不用模块级可变状态（config/side-effect-doctrine.json 规则）。所有失败即关、降级、跳过路径都要进 FloorReport（计数与种类，不含正文）。\n【误伤棘轮（设计要求 5）】每个包要在回报 notes 里给出三仓语料（AlembicAgent/src、AlembicCore/src、Alembic/lib，可复用阶段 1 的语料脚本思路，放 tmp/ 下用后删除）的改写行统计，分 old→new、HEAD(b60a61e)→new、上一包→new 三个方向；本包新增的改写行必须能归到本包某条检测器的正例，否则视为未批准的误伤，要修掉或在回报里标为 needs-review。\n【复查口径（覆盖通用复查维度中与之冲突的部分）】阻塞：任一基线遮住、新版没遮住的字符出现在脱敏出口里（复查者用 assertNoLegacyRegression 与自构输入机械判定，至少 30 个攻击输入）；追踪重放或对齐自检失配；幂等或裸换行守恒破坏；词表外新标记；新增改写行归不到已批准检测器的正例；性能门禁超标；改公开面。不阻塞：四个版本都漏且本包未声称覆盖的写法（记 nonBlocking 进 backlog）。\n【本包要做的事（设计 4.4 T2 与 D10）】\n1. 新增 keywordRules.ts（规则数据，tier:'T2'）：分隔符 :=、::=、?=（D10：启用；+= 不启用，语料 4 处命中 3 处误伤）；键表按分词匹配（AUTH_TOKEN_2、API_KEY_PRIMARY、passwd、passphrase、client_secret，整键或分段的 pwd）；--password v、curl -u user:pass、ODBC Pwd=；YAML 块标量（password: | 下更深缩进的整块）与敏感键下的嵌套映射或序列。\n2. 逐条评估阶段 1 复查者列出的四版都漏的写法并定夺（附正反例，不纳入的写明理由）：token := v、password ??= v；悬空键后带 NN:/NN|/path:N: 的下一行值；HOCON ${?X} 后缀；YAML !secret 标签；类型注解后的赋值 token: Token | undefined = SYNTHETIC；password: Hunter{1}SYNTHETIC} 花括号后的尾段；logfmt 载体形态（\\\" 转义后 V5-1 不触发）。\n3. 每条低精度项附三仓语料误伤成本（改写行数），由 D10 的口径决定启用与否；超出 D10 清单的新低精度项默认不启用，记 nonBlocking 待决。\n【测试】规则表正反例构建期校验；G 生成器扩展写法维度（YAML 块标量、嵌套映射、命令行形态）；阶段 1 门禁继续通过；误伤棘轮三方向报告，新增改写行必须归到本包正例。"
+  },
+  {
+   "key": "RED-P4e",
+   "layer": "L5-agent-execution",
+   "id": "P04",
+   "issueIds": [
+    "I26"
+   ],
+   "title": "脱敏阶段 4e：T3 按来源追加（sourcePolicy）与台账上下文接线",
+   "severity": "medium",
+   "category": "security-tightening",
+   "behaviorChange": "visible",
+   "files": [
+    "src/agent/utils/redaction/sourcePolicy.ts",
+    "src/agent/utils/Redaction.ts",
+    "src/agent/evidence/ProductionEvidenceLedgerAuthority.ts",
+    "src/agent/evidence/EvidenceLedgerStore.ts",
+    "src/agent/evidence/evidenceFileClass.ts",
+    "test/redaction-source-policy.test.ts",
+    "test/production-evidence-ledger-authority.test.ts",
+    "test/evidence-ledger-readback.test.ts"
+   ],
+   "deps": [
+    "RED-P4a"
+   ],
+   "decision": null,
+   "note": "本包是脱敏重新设计的阶段 4 的一个只增小包。设计文档：工作区台账 module-review-2026-10-01 目录（“完整描述”里 layers/ 的上一级）下的 redaction-design-2026-10-19.md，必须先完整阅读第 4.2（不变量 S、A、R、I）、4.3、4.4、4.6、6（阶段 4 的改动、测试要求 1–9、验收标准，以及“门禁与复查口径”）、8（D3、D8、D10、D13）节。已落地的前序提交：阶段 1 d0462bf（门面 redactDeveloperText、frozenBaselines v0–v2、hiddenSpans 对齐、legacyFloor 补遮与不动点、精确 oracle 与模糊门禁、test/fixtures/redaction-catalog/legacyRegressionOracle.ts 的 assertNoLegacyRegression 攻击夹具）、阶段 2 2729487、阶段 3 Agent 侧 b4ace47。先读 git show d0462bf --stat 与 src/agent/utils/redaction/ 下各文件头注释，再动手。\n【硬约束】不变量 S（四个历史版本 246055e、1b394ce、d113986、b60a61e 任一遮住的非换行字符，新输出必须遮住）在每一步都成立：阶段 1 的全部门禁（test/redaction-*.test.ts、test/Redaction.test.ts、fixtures 的 oracle）必须继续通过，不得为了新规则放宽任何旧判定；检测器只增不减（不变量 A）；不换标记文字（沿用 [redacted]、[redacted-private-key]、[redacted-api-key]、[redacted-google-api-key]、[redacted-token]、[redacted-nested-value]、[redacted-unaligned]，词表锁定测试照旧）；redactDeveloperText 签名不变，不从任何 index 转出新符号，公开面 15 个出口、451 个绑定不变；幂等、裸换行守恒、确定性、不用模块级可变状态（config/side-effect-doctrine.json 规则）。所有失败即关、降级、跳过路径都要进 FloorReport（计数与种类，不含正文）。\n【误伤棘轮（设计要求 5）】每个包要在回报 notes 里给出三仓语料（AlembicAgent/src、AlembicCore/src、Alembic/lib，可复用阶段 1 的语料脚本思路，放 tmp/ 下用后删除）的改写行统计，分 old→new、HEAD(b60a61e)→new、上一包→new 三个方向；本包新增的改写行必须能归到本包某条检测器的正例，否则视为未批准的误伤，要修掉或在回报里标为 needs-review。\n【复查口径（覆盖通用复查维度中与之冲突的部分）】阻塞：任一基线遮住、新版没遮住的字符出现在脱敏出口里（复查者用 assertNoLegacyRegression 与自构输入机械判定，至少 30 个攻击输入）；追踪重放或对齐自检失配；幂等或裸换行守恒破坏；词表外新标记；新增改写行归不到已批准检测器的正例；性能门禁超标；改公开面。不阻塞：四个版本都漏且本包未声称覆盖的写法（记 nonBlocking 进 backlog）。\n【本包要做的事（设计 4.4 T3 与 4.5 的通道表）】\n1. 新增 sourcePolicy.ts：按来源追加的规则（tier:'T3'，sources 明确）：secret-bearing 文件中每个键值都遮；terminal 输出中 env 形态的 KEY=VALUE，只要键里任意位置出现敏感词就遮；curl -v 的 > Authorization:；kubectl get secret -o yaml 中 data: 下的值；.netrc 的 password v 只在 terminal 与 secret-bearing 来源中生效（D10）。来源分类复用 2729487 的 src/agent/evidence/evidenceFileClass.ts（名称优先规则，terminal 条目一律按终端处理）。\n2. 上下文接线：redactDeveloperText(text) 签名不变（16 个调用点不动）；新增内部函数（如 redactDeveloperTextInContext(text, context)）供台账注入；2729487 已把 EvidenceLedgerStore 的 redactor 扩成 (text, context?) 并在 #transform 推出 tool/file/range，本包让 ProductionEvidenceLedgerAuthority 为默认 profile 注入带上下文的 redactor（见证 profile 仍不注入任何 redactor，b4ace47 的行为与 storeConfigHash 不变）。不变量 A：同一文本在任何来源上下文下的遮蔽都 ⊇ 未知来源下的遮蔽，用性质测试钉住。\n3. storeConfigHash 不改（D6）；默认 profile 的 storeId/路径不变；不新增 EvidenceEntryDraft/EvidenceEntry 字段。\n【测试】规则表正反例；按来源的正反例（同一文本在 source/config/terminal/secret-bearing 四种上下文下的输出）；不变量 A 性质测试；production-evidence-ledger-authority 与 evidence-ledger-readback 既有用例继续通过（只允许新增用例，改动既有断言须逐条说明）；误伤棘轮三方向报告（T3 只在带来源的台账条目上生效，开发者事件通道不变）。"
+  }
+ ],
+ "maxRunning": 2
+}

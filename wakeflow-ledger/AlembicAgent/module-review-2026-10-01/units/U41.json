@@ -1,0 +1,364 @@
+{
+  "unitId": "U41",
+  "moduleSummary": "U41 覆盖 src/agent/memory 下的 Bootstrap 会话存储（SessionStore）、它的序列化校验（SessionStoreSchema）和 memory 子路径入口（index.ts）。SessionStore 是宿主 generate 流水线的真实生产组件：宿主 RuntimeInitializer 每次运行 new 一个实例，DimensionResultConsumer / DimensionRestoreState / TierReflectionConsumer / SkillConsumer / SessionResultConsumer 写入或读取维度报告、digest、候选、反思，insightPreset 经 buildAnalystPrompt 把 buildContextForDimension 的输出注入后续维度的 Analyst prompt，memory.get_previous_evidence 经 MemoryCoordinator.searchEvidence 读证据索引。主要问题：(1) 构造函数无条件注册一个保留整个实例的 5 分钟清理 interval，宿主从不 dispose，长驻进程每次 generate 泄漏一个 SessionStore；(2) 断点恢复路径先 addDimensionDigest 再 storeDimensionReport，后者把 digest 与其 crossRefs 整代清空；(3) addDimensionDigest / addTierReflection 不走 schema 校验，AI 产出的 digest 会以 \"[object Object]\" 进入 prompt，或在无报告分支抛 TypeError，且产生自身 schema 拒绝的状态；(4) buildContextForDimension 把面向当前维度的 crossRefs 与 Tier 反思放在尾部，默认 1400 token 会话预算在 8 个以上前序维度时被尾部截断整段丢失（已用探针复现）。此外只读缓存、checkpoint 存取、fromJSON 恢复链和多个读取方法在生产中不可达，属于待用户决定的缓存去留与公开面收窄议题。",
+  "files": [
+    {
+      "path": "src/agent/memory/SessionStore.ts",
+      "readCompletely": true,
+      "lines": 1110,
+      "responsibility": "Bootstrap 会话级内存存储：拥有维度报告（含 findings、referencedFiles、workingMemoryDistilled、digest）、按文件索引的证据、跨维度引用、Tier 反思、已提交候选、只读 code 工具结果缓存，以及 checkpoint 文件存取和 JSON 快照。它为后续维度渲染跨维度上下文文本，但不拥有 token 预算分配（由 MemoryPrompt / 调用方决定）、持久语义记忆（PersistentMemory）或维度执行调度（宿主）。",
+      "interface": [
+        {
+          "name": "SessionStore",
+          "kind": "class (default + named export, implements Disposable)",
+          "contract": "constructor(config?: SessionStoreConfig)：projectName/primaryLang/fileCount/modules 合并进 projectContext 并 structuredClone；ttlMs 默认 30 分钟，cleanupIntervalMs 默认 5 分钟，两者都 >0 时经 Core timerRegistry 注册 unref 的清理 interval（只有 dispose() 会清除）。"
+        },
+        {
+          "name": "storeDimensionReport(dimId, input)",
+          "kind": "method",
+          "contract": "把 input 克隆、findings 的 evidence 强制成字符串、importance 缺省 5，经 validateSessionStoreShape 校验后整代替换该维度报告：先删除本维度派生的证据索引（reportDimId===dimId）和 from===dimId 的 crossRefs，再从 findings.evidence 解析文件路径重建证据、从 input.digest.crossRefs 重建引用。input.digest 缺省时新报告 digest=null。校验失败抛 Error，此时不修改状态；输入含不可克隆值时 structuredClone 抛 DataCloneError。"
+        },
+        {
+          "name": "getDimensionReport(dimId)",
+          "kind": "method",
+          "contract": "返回报告的深拷贝或 undefined。"
+        },
+        {
+          "name": "getCompletedDimensions()",
+          "kind": "method",
+          "contract": "按插入顺序返回已有报告的维度 id（包括只由 addDimensionDigest 建立的报告）。"
+        },
+        {
+          "name": "addEvidence(filePath, evidence)",
+          "kind": "method",
+          "contract": "追加一条独立证据（会剥离 reportDimId、补 timestamp），不做校验。生产中无调用方。"
+        },
+        {
+          "name": "getEvidenceForFile(filePath)",
+          "kind": "method",
+          "contract": "返回该文件证据的公开投影（去掉 reportDimId，深拷贝）。生产中无调用方。"
+        },
+        {
+          "name": "searchEvidence(query, dimId?)",
+          "kind": "method",
+          "contract": "对文件键和 finding 文本做不区分大小写的子串匹配，可按 dimId 过滤，按 importance 降序；query 为空字符串时匹配全部。不抛错。"
+        },
+        {
+          "name": "addSubmittedCandidate(dimId, candidate)",
+          "kind": "method",
+          "contract": "追加候选摘要，字段缺省为空字符串，不去重、不校验类型。"
+        },
+        {
+          "name": "addDimensionDigest(dimId, digest)",
+          "kind": "method",
+          "contract": "克隆 digest；已有报告则只替换 report.digest，否则用 digest 建一个最小报告；先删除 from===dimId 的 crossRefs 再按 digest.crossRefs 重建。不调用 schema 校验，digest.keyFindings 不是数组时在无报告分支抛 TypeError。"
+        },
+        {
+          "name": "addTierReflection(tierIndex, reflection)",
+          "kind": "method",
+          "contract": "把反思克隆后追加，不校验、不按 tierIndex 去重；tierIndex 参数只用于日志。"
+        },
+        {
+          "name": "getTierReflections()",
+          "kind": "method",
+          "contract": "返回全部反思的深拷贝。生产中无调用方。"
+        },
+        {
+          "name": "getRelevantReflections(currentDimId)",
+          "kind": "method",
+          "contract": "把全部反思渲染成 Markdown，没有反思时返回 null；currentDimId 参数没有被使用。"
+        },
+        {
+          "name": "buildContextForDimension(currentDimId, keywords | {focusKeywords, tokenBudget})",
+          "kind": "method",
+          "contract": "渲染排除当前维度的前序维度上下文：维度索引、每维摘要/发现/候选、全部已读文件（最多 30 个）、指向当前维度的 crossRefs、全部 Tier 反思；有关键词时按命中数稳定排序。tokenBudget 缺省为 Infinity（不截断），有限时尾部截断并打 debug 日志。没有前序维度且没有反思时返回 ''。"
+        },
+        {
+          "name": "buildContextSnapshot(currentDimId)",
+          "kind": "method",
+          "contract": "以旧 DimensionContext 格式返回 {previousDimensions, submittedCandidates} 的深拷贝。生产中无调用方。"
+        },
+        {
+          "name": "getDistilledForProducer(dimId)",
+          "kind": "method",
+          "contract": "返回 {keyFindings, toolCallSummary, referencedFiles} 的深拷贝或 null。生产中无调用方。"
+        },
+        {
+          "name": "getCachedResult / get(toolName, args)",
+          "kind": "method",
+          "contract": "只对 toolName==='code' 且 action 为 search/read 的请求查 LRU 缓存，过期即删并计 eviction；命中返回缓存值（read 返回 {content,path,cached:true}），否则返回 null。生产中没有读路径。"
+        },
+        {
+          "name": "cacheToolResult / set(toolName, args, result)",
+          "kind": "method",
+          "contract": "只缓存成功的 code.search 和带字符串 content 的 code.read（上限分别 500 / 200 条，LRU 淘汰）；ok===false 或带 error 字段时跳过。生产中 recordObservation 总以 cacheHit=true 调用，实际不会写入。"
+        },
+        {
+          "name": "saveCheckpoint(projectRoot, wz?)",
+          "kind": "async method",
+          "contract": "把 toJSON 写入 .asd/bootstrap-checkpoint/session-store.json（version 2，analysisText 截到 500 字符），先写临时文件再 rename；失败时记 warn 并重新抛 Error，finally 中清理临时文件。可选 WriteZone 改写目标根目录。生产中不可达。"
+        },
+        {
+          "name": "loadCheckpoint(projectRoot)",
+          "kind": "async method",
+          "contract": "优先读 session-store.json，否则读旧版 episodic-memory.json；version 不是 1/2、超过 1 小时或校验失败时返回 false（记 warn/info），成功时原子替换状态并返回 true。不接受 WriteZone。生产中不可达。"
+        },
+        {
+          "name": "toJSON()",
+          "kind": "method",
+          "contract": "返回 SessionStoreSerialized 的深拷贝，含 evidenceStore，不含 workingMemory 和缓存。"
+        },
+        {
+          "name": "SessionStore.fromJSON(json)",
+          "kind": "static method",
+          "contract": "先 validateSessionStoreShape，再 new SessionStore（同样会注册清理 interval）并恢复快照、迁移旧版证据键；校验失败时抛 Error。宿主只在 incrementalPlan.restoredEpisodic 非空时调用，而宿主当前总把它设为 null。"
+        },
+        {
+          "name": "getAllReferencedFiles() / getStats() / clearCache() / dispose()",
+          "kind": "method",
+          "contract": "getAllReferencedFiles 返回所有报告 referencedFiles 的去重集合（不排除当前维度）；getStats 汇总维度和缓存计数；clearCache 清空缓存和计数；dispose 清空所有状态并清除清理 timer，之后实例仍可写入（没有 disposed 守卫）。"
+        },
+        {
+          "name": "Finding / CandidateSummary / CrossReference / TierReflection / WorkingMemoryDistilled / DimensionDigest / DimensionReport / DimensionReportInput / SessionStoreConfig",
+          "kind": "type exports",
+          "contract": "模块内的数据形状；memory/index.ts 没有再导出，包消费方拿不到。"
+        }
+      ],
+      "consumers": [
+        "src/agent/memory/MemoryCoordinator.ts（持有 sessionStore：storeDimensionReport、cacheToolResult/getCachedResult、searchEvidence、buildContextForDimension、saveCheckpoint/loadCheckpoint 代理）",
+        "src/agent/memory/MemoryFlushContract.ts（type Finding）",
+        "src/agent/memory/EpisodicConsolidator.ts（结构化 SessionStoreLike：getCompletedDimensions、getDimensionReport、toJSON 取 tierReflections）",
+        "src/agent/prompts/insightAnalyst.ts（结构化 EpisodicMemoryLike：buildContextForDimension(dimId, keywords[])、getRelevantReflections）",
+        "src/agent/profiles/presets/insightPreset.ts（把 ctx.sessionStore 传给 buildAnalystPrompt）",
+        "src/agent/memory/index.ts / src/index.ts（再导出）",
+        "../Alembic/lib/recipe-pipeline/generate/execution/RuntimeInitializer.ts（new SessionStore 与 SessionStore.fromJSON；从不 dispose）",
+        "../Alembic/lib/recipe-pipeline/generate/execution/consumers/DimensionResultConsumer.ts（storeDimensionReport、addDimensionDigest(AI 解析的 digest)、addSubmittedCandidate）",
+        "../Alembic/lib/recipe-pipeline/generate/execution/DimensionRestoreState.ts（断点恢复：addDimensionDigest 后 storeDimensionReport；getCompletedDimensions/getDimensionReport）",
+        "../Alembic/lib/recipe-pipeline/generate/execution/consumers/TierReflectionConsumer.ts（addTierReflection）",
+        "../Alembic/lib/recipe-pipeline/generate/execution/consumers/SessionResultConsumer.ts（getStats）",
+        "../Alembic/lib/recipe-pipeline/generate/skill-delivery/SkillConsumer.ts（getDimensionReport）",
+        "../Alembic/lib/recipe-pipeline/generate/completion/CompletionSteps.ts（传给 EpisodicConsolidator.consolidate）"
+      ],
+      "dependencies": [
+        "@alembic/core/events（timerRegistry、Disposable）",
+        "@alembic/core/io（WriteZone 类型）",
+        "@alembic/core/logging",
+        "#shared/observers.js（observeSafely）",
+        "#shared/serialization.js（stableStringify）",
+        "#shared/tokenUtils.js（truncateToTokenBudget）",
+        "./SessionStoreSchema.js（validateSessionStoreShape、SessionStoreSerialized）",
+        "node:fs / node:path / node:crypto"
+      ],
+      "failureHandling": "storeDimensionReport 在任何修改之前校验，失败时抛错且不修改状态；#restoreSnapshot 先构建好所有集合再一次性替换，失败不会污染当前会话。saveCheckpoint 采用临时文件加 rename，失败时记 warn 并重新抛 Error，finally 清理临时文件，清理失败也记 warn。loadCheckpoint 的所有失败都记日志后返回 false，但 catch 用的是 (err as Error).message。addDimensionDigest / addTierReflection / addSubmittedCandidate / addEvidence 都不校验，坏输入会直接进入状态或抛原生 TypeError。没有取消或超时语义（全部是同步内存操作）。清理 interval 依赖调用方 dispose，宿主从不调用。",
+      "testCoverage": "test/memory-context.test.ts 的 describe('SessionStore') 及其后的顶层用例覆盖：按投影排序与预算内渲染、中文预算截断、嵌套畸形快照拒绝、嵌套 action 不能把写操作变成缓存读、完整请求键、旧证据重建/迁移、JSON 与 checkpoint 往返、畸形 checkpoint 不部分替换、rename 失败保留旧文件、报告整代替换证据、快照与投影不可变、Main 构造元数据保留。test/llm-input-layering.test.ts 在 prompt 分层里使用了 SessionStore。缺口：所有用例都传 cleanupIntervalMs:0，默认 interval 的生命周期从未被测试；没有测试 addDimensionDigest→storeDimensionReport 的顺序（digest 丢失）；没有测试 addDimensionDigest/addTierReflection 收到畸形 AI digest 时的行为；没有测试在真实 analyst 预算下面向当前维度的 crossRefs 和反思是否保留；saveCheckpoint(wz) 与 loadCheckpoint 的对称性没有测试。（本机 better-sqlite3 ABI 不匹配，该文件 28 条失败属于环境问题。）",
+      "layerFit": "放在 agent/memory 合适：它属于 Agent 侧的会话编排记忆，依赖只指向 shared 和 Core 包子路径，符合分层契约。不过它同时承担了 6 个子系统（报告、证据、引用、反思、候选、只读工具缓存）外加 checkpoint 文件 I/O 和 prompt 渲染。其中只读工具缓存在生产中不可达，checkpoint I/O 也没有调用方，职责偏宽。",
+      "verdict": "needs-fix"
+    },
+    {
+      "path": "src/agent/memory/SessionStoreSchema.ts",
+      "readCompletely": true,
+      "lines": 256,
+      "responsibility": "SessionStore 快照的边界校验：检查 dimensionReports / findings / candidates / workingMemory / digest / tierReflections / crossReferences / evidenceStore 的嵌套类型，补齐缺省字段，最后 structuredClone 返回类型化结构。它不负责快照恢复和迁移（那是 SessionStore.#restoreSnapshot 的事），也不做版本判定。",
+      "interface": [
+        {
+          "name": "SessionStoreSerialized",
+          "kind": "interface (type export)",
+          "contract": "快照形状：dimensionReports、crossReferences、tierReflections、submittedCandidates、projectContext 必填，workingMemory、evidenceStore 可选。toJSON 从不写 workingMemory，#restoreSnapshot 也不读它。"
+        },
+        {
+          "name": "validateSessionStoreShape(raw)",
+          "kind": "function",
+          "contract": "输入是任意 Record。顶层集合类型错、finding.finding 不是字符串、importance/timestamp 不是有限数、字符串字段不是字符串、digest/workingMemory 子字段类型错时抛 Error('SessionStore schema: ...')。可补齐的字段静默补缺省值：dimId 缺省为键名，completedAt 非数字时为 0，analysisText 非字符串时为 ''，projectContext 不是对象时为 {}，importance 缺省 5。返回值是深拷贝，不会与输入共享引用。"
+        }
+      ],
+      "consumers": [
+        "src/agent/memory/SessionStore.ts（storeDimensionReport 单报告校验、loadCheckpoint、fromJSON）",
+        "src/agent/memory/index.ts（公开再导出 validateSessionStoreShape 和类型 SessionStoreSerialized）",
+        "宿主 ../Alembic/lib 与 ../Alembic/bin 没有直接使用"
+      ],
+      "dependencies": [
+        "./SessionStore.js（仅类型导入，存在类型层面的循环引用但没有运行时环）"
+      ],
+      "failureHandling": "所有结构错误都抛 Error 实例并带字段标签；可补缺省的字段静默归一化，不产生日志或诊断。",
+      "testCoverage": "test/memory-context.test.ts 的 it.each('rejects malformed nested session data before replacing state') 覆盖 5 类嵌套畸形；'rejects malformed checkpoints without partially replacing live state' 覆盖 null 报告。缺口：静默归一化分支（dimId 与键不一致、completedAt/analysisText 类型错、projectContext 非对象）没有断言，workingMemory 顶层字段的往返也没有测试（因为它根本不往返）。",
+      "layerFit": "合适：同目录的纯校验模块，没有 I/O。它被 storeDimensionReport 当成单报告校验器复用，每次写入都会对整个结构多做一次深拷贝，成本可以接受。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/memory/index.ts",
+      "readCompletely": true,
+      "lines": 38,
+      "responsibility": "@alembic/agent/memory 子路径的入口，再导出 ActiveContext、MemoryConsolidator、MemoryCoordinator（含诊断类型）、MemoryEmbeddingStore、MemoryFlushContract 类型和 extractHighPriorityFindings、MemoryRetriever、MemoryStore 及其 schema 常量/错误、PersistentMemory、SessionStore、SessionStoreSerialized、validateSessionStoreShape。它不包含逻辑。",
+      "interface": [
+        {
+          "name": "ActiveContext, MemoryConsolidator, MemoryCoordinator, MemoryEmbeddingStore, MemoryRetriever, MemoryStore, MemoryStoreWriteError, PersistentMemory, SessionStore",
+          "kind": "class re-exports",
+          "contract": "运行时绑定，受 config/agent-public-api-signatures.json 冻结。"
+        },
+        {
+          "name": "assertMemoryStoreSchemaShape, MEMORY_STORE_REQUIRED_COLUMNS, MEMORY_STORE_SEMANTIC_TABLE, extractHighPriorityFindings, validateSessionStoreShape",
+          "kind": "function/const re-exports",
+          "contract": "运行时绑定，受公开面冻结。"
+        },
+        {
+          "name": "MemoryEvidenceSearch*/MemoryWriteFailureDiagnostic/DimensionFlushManifest/DistilledContext/SessionStoreSerialized",
+          "kind": "type re-exports",
+          "contract": "只有类型；SessionStore 自身的数据类型（Finding、DimensionReport、DimensionDigest、TierReflection、DimensionReportInput 等）没有导出。"
+        }
+      ],
+      "consumers": [
+        "src/index.ts（export * 根 facade）",
+        "package.json exports './memory' → dist/agent/memory/index.js",
+        "../Alembic/lib/recipe-pipeline/generate/execution/RuntimeInitializer.ts（MemoryCoordinator、MemoryEmbeddingStore、PersistentMemory、SessionStore）",
+        "../Alembic/lib/recipe-pipeline/generate/execution/{DimensionAdmission,DimensionRestoreState,DimensionRuntimeBuilder,AgentRunInputBuilders}.ts 与 consumers/*.ts、skill-delivery/SkillConsumer.ts（type SessionStore / MemoryCoordinator）"
+      ],
+      "dependencies": [
+        "./ActiveContext.js, ./MemoryConsolidator.js, ./MemoryCoordinator.js, ./MemoryEmbeddingStore.js, ./MemoryFlushContract.js, ./MemoryRetriever.js, ./MemoryStore.js, ./PersistentMemory.js, ./SessionStore.js, ./SessionStoreSchema.js"
+      ],
+      "failureHandling": "无（纯再导出）。",
+      "testCoverage": "公开面签名由 config/agent-public-api-signatures.json 及其 lint 守护；没有专门的单测（不需要）。",
+      "layerFit": "合适。注释中的 Phase 历史与实际导出基本一致。但同目录的 EpisodicConsolidator 走 agent/domain/index.ts 导出，而不是 memory 子路径，memory 能力因此分散在两个子路径。",
+      "verdict": "minor-issues"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U41-F1",
+      "file": "src/agent/memory/SessionStore.ts",
+      "line": 197,
+      "severity": "high",
+      "category": "resource-lifecycle",
+      "title": "构造函数无条件注册一个保留整个实例的清理 interval，宿主从不 dispose，长驻进程每次 generate 泄漏一个 SessionStore",
+      "evidence": "L196-203：`const cleanupInterval = config.cleanupIntervalMs ?? 5 * 60 * 1000; if (this.#ttlMs > 0 && cleanupInterval > 0) { this.#cleanupTimer = timerRegistry.setInterval(() => this.#evictExpired(), cleanupInterval, 'SessionStore/cleanup'); }`，只有 L1002-1005 的 dispose() 会清除它。宿主 ../Alembic/lib/recipe-pipeline/generate/execution/RuntimeInitializer.ts:136 `return new SessionStore({ projectName, primaryLang, fileCount, modules })` 没有传 cleanupIntervalMs；在 ../Alembic/lib 中对 sessionStore.dispose 或 memoryCoordinator.dispose 的 grep 结果为空，而且 MemoryCoordinator.dispose()（MemoryCoordinator.ts:749）只执行 `this.#sessionStore = null`，并不 dispose 它。Core TimerRegistry.setInterval 把 handle 存进全局 #timers Map，且只 unref、不会自动清除；fromJSON（L841）也会走同一个构造函数。",
+      "failureScenario": "宿主的 daemon/api-server 进程（KnowledgeEvolutionModule 经 DI 调用 initializeGenerateRuntime）每跑一次 generate 就 new 一个 SessionStore，运行结束后 interval 闭包仍引用 this，整个实例（全部维度报告的 analysisText、findings、证据索引、反思、候选）永远不能被 GC，同时 timerRegistry 的 #timers 也会多一条记录。进程运行越久泄漏越多，而且每 5 分钟还要对每个已泄漏实例执行一次空的 #evictExpired。只读缓存在生产中根本不会写入（见 U41-F5），所以这个 timer 没有任何收益。",
+      "suggestedFix": "在 Agent 内修复：去掉构造期的全局 interval，过期淘汰只走已有的惰性路径（getCachedResult 中已有 TTL 判断，cacheToolResult 写入时再顺带清扫一次）；或者在第一次 cacheToolResult 时才懒创建 timer、缓存清空时清除。另外 MemoryCoordinator.dispose 应在拥有关系明确时调用 sessionStore.dispose()。保留 cleanupIntervalMs 选项（作为显式开启）就不会改变公开签名，宿主可见行为不变。宿主在 generate 结束时 dispose 属于 cross-repo 建议，需另行授权。新增测试：用默认配置构造后断言 timerRegistry 中没有 'SessionStore/cleanup'，或断言 dispose 后已清除。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U41-F2",
+      "file": "src/agent/memory/SessionStore.ts",
+      "line": 238,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "storeDimensionReport 在 input 不带 digest 时把已有 digest 及其 crossRefs 整代清空，断点恢复路径因此丢失 digest",
+      "evidence": "L238 `digest: report.digest || null,`；L251 `this.#crossReferences = this.#crossReferences.filter((ref) => ref.from !== dimId);`；L252 `this.#dimensionReports.set(dimId, nextReport);`。宿主 DimensionAdmission.ts:79 先调用 restoreCheckpointDimensions，后者在 DimensionRestoreState.ts:109-111 执行 `sessionStore.addDimensionDigest(dimId, checkpoint.digest)`；随后 AiDimensionSessionRunner.ts:139 的 applyGenerateDimensionAdmissions 进入 restoreCheckpointDimension，DimensionRestoreState.ts:225 执行 `sessionStore.storeDimensionReport(dimId, { analysisText: cp.analysisText, findings: [], referencedFiles: restoredFiles, candidatesSummary: [] })`，没有带 digest。探针复现：先 addDimensionDigest('a',{summary:'DIGEST-A',crossRefs:{b:'look at X'}}) 再 storeDimensionReport('a',{analysisText:...})，结果 getDimensionReport('a').digest===null，buildContextForDimension('b') 中既没有 DIGEST-A，也没有 '其他维度对 b 的建议'。",
+      "failureScenario": "generate 中断后续跑：已完成维度从 dimension checkpoint 恢复，checkpoint 同时带 digest 和 analysisText（正常情况）。SessionStore 中这些维度的 digest 变成 null，指向后续维度的 crossRefs 被删除。之后每个仍需运行的维度在 Analyst prompt（insightPreset → buildAnalystPrompt → buildContextForDimension）里看到的是 analysisText 前 300 字符加 '…'，而不是 producer 给出的 digest 摘要，前序维度给本维度的建议整段消失；buildContextSnapshot 与 getDimensionReport().digest 也读不到 digest。同一批维度在不中断的运行中则能看到这些内容，续跑和首跑的 prompt 因此不一致。",
+      "suggestedFix": "推荐在 SessionStore 内修：input 中 digest 为 undefined（未提供）时沿用已有报告的 digest，并按它重建 crossRefs；只有显式传 null 才清空。这样不改签名，但会改变'整代替换'的语义，需要在 L242 的注释和 JSDoc 中写明，并补测试（先 addDimensionDigest 再 storeDimensionReport 后 digest 和 crossRefs 仍在；显式 null 时清空）。另一种做法是让宿主 restoreCheckpointDimension 把 checkpoint.digest 一并传入，或调换调用顺序，这属于 cross-repo 修改，需用户授权。",
+      "confidence": "high",
+      "scope": "cross-layer"
+    },
+    {
+      "id": "U41-F3",
+      "file": "src/agent/memory/SessionStore.ts",
+      "line": 362,
+      "severity": "medium",
+      "category": "error-handling",
+      "title": "addDimensionDigest / addTierReflection 绕过 schema 校验，AI 产出的 digest 以垃圾文本进入 prompt、在无报告分支抛 TypeError，并制造自身 schema 拒绝的状态",
+      "evidence": "L362-364 `addDimensionDigest(dimId: string, input: DimensionDigest) { const digest = structuredClone(input); ...`，没有调用 validateSessionStoreShape；L373 `findings: (digest.keyFindings || []).map((f) => ({ finding: typeof f === 'string' ? f : (f as Finding).finding || '', ...`；L396 `detail: String(detail)`；L408-409 `addTierReflection(tierIndex, reflection) { this.#tierReflections.push(structuredClone(reflection));` 也不校验。digest 的来源是宿主 DimensionContext.ts:206 parseDimensionDigest(producerResult.reply)，即 AI 回复中的 JSON，只做了 `crossRefs: digest.crossRefs || {}` 和 `keyFindings: digest.keyFindings || []` 的透传。相比之下，storeDimensionReport 在 L228 会走 validateSessionStoreShape。探针结果：crossRefs:{b:{reason:'obj'}} 时 buildContextForDimension('b') 输出 '- [来自 a] [object Object]'，随后 SessionStore.fromJSON(s.toJSON()) 抛 'SessionStore schema: invalid string in digest.crossRefs'；对无报告的维度传 keyFindings:'abc' 时抛 '(digest.keyFindings || []).map is not a function'。",
+      "failureScenario": "① Producer 回复的 dimensionDigest 中 crossRefs 的值是对象，或 summary 是对象：DimensionResultConsumer.ts:198 把它写入，下一个维度的 Analyst prompt 中出现 '[object Object]' 形式的建议，没有任何日志。② 这个 digest 被宿主写进 dimension checkpoint；续跑时 DimensionRestoreState.ts:111 对还没有报告的维度调用 addDimensionDigest，如果 keyFindings 是字符串，就抛原生 TypeError，restoreCheckpointDimensions 中断，整个 admission 失败。③ 存储中的状态被自己的 toJSON → fromJSON / loadCheckpoint 拒绝，快照往返失效。",
+      "suggestedFix": "addDimensionDigest 先用 SessionStoreSchema 中的 validateDigest（导出一个单 digest 校验器，或构造 {dimensionReports:{[dimId]:{digest}}} 复用 validateSessionStoreShape）做归一化：crossRefs 非字符串的值丢弃或 JSON 化，keyFindings 不是数组时视为 []，summary 不是字符串时置为 ''，并对每次丢弃或改写打 warn 日志（仓库规则要求降级必须可定位）。addTierReflection 同样走 tierReflections 校验。校验失败时抛 Error 而不是原生 TypeError。公开签名不变；宿主可见行为是坏 digest 被归一化或明确拒绝，而不再静默污染 prompt。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U41-F4",
+      "file": "src/agent/memory/SessionStore.ts",
+      "line": 568,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "面向当前维度的 crossRefs 和 Tier 反思排在上下文末尾，前序维度达到 8 个时被会话预算的尾部截断整段丢掉",
+      "evidence": "L518-555 先逐个渲染全部前序维度（摘要、最多 5 条发现带证据、候选），L557-566 再列出最多 30 个已读文件，最后才是 L568-575 的 `### 其他维度对 ${currentDimId} 的建议` 和 L577-581 的 Tier 反思；L584-585 和外层 projectMemorySection 都是 truncateToTokenBudget 尾部截断。生产调用 insightAnalyst.ts:424 `episodicMemory.buildContextForDimension(dimConfig.id, dimConfig.focusKeywords || [])` 没有传 tokenBudget（Infinity），之后 insightAnalyst.ts:462 projectMemorySection('session', ..., memoryBudget.sessionStore) 按 analyst 预算截断。insightPreset 传入的 ctx.memoryTokenBudget 在宿主和 Agent 中都没有赋值，所以预算为 4000×0.35=1400 token。insightAnalyst.ts:433 的 `!emContext?.includes(reflections)` 检查的是未截断的文本，反思因此不会被单独补回。探针（中文发现、每维 5 条发现、8 个已读文件）：前序 6 维 1279 token 时两段都保留；前序 8 维 1614 token、10 维 1950 token 时 sectionHasCross=false、sectionHasReflection=false。",
+      "failureScenario": "Bootstrap 后段 Tier 的维度（前序已完成 8 个以上）构建 Analyst prompt 时，前序维度专门写给本维度的建议（digest.crossRefs[currentDimId]）和上一 Tier 的跨维度反思（suggestionsForNextTier）被完整截掉，留下的是与本维度关系较弱的各维发现和文件列表；只有一条 'section-token-budget' truncated 诊断，看不出丢的是最相关的内容。这削弱了 Tier 反思设计的目的。",
+      "suggestedFix": "调整 buildContextForDimension 的投影顺序：把 §3 指向当前维度的 crossRefs 和 §4 反思（或至少 suggestionsForNextTier）放在维度循环之前，文件列表放在最后；或者在拿到 tokenBudget 时先为 crossRefs/反思预留配额，再用剩余预算渲染维度。insightAnalyst 应改用对象形式传入 tokenBudget: memoryBudget.sessionStore，让 SessionStore 自己按优先级裁剪（insightAnalyst 属于其他单元，需要一起改）。公开签名不变，prompt 文本顺序会变，需要补测试：8 个以上维度、1400 预算时 crossRefs 和反思仍保留。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U41-F5",
+      "file": "src/agent/memory/SessionStore.ts",
+      "line": 640,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "只读工具缓存子系统（getCachedResult/cacheToolResult/get/set/clearCache/#evictExpired）在生产中不可达",
+      "evidence": "L640-716 实现了缓存及 get/set 兼容别名。生产写入只有 toolPipeline/observations.ts:65 `memoryCoordinator?.recordObservation?.(call.name, call.args, meta.envelope || result, ctx.iteration, meta.envelope ? true : meta.cacheHit)`，有 envelope 时 cacheHit=true，而 MemoryCoordinator.ts:392 `if (!cacheHit && this.#sessionStore)` 因此不会写入；MemoryCoordinator.getCachedResult/cacheToolResult（L511-524）在 src 和宿主中都没有调用方；runtimeBridge.ts:98 传入的 `cache: loopCtx.memoryCoordinator` 也没有被路由读取（src/tools 中对 getCachedResult 的 grep 只命中 kernel/context.ts 的类型声明）。在 ../Alembic/lib 中对 get/set/clearCache 的 grep 结果为空。",
+      "failureScenario": "缓存永远是空的，getStats().cache 恒为 0 命中（SessionResultConsumer 会读到这个误导性的统计）；U41-F1 中那个 interval 只为服务这个空缓存。读 read 结果时还会返回改写过形状的 {content,path,cached:true}，下一个接入的调用方可能被这个形状差异绊住。",
+      "suggestedFix": "依赖待决事项①（重复调用缓存去留，随图谱接线）：如果决定移除，删除 §8 缓存、get/set 别名、clearCache、#evictExpired、cacheStats 和 timer，同时删除 MemoryCoordinator 的缓存代理与 kernel/context.ts 中的 getCachedResult 契约（属于 public-api 变更，需要更新签名冻结文件）；如果决定保留并接线，应在 ToolRouter 读路径真正调用它，并统一 read 结果的返回形状。在决定之前不要改动。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U41-F6",
+      "file": "src/agent/memory/SessionStore.ts",
+      "line": 779,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "checkpoint 存取链在生产中无人调用，并且 save 接受 WriteZone 而 load 只读 projectRoot，两者不对称；load 的 catch 违反类型守卫规则",
+      "evidence": "L722 `async saveCheckpoint(projectRoot: string, wz?: WriteZone)`，L724 `const target = wz?.data(relative).absolute ?? path.join(projectRoot, relative);`；L779 `async loadCheckpoint(projectRoot: string)`，L781 `const newPath = path.join(projectRoot, '.asd', 'bootstrap-checkpoint', 'session-store.json');` 还有 L782-788 回退到旧版 episodic-memory.json，以及 L798 接受 version 1。唯一的调用方是 MemoryCoordinator.checkpoint/restore（MemoryCoordinator.ts:712-733），而在 src 和 ../Alembic 中对 `.checkpoint(` 的 grep 只命中无关的 knowledgeService.restore。L819 `this.#log('warn', `[SessionStore] Failed to load checkpoint: ${(err as Error).message}`);`。",
+      "failureScenario": "下一个调用方如果按 save(projectRoot, wz) 存到数据区（dataRoot 与 projectRoot 分离，同仓 ConversationStore 已为同类问题加过 'reads from the same injected data zone it writes' 测试），再调用 loadCheckpoint(projectRoot)，就永远找不到文件，返回 false，断点续传静默失效。保存时 analysisText 被截到 500 字符，恢复后 getDimensionReport().analysisText 也是截断的，SkillConsumer 依赖完整文本的路径会退化。L819 在 err 不是 Error 时输出 'undefined'。",
+      "suggestedFix": "依赖待决事项②（公开面收窄）和③（旧宿主兼容分支）：如果断点续传由宿主的 dimension checkpoint（Core host-agent-workflows）承担，就删除 saveCheckpoint/loadCheckpoint、旧版 episodic-memory.json/version 1 分支和 MemoryCoordinator.checkpoint/restore（属于 public-api 变更）。如果保留，loadCheckpoint 需要接受同一个 WriteZone 并通过 wz.data(relative) 定位，同时补对称性测试。L819 无论哪种决定都应改为 `err instanceof Error ? err.message : String(err)`，这一项不影响公开面。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U41-F7",
+      "file": "src/agent/memory/SessionStore.ts",
+      "line": 622,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "多个公开读取/恢复方法在生产中没有调用方，相关注释与实际使用不符",
+      "evidence": "getDistilledForProducer（L622）、buildContextSnapshot（L593，注释写'兼容 DimensionContext'）、getEvidenceForFile（L317）、addEvidence（L306）、getTierReflections（L419，注释写 '(F17: EpisodicConsolidator 需要)'）在 src 和 ../Alembic 中除测试外都没有调用方。EpisodicConsolidator.ts:286 实际调用的是 `const json = sessionStore.toJSON(); const reflections = json.tierReflections || [];`，为了读反思把整个存储（含 evidenceStore）深拷贝了一遍。SessionStore.fromJSON（L839）的唯一宿主调用 RuntimeInitializer.ts:153 依赖 incrementalPlan.restoredEpisodic，而 ProjectContextWorkflowFacts.ts:968/990/1001 对它的赋值都是 null。",
+      "failureScenario": "这些方法和 #restoreSnapshot 中复杂的旧证据迁移（L849-922）都需要维护和测试，却没有生产路径能证明它们正确；注释中的 F17 会误导维护者以为 getTierReflections 被依赖。EpisodicConsolidator 每次会话收尾都会对整个存储做一次不必要的深拷贝。",
+      "suggestedFix": "依赖待决事项②（公开面收窄）：在宿主只用约 56 个绑定的前提下，评估删除 getDistilledForProducer、buildContextSnapshot、getEvidenceForFile、addEvidence 或将它们降为内部方法（属于 public-api 变更，需要同步签名冻结文件）。EpisodicConsolidator 的 SessionStoreLike 改用 getTierReflections()（不涉及公开面，属于其他单元）。fromJSON 与旧证据迁移是否保留，取决于宿主是否会给 restoredEpisodic 接线（待决事项③）。立刻可做的是把 L418 的注释改成与事实一致。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U41-F8",
+      "file": "src/agent/memory/SessionStoreSchema.ts",
+      "line": 74,
+      "severity": "low",
+      "category": "observability",
+      "title": "快照校验静默归一化字段且没有任何诊断；workingMemory 顶层字段只校验、从不往返",
+      "evidence": "L74-78：`reports[id] = { ...value, dimId: typeof value.dimId === 'string' ? value.dimId : id, completedAt: typeof value.completedAt === 'number' ? value.completedAt : 0, analysisText: typeof value.analysisText === 'string' ? value.analysisText : '', ...`；L131-133 `projectContext: isRecord(raw.projectContext) ? ... : {}`；L134 `workingMemory: validateWorkingMemory(raw.workingMemory)`。SessionStoreSerialized L27 声明了 `workingMemory?`，但 SessionStore.toJSON（L828-837）从不写它，#restoreSnapshot（L849-934）也从不读它。dimId 与键名不一致时保留 value.dimId，不报错也没有日志。",
+      "failureScenario": "被截断或损坏的快照（例如 completedAt 被写成字符串、analysisText 被写成对象）会被'成功'恢复成 completedAt=0、analysisText='' 的报告，宿主只看到 'Checkpoint loaded'，之后 restoreIncrementalSkippedDimension 统计 analysisChars=0，无法追溯原因。报告的 dimId 与键名不一致时，getDimensionReport(key).dimId 返回另一个维度名。这违反了'任何 fallback/降级必须有可定位日志'的仓库规则。",
+      "suggestedFix": "把这些归一化改为'严格拒绝'（与 findings 的处理一致：类型错就抛 Error），或者收集归一化事件交给调用方记 warn（validateSessionStoreShape 可以返回 {value, normalizations[]}，但这会改变导出函数的签名，属于 public-api 变更）。不改签名的做法是直接改为抛错。dimId 与键名不一致时应抛错。workingMemory 顶层字段如果没有消费者，就从 SessionStoreSerialized 中移除（类型层面的 public-api 变更，依赖待决事项②）。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U41-F9",
+      "file": "src/agent/memory/index.ts",
+      "line": 36,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "memory 子路径导出了 SessionStore，却没导出它的输入输出数据类型，宿主只能写 Parameters<typeof ...> 强转",
+      "evidence": "index.ts L36-38 只导出 `SessionStore`、`type SessionStoreSerialized` 和 `validateSessionStoreShape`；SessionStore.ts L53-132 的 Finding、DimensionReport、DimensionReportInput、DimensionDigest、TierReflection、CandidateSummary 都没有再导出。宿主 DimensionResultConsumer.ts:198-210 写的是 `digest as Parameters<typeof sessionStore.addDimensionDigest>[1]`、`candidateSummary as Parameters<typeof sessionStore.addSubmittedCandidate>[1]`；TierReflectionConsumer.ts:55 写的是 `reflection as Parameters<typeof sessionStore.addTierReflection>[1]`；DimensionRestoreState.ts:111 也是同样的写法。",
+      "failureScenario": "宿主拿不到具名契约类型，只能对 AI 解析结果做 `as` 强转，编译器无法发现宿主 DimensionDigest（含 candidateTitles/remainingTasks）与 Agent DimensionDigest 之间的漂移；这些强转也掩盖了 U41-F3 中 digest 未校验的问题。",
+      "suggestedFix": "在 memory/index.ts 增加 `export type { Finding, DimensionReport, DimensionReportInput, DimensionDigest, TierReflection, CandidateSummary } from './SessionStore.js'`（纯类型，不增加运行时绑定，451 个运行时绑定的冻结不受影响，但声明面扩大，属于 public-api 类型变更，依赖待决事项②的收窄方向）。宿主改用具名类型并去掉强转，这属于 cross-repo 修改，需另行授权。",
+      "confidence": "medium",
+      "scope": "public-api"
+    },
+    {
+      "id": "U41-F10",
+      "file": "src/agent/memory/SessionStore.ts",
+      "line": 423,
+      "severity": "low",
+      "category": "doc-drift",
+      "title": "getRelevantReflections 忽略 currentDimId 却以'Relevant'命名；文件中残留几处损坏的 JSDoc",
+      "evidence": "L423 `getRelevantReflections(currentDimId: string): string | null {`，函数体 L424-449 没有用到 currentDimId，返回的是全部反思。损坏的 JSDoc 残留：L176 `/** } */`、L321 `/** @returns >} */`、L620 `@returns |null}`。",
+      "failureScenario": "insightAnalyst.ts:432 等调用方以为拿到的是与本维度相关的反思子集，实际是全部反思；随着 Tier 增多，全部反思都进入 prompt（并加剧 U41-F4 的截断）。损坏的 JSDoc 会让生成的 .d.ts 文档出现乱码说明。",
+      "suggestedFix": "要么按 completedDimensions 和 suggestionsForNextTier 真正做相关性过滤，要么把实现语义写进 JSDoc（重命名属于 public-api 变更，依赖待决事项②，暂不建议改名）。删除或修正 L176、L321、L620 的残留 JSDoc。不影响宿主可见行为。",
+      "confidence": "high",
+      "scope": "local"
+    }
+  ],
+  "crossFileNotes": [
+    "SessionStore 与宿主 ../Alembic/lib/recipe-pipeline/generate/execution/DimensionContext.ts 并行维护同一份跨维度状态（digest、candidates、buildContextForDimension、fromJSON/toJSON），宿主每次都同时写两份（DimensionResultConsumer.ts:194-211、DimensionRestoreState.ts:105-112），insightAnalyst 有 sessionStore 时只读 SessionStore 一份。SessionStore.buildContextSnapshot 名义上兼容 DimensionContext 却没有调用方。双写的去留属于单宿主/旧宿主兼容决定（待决事项③）。",
+    "SessionStore 的'整代替换'语义（storeDimensionReport）与'局部补丁'语义（addDimensionDigest 只换 digest）在同一个维度上交错调用，且宿主两条路径的调用顺序相反（首跑先报告后 digest，续跑先 digest 后报告），这是 U41-F2 的根因。建议在 SessionStore 中把一个维度的报告写入收敛到单一 upsert 入口（报告、digest、候选），并显式区分'未提供'与'清空'。",
+    "校验强度不一致：storeDimensionReport 与 fromJSON/loadCheckpoint 走 SessionStoreSchema，而 addDimensionDigest、addTierReflection、addSubmittedCandidate、addEvidence 完全不校验，导致存储可以持有自身 toJSON→fromJSON 往返会拒绝的状态（U41-F3）。SessionStoreSchema 应导出单项校验器（digest、reflection、candidate、finding），供各写入口复用。",
+    "memory 能力的子路径分散：EpisodicConsolidator 从 src/agent/domain/index.ts 导出，其余 memory 类从 src/agent/memory/index.ts 导出；EpisodicConsolidator 自定义的 SessionStoreLike 用 toJSON() 读反思，而不是用 SessionStore.getTierReflections()。这与 U41-F7 相关，应在公开面收窄（待决事项②）时一起处理。",
+    "MemoryCoordinator（其他单元）对 SessionStore 的代理大多在生产中不可达：checkpoint/restore、getCachedResult/cacheToolResult、buildStaticMemoryPrompt（#buildSessionStoreSection）在 src 和宿主中都没有调用方；生产 prompt 走的是 insightPreset → buildAnalystPrompt → sessionStore.buildContextForDimension 这条直连路径。MemoryCoordinator.dispose 只置空引用、不 dispose SessionStore，与 U41-F1 的泄漏相关，建议由负责 MemoryCoordinator 的单元一并处理拥有关系。",
+    "insightAnalyst.ts:424 以旧的数组形式调用 buildContextForDimension，不传 tokenBudget，因此 SessionStore 自带的预算裁剪在生产中从不生效，裁剪完全交给外层 projectMemorySection 尾部截断（U41-F4）。修复需要 SessionStore 的投影顺序与 insightAnalyst 的调用方式一起改。"
+  ]
+}

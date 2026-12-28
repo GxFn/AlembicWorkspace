@@ -1,0 +1,292 @@
+{
+  "unitId": "U16",
+  "moduleSummary": "U16 覆盖 tools/runtime/handlers 下三个文件：submitEvidenceExpansion.ts（knowledge.submit 提交前的证据 ID 机械展开、新鲜度终检、手写来源净化/行号回填/scope 收窄、风格修复 LLM 子调用与拒绝反馈提示），terminal.ts（terminal.exec 处理器：cwd 约束、安全/allowlist 预检、沙箱执行或显式许可的无沙箱降级、137/抛错部分结果、压缩与审计），terminalSafety.ts（静态危险命令黑名单与 Evolution 只读 allowlist）。分层位置正确（tools 层，仅依赖 shared 与 kernel）。主要问题集中在安全预检：Evolution 只读 allowlist 可被 `node <脚本> --test`、`node --test --import data:...` 以及若干未登记的写文件参数绕过，而宿主沙箱是 project-write，allowlist 是唯一只读屏障；危险命令黑名单只认命令位置和 env/command/exec/nohup 四种 wrapper，`timeout/nice/xargs/find -exec`、反引号包裹的 `rm -r -f` 均可通过，在 project-write 沙箱下能删除用户项目文件。submitEvidenceExpansion 的风格修复子调用只给模型看 markdown 前 1800 字符，却无条件用返回值整体替换 content.markdown，长正文候选会被截断后入库。其余为提示去重错误、file-only 条目行号误派生、timeout 参数未校验、审计不区分拦截与执行失败、空 catch 无诊断等中低问题。",
+  "files": [
+    {
+      "path": "src/tools/runtime/handlers/submitEvidenceExpansion.ts",
+      "lines": 511,
+      "readCompletely": true,
+      "responsibility": "拥有 knowledge.submit 在权威门禁之前的 Agent 侧证据预处理：把 reasoning.evidenceRefs 台账 ID 机械展开为 file:start-end 标签并做新鲜度终检；对手写 sources/sourceRefs 做 basename 唯一匹配矫正、行号回填与证据驱动 scope 收窄；风格类拒绝的模板化提示与一次 schema 收窄的 LLM 修复子调用；拒绝反馈中的台账候选提示。不拥有门禁规则本身（Core gateRules）、台账存储（EvidenceLedgerStore）和提交编排顺序（knowledge/authoring.ts）。",
+      "interface": [
+        { "name": "SubmitExpansionResult", "kind": "type", "contract": "ok=true 时返回展开后的 item、expandedSources（仅带区间或行号命中的标签）与 resolvedRefs（成功解析的引用数）；ok=false 返回面向模型的 Validation failed 字符串。" },
+        { "name": "expandEvidenceRefsForSubmit", "kind": "function", "contract": "输入候选 item 与 {ledger, projectRoot}。无 refs 原样直通；有 refs 但无台账、引用无法解析、带区间条目文件缺失/不可读/哈希不一致时返回 ok:false（EVIDENCE_STALE 等）；成功时把标签去重合并进 reasoning.sources 与 sourceRefs。同步读文件，不抛错。" },
+        { "name": "SubmissionSanitizeResult", "kind": "interface", "contract": "item 为净化后候选；corrected/dropped 为日志用改写/丢弃清单；scopedNarrow 表示是否自动收窄 scope。" },
+        { "name": "sanitizeSubmissionEvidence", "kind": "function", "contract": "无台账零行为；有台账时对 sources/sourceRefs 做 basename 唯一匹配矫正、无法匹配的在有其它可用引用时丢弃（全丢则保留原列表）、按被引条目回填行号，rule/pattern 且 distinct 文件 <3 且未声明 narrow 类 scope 时写 scope='narrow'。纯函数（仅 existsSync），不抛错。" },
+        { "name": "buildViolationRepairTemplates", "kind": "function", "contract": "按违规码返回追加在拒绝消息后的修复模板字符串，无命中返回空串。" },
+        { "name": "isStyleRepairable", "kind": "function", "contract": "违规非空且全部属于 REPAIRABLE_STYLE_CODES 时返回 true。" },
+        { "name": "repairStyleViolations", "kind": "async function", "contract": "provider 无 chat 时记 warn 返回 null；经 runOperation 发起一次 30s 默认期限、可取消的 chat 子调用，解析首个 JSON 对象，合并 title/doClause/dontClause/markdown 中非空字符串字段后返回新 item；超时/取消/错误/不可解析/无可用字段均记 warn（无字段时不记）并返回 null，不抛错。" },
+        { "name": "inferEvidenceRefsFromSources", "kind": "function", "contract": "台账缺 searchByFile 时返回空；否则对每个手写 source 的文件部分取 searchByFile(file,5) 中 file 精确相等的首条，最多 5 个 ID。" },
+        { "name": "buildEvidenceCandidatesHint", "kind": "function", "contract": "无台账或无带文件条目时返回空串；否则从最近 50 条中列至多 5 个带区间条目 ID 与至多 5 个文件名，拼成拒绝反馈提示。" }
+      ],
+      "consumers": [
+        "src/tools/runtime/handlers/knowledge/authoring.ts（knowledge.submit 预处理：展开/推断/净化/候选提示/风格修复/修复模板，第 102-381 行）",
+        "宿主 ../Alembic/lib、../Alembic/bin 无直接导入；经 @alembic/agent/service 的冷启动/增量运行间接走 knowledge.submit"
+      ],
+      "dependencies": [
+        "node:fs、node:path",
+        "@alembic/core/logging",
+        "#shared/operation.js（runOperation 期限与取消）",
+        "#shared/projectPath.js（resolveProjectPath）",
+        "#shared/structuredOutput.js（extractJSON）",
+        "#tools/kernel/context.js（EvidenceLedgerLike）"
+      ],
+      "failureHandling": "展开与净化均为同步纯逻辑，读文件失败统一判 stale 并返回面向模型的拒绝字符串（具体 errno 不记录）；风格修复子调用的超时/取消/异常/不可解析都记 warn 后返回 null，由调用方继续原拒绝路径；取消通过 options.abortSignal 传入 runOperation，期限默认 30s。sanitize 的全丢弃回退会把未真正丢弃的条目仍报告进 dropped。",
+      "testCoverage": "test/SubmitEvidenceExpansion.test.ts（新鲜度、展开、子区间、STALE、删除、候选提示基础、修复生命周期 timeout/aborted/completed）；test/SubmissionSanitize.test.ts（basename 矫正、丢弃/全丢保留、scope 收窄、修复 JSON 合并与失败、模板、authoring 集成的推断/行号回填/P1b 标签）。缺口：markdown 超过 1800 字符时的修复截断；修复返回与违规无关字段；同一文件先 search 后 read 时候选提示应优先带区间条目；terminal/delta 类 file-only 条目内容含 `NN:` 行时的标签误派生；全丢弃时 dropped 报告；searchByFile 子串前 5 条挤掉精确匹配。",
+      "layerFit": "位于 tools/runtime/handlers，只依赖 shared、kernel 与 Core 日志，层次合法。文件同时承载确定性证据处理与 LLM 修复子调用两种职责，当前唯一消费者是 authoring.ts，暂不需要拆分，但 repairStyleViolations 属于 AI 子调用，后续若有第二个消费者宜移到独立模块。",
+      "verdict": "needs-fix"
+    },
+    {
+      "path": "src/tools/runtime/handlers/terminal.ts",
+      "lines": 465,
+      "readCompletely": true,
+      "responsibility": "拥有 terminal.exec 的处理流程：命令/cwd 校验、调用 terminalSafety 的黑名单与 allowlist 预检、无沙箱执行器时 fail-closed（仅 allowUnsandboxedTerminal===true 时降级 plain exec 并标注 unsandboxed）、137 与执行器抛错时保留部分输出并给出明确 resultStatus、输出压缩、审计记录（只记命令哈希）。不拥有沙箱实现（宿主 SandboxExecutorBridge）、输出 token 截断（router enforceOutputLimit）和 allowlist 规则内容。",
+      "interface": [
+        { "name": "handle", "kind": "async function", "contract": "handle(action, params, ctx) → ToolResult。仅支持 action='exec'，否则 fail。参数/cwd/安全/allowlist 不通过返回 fail；缺沙箱且未显式许可返回 ok:false + resultStatus='blocked'；非零退出、137、执行器抛错均返回兼容 ok:true 但 _meta.resultStatus 为 error/aborted/timeout 并 degraded；每条路径都写一次审计，审计失败不影响结果。" }
+      ],
+      "consumers": [
+        "src/tools/runtime/registry.ts:20,253（TERMINAL_SPEC.exec handler，maxOutputTokens=4000）",
+        "宿主 ../Alembic/lib/tools/ToolContextFactory.ts:164-165（注入 SandboxExecutorBridge 作为 sandboxExecutor，注入 auditLogger 作为 auditSink；沙箱 profile 为 network:none、filesystem:project-write）"
+      ],
+      "dependencies": [
+        "node:child_process、node:crypto、node:path、node:util",
+        "#shared/projectPath.js",
+        "#tools/kernel/registry.js（ok/fail/estimateTokens/类型）",
+        "../compressor/strip.js",
+        "./terminalSafety.js"
+      ],
+      "failureHandling": "预检失败直接 fail 并审计；执行器返回 137 视为中断（不推断超时），保留 stdout/stderr 部分输出；执行器抛错时从错误对象回收 stdout/stderr；取消状态从 ctx.abortSignal 推导 aborted/timeout。压缩器异常与审计 sink 异常被空 catch 吞掉，无日志或诊断。timeout 参数未做类型/范围校验。plain exec 降级分支把 err 强转为结构体，code 可能是字符串。",
+      "testCoverage": "test/runtime-terminal-safety.test.ts（cwd 逃逸/符号链接、sudo 引号变体、curl|bash、rm -fr、fork bomb、Evolution allowlist 允许/拒绝清单、审计哈希与 sink 失败、沙箱降级诊断、缺执行器拒绝、显式许可无沙箱）；test/tool-runtime-contract.test.ts（执行器绑定、single 并发、137/部分输出经 adapter 的状态）。缺口：非法 timeout（负数、字符串、NaN）；压缩器抛错路径；审计区分拦截与执行失败；执行器返回字段类型异常。",
+      "layerFit": "放在 tools/runtime/handlers 合适；通过 ToolContext 注入沙箱与审计，不直接依赖宿主模块。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/tools/runtime/handlers/terminalSafety.ts",
+      "lines": 495,
+      "readCompletely": true,
+      "responsibility": "拥有 terminal.exec 的静态命令策略：对原始命令做危险模式正则预检，再用简易 shell 词法器按命令位置（含 env/command/exec/nohup wrapper 与有界 sh -c 递归）检查禁用可执行文件和 rm 递归强删；以及 capability 级只读 allowlist（禁 shell 元字符、bin 白名单、写类参数黑名单、git/npm/tsc/node/biome/vitest 子命令约束）。不拥有真实隔离（宿主沙箱）、也不求值变量/别名/脚本。",
+      "interface": [
+        { "name": "DENIED_BINS", "kind": "const", "contract": "禁用可执行文件名集合；仅本文件使用，导出无外部消费者。" },
+        { "name": "TerminalSafetyBlock", "kind": "interface", "contract": "{ rule, reason }，拦截规则 ID 与人类可读原因。" },
+        { "name": "detectDangerousShellPayload", "kind": "function", "contract": "对整串命令跑 6 条正则，命中返回第一条 block，否则 null；仅本文件使用。" },
+        { "name": "checkTerminalCommandSafety", "kind": "function", "contract": "命令通过返回 {safe:true}，否则 {safe:false, block}；不可解析（未闭合引号/转义）视为拦截；sh -c 嵌套超过 8 层拦截。纯函数不抛错。" },
+        { "name": "checkTerminalCommandAllowlist", "kind": "function", "contract": "含 shell 元字符、不可解析、bin 不在白名单、含写类参数或子命令不满足只读约束时拦截；白名单内未特判的 bin 一律放行。纯函数不抛错。" },
+        { "name": "containsShellMeta", "kind": "function", "contract": "检测 \\r \\n ; & | < > ` $；仅本文件使用。" }
+      ],
+      "consumers": [
+        "src/tools/runtime/handlers/terminal.ts:30,78,87（执行前安全与 allowlist 预检）",
+        "src/agent/runtime/toolPipeline/accessGates.ts:6,166（工具管线按 loopCtx.capabilities 的 allowlist 预检）",
+        "宿主 ../Alembic/lib、../Alembic/bin 无直接导入；Evolution 能力（evolutionPreset → IncrementalRescanWorkflow.runEvolutionAudit）在生产中经此 allowlist 使用 terminal"
+      ],
+      "dependencies": ["node:path"],
+      "failureHandling": "纯同步判定，不抛错；无法解析一律拒绝（fail-closed）。本身不打日志，拦截原因通过返回值交给调用方写入错误消息。",
+      "testCoverage": "test/runtime-terminal-safety.test.ts 覆盖 sudo 变体、rm -fr、curl|bash、fork bomb、Evolution allowlist 的典型允许/拒绝命令（含 sed -i、重定向、管道、git checkout、npm install、lint:fix、node -e、find -delete/-execdir/-ok、rg --pre=、git diff --output、tsc --noEmit=false、node --test --eval=）。缺口：node 位置参数 `--test` 与 --import/--require；find -fls、eslint -o/--output-file、jest --outputFile、tsc --init；路径限定 bin；timeout/nice/xargs/find -exec 包裹的 rm -r -f；反引号命令替换；正则预检对普通参数的误拦。",
+      "layerFit": "放在 tools/runtime/handlers 合适，且被 agent 层 accessGates 复用符合 agent→tools 依赖方向。",
+      "verdict": "needs-fix"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U16-F1",
+      "file": "src/tools/runtime/handlers/terminalSafety.ts",
+      "line": 476,
+      "severity": "high",
+      "category": "security",
+      "title": "Evolution 只读 allowlist 的 node 规则可被位置参数 --test 与 --import/--require 绕过，执行任意代码",
+      "evidence": "472-479: `if (args.some((arg) => /^(?:-e|-p|--eval|--print)(?:=|$)/u.test(arg.toLowerCase()))) {...} if (args.includes('--test')) { return { safe: true } as const; }`。Evolution.ts 的 allowlist 声明 `intent: { network: 'none', filesystem: 'read-only' }` 并包含 'node'；宿主 ToolContextFactory.ts 的沙箱 profile 是 `filesystem: 'project-write'`。实测 `checkTerminalCommandAllowlist('node scripts/release.mjs --test', bins)` 与 `'node --test --import data:text/javascript,process.exit(0)'`、`'node --test --require ./x.cjs'` 均返回 {safe:true}。",
+      "failureScenario": "Evolution 运行（生产路径 IncrementalRescanWorkflow → runEvolutionAudit → evolution_analysis 能力）中模型（或被分析仓库内容注入的指令）调用 terminal.exec `node scripts/migrate.mjs --test`：`--test` 出现在脚本路径之后只是脚本 argv，node 直接执行该仓库脚本；或 `node --test --import data:text/javascript,...` 执行模型自写的 JS。宿主沙箱允许写项目目录，allowlist 是唯一只读屏障，结果是在用户项目内任意写文件，违背 read-only 意图且 node eval 拦截形同虚设。",
+      "suggestedFix": "checkNodeSubcommand 改为只识别 node 自身选项段：遍历 args，遇到第一个非 `-` 开头的参数即为脚本/测试路径，`--test` 必须出现在它之前；同时拒绝 `--import`、`--require`、`-r`、`--loader`、`--experimental-loader`、`--env-file`、`--test-update-snapshots`、`--eval`/`--print` 的所有拼写（含 `=` 形式）。补测试覆盖上述三类命令。不改导出名，宿主可见行为是 Evolution 中这些命令被拦截。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U16-F2",
+      "file": "src/tools/runtime/handlers/terminalSafety.ts",
+      "line": 137,
+      "severity": "high",
+      "category": "security",
+      "title": "危险命令黑名单只认命令位置与四种 wrapper，timeout/nice/xargs/find -exec/反引号包裹的 rm -r -f 全部放行",
+      "evidence": "130-139: `const commandWords = unwrapLiteralCommand(words); ... if (bin !== 'rm' && !isShell) { continue; }`；181: `if (!['env', 'command', 'exec', 'nohup'].includes(bin)) { break; }`；正则 72 只匹配合并写法 `rm -rf`/`rm -fr`；353 的命令分隔集合 `/[\\r\\n;&|()]/` 不含反引号。实测 `timeout 5 rm -r -f build`、`nice rm -r -f build`、`xargs rm -r -f < list`、`find . -exec rm -r -f {} +` 均返回 {safe:true}；`echo \\`sudo reboot\\`` 也返回 {safe:true}（反引号紧贴 sudo，正则边界类不含反引号，词法器把 \"`sudo\" 当成普通词）。",
+      "failureScenario": "GenerateAnalyze/ScanAnalyze/System 能力不带 allowlist，只靠本黑名单 + 宿主 project-write 沙箱。模型执行 `timeout 30 rm -r -f src` 或 `find . -name '*.ts' -exec rm -r -f {} +`，沙箱允许写项目目录，用户项目源码被删除；黑名单设计上要拦的 rm 递归强删规则被常见 wrapper 轻易绕过。",
+      "suggestedFix": "unwrapLiteralCommand 增加对 timeout（跳过时长参数）、nice/ionice（跳过 -n 值）、time、stdbuf、xargs（跳过其选项后取命令）的解包；对 find 的 -exec/-execdir/-ok/-okdir 取其后的词直到 `;`/`+` 作为嵌套命令再检查；词法器把反引号视为命令替换边界（与 `$(` 一样切分并递归检查），或对含反引号的命令直接 fail-closed。补对应回归测试。不改导出，宿主可见行为是这些命令被拦截。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U16-F3",
+      "file": "src/tools/runtime/handlers/submitEvidenceExpansion.ts",
+      "line": 378,
+      "severity": "high",
+      "category": "correctness",
+      "title": "风格修复子调用只给模型看 markdown 前 1800 字符，却用返回值整体替换 content.markdown，长正文被截断后入库",
+      "evidence": "378: `markdown: markdown.slice(0, 1800),`；384: 要求在 markdown「追加」对比块；386: 仅文字要求「只返回需要修改的字段」；415: `const nextMarkdown = pick('markdown');`；424: `...(nextMarkdown ? { content: { ...content, markdown: nextMarkdown } } : {}),`。代码不检查返回字段是否与违规码对应，也不检查返回 markdown 是否以原文为前缀或长度不短于原文。",
+      "failureScenario": "候选 content.markdown 为 3500 字符（含代码块的项目特写常见），门禁只报 CONTENT_CONTRAST_MISSING 或 DO_CLAUSE_NON_IMPERATIVE（isStyleRepairable 为真）。模型按要求返回前 1800 字符 + 追加的对比块，或在只修 doClause 时顺带回显它看到的 markdown；authoring.ts:288 只比较违规数量（1→0）即采纳，候选以被截掉后半段的正文进入下游提交并持久化，知识内容静默丢失。",
+      "suggestedFix": "①按违规码限定可采纳字段：DO_CLAUSE_* 只收 doClause/dontClause，CONTENT_CONTRAST_MISSING 只收 markdown，STAGE3_TITLE_TOO_GENERIC 只收 title，GRAPH_REF_INVALID 收 markdown/doClause/dontClause；②markdown 修复改为「只返回要追加的对比块」由程序拼到原文末尾，或当原文超过 1800 字符时要求返回值以原文前 1800 字符为前缀并把未展示的尾部拼回，否则丢弃该字段并记 warn；③补 >1800 字符的回归测试。不改导出签名，宿主可见行为是修复后的候选保留完整正文。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U16-F4",
+      "file": "src/tools/runtime/handlers/terminalSafety.ts",
+      "line": 32,
+      "severity": "medium",
+      "category": "security",
+      "title": "只读 allowlist 的写类参数清单不完整，find -fls、eslint -o、jest --outputFile、tsc --init 等可写项目文件",
+      "evidence": "32-53 的 WRITE_LIKE_ARGS 只有精确匹配项；380-384 前缀只检查 `--output=`、`--write=`、`--pre=`；414-415 未特判的白名单 bin 一律 `return { safe: true }`。实测 `find . -fls out.txt`、`eslint -o out.txt src`、`eslint --output-file=out.txt src`、`jest --outputFile=out.json`、`tsc --init --noEmit` 均返回 {safe:true}。",
+      "failureScenario": "Evolution 运行中模型执行 `eslint -o src/index.ts src` 或 `jest --outputFile=package.json`，在 project-write 沙箱内覆盖用户项目文件；`tsc --init --noEmit` 在项目根写 tsconfig.json。allowlist 声明 filesystem:'read-only' 但实际允许写入。",
+      "suggestedFix": "补充写类参数：find 的 `-fls`；eslint 的 `-o`、`--output-file`（含 `=` 形式）、`--cache`/`--cache-location`；jest 的 `--outputFile`（大小写归一后前缀匹配）、`--json --outputFile`；tsc 的 `--init`、`--generateTrace`、`--build`/`-b`；biome 的 `--apply`、`--apply-unsafe`（1.x）。更稳妥的做法是对 eslint/jest/find 也做子命令/参数白名单而非黑名单。补测试。不改导出。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U16-F5",
+      "file": "src/tools/runtime/handlers/terminal.ts",
+      "line": 76,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "AI 提供的 timeout 参数未校验，负数/非数字导致命令立即被杀并报成原因不明的中断",
+      "evidence": "76: `const timeout = Math.min((params.timeout as number) || 30000, 120000);`。router.parseToolCall 只校验 action 存在，不做参数类型校验。宿主 SandboxExecutor.ts 用 `setTimeout(() => { killed = true; killProcessTree(child.pid); }, options.timeout)`，Node 对负数/NaN 延时按 1ms 处理；关闭时 `exitCode: code ?? (killed ? 137 : 1)`。",
+      "failureScenario": "模型传 `timeout: \"60s\"`（真值字符串 → Math.min 得 NaN）或 `timeout: -1`：宿主沙箱 1ms 后杀进程，返回 137，terminal.ts:134-172 报 `[interrupted]`、reason=unknown-termination，模型无法知道是自己的参数导致，会重复失败调用；plain exec 降级分支则因 Node 校验抛 ERR_OUT_OF_RANGE，`e.code` 字符串被当作 exitCode。违反「AI 输出进入核心流程前必须校验」规则。",
+      "suggestedFix": "在 handleExec 中归一化：`typeof params.timeout === 'number' && Number.isFinite(params.timeout) && params.timeout > 0` 时取 `Math.min(Math.floor(params.timeout), 120000)`，否则用 30000；非法值时在 _meta.diagnosticWarnings 中加 `terminal_timeout_normalized`（含原值类型）或直接 fail 提示合法范围。补测试。不改导出，宿主可见行为是非法 timeout 不再导致立即中断。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U16-F6",
+      "file": "src/tools/runtime/handlers/terminal.ts",
+      "line": 418,
+      "severity": "medium",
+      "category": "observability",
+      "title": "审计条目不区分安全拦截、缺沙箱拒绝、非零退出与中断，危险命令尝试在审计中不可辨识",
+      "evidence": "418: `...(input.result === 'failure' ? { error: 'terminal.exec failed' } : {}),`；81、92、101-122 的拦截/拒绝路径与 171、193、222 的执行失败路径都以 `'failure'` 调用 finish，审计只带 commandHash。宿主 ToolContextFactory.ts:165 把 auditLogger 注入为 auditSink，是生产审计。",
+      "failureScenario": "模型尝试 `sudo whoami` 被 shell-privilege-escalation 拦截，与 `npm test` 正常跑出非零退出码，在宿主审计日志中都是 `result: failure, error: 'terminal.exec failed'`。安全复盘无法从审计中找出被拦截的危险命令尝试或缺沙箱接线问题，只能靠命令哈希反查。",
+      "suggestedFix": "finish 增加一个 outcome 描述参数，把 `error` 写成 `blocked:<rule>`、`blocked:terminal_sandbox_required`、`exit:<code>`、`interrupted:<status>`、`executor-threw:<status>` 之类的稳定码（ToolAuditEntry.error 已是可选 string，无需改类型）。不改公开导出；宿主审计内容更具体。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U16-F7",
+      "file": "src/tools/runtime/handlers/submitEvidenceExpansion.ts",
+      "line": 489,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "候选提示按文件去重时先到先得，同一文件先有 search 条目就永远不展示其带区间的 read 条目",
+      "evidence": "488-499: `for (const candidate of ledger.listRecent(50)) { if (!candidate.file || seen.has(candidate.file)) { continue; } seen.add(candidate.file); if (candidate.range && ranged.length < 5) { ranged.push(...) } else if (files.length < 5) { files.push(candidate.file); } ...`；484 注释称「优先展示带文件区间的条目」。EvidenceLedgerStore.listRecent 按采集序从旧到新返回。另 509 写「其余可引用文件(共 ${stats.distinctFiles} 个)」，distinctFiles 是全部文件数而不是「其余」。",
+      "failureScenario": "Analyst 常见流程是先 code.search（产生 file-only 条目）再 code.read 同一文件（产生带区间条目）。INSUFFICIENT_EVIDENCE/SOURCE_REF_NOT_FOUND/EVIDENCE_REFS_REQUIRED 拒绝时，该文件只以裸文件名出现在 files 部分，可照抄的 `E-x=file:start-end` 不展示，模型继续手写路径或引用 search 条目，增加拒绝回合；当最近 50 条中带区间文件超过 5 个时展示的是最旧的 5 个。",
+      "suggestedFix": "两遍扫描：先倒序（从新到旧）收集每个文件最新的带区间条目，再为没有带区间条目的文件补裸文件名；或用 Map<file, entry> 让带区间条目覆盖无区间条目。文案改为「台账共 N 个可引用文件」。补「先 search 后 read 同文件」的测试。不改导出签名，只改提示文本。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U16-F8",
+      "file": "src/tools/runtime/handlers/submitEvidenceExpansion.ts",
+      "line": 111,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "file-only 条目一律按内容 `NN:` 前缀派生行号标签，terminal/delta 类条目会产出伪造的 file:line",
+      "evidence": "105-123: `} else if (entry.file) { ... for (const line of entry.content.split('\\n')) { const hit = /^(\\d+):/.exec(line.trim()); if (hit) { hitLines.push(`${entry.file}:${hit[1]}-${hit[1]}`); ...`。注释只为 code.search 分组条目（content 每行 `NN: text`）设计。EvidenceCapture.ts 中 file-only 条目还来自 terminal.exec（命令里首个仓内相对路径 token 归属为 file，content 是终端原始输出）和 code.read 的 delta/unchanged 降级视图。EvidenceLedgerLike.get 的返回类型不含 tool 字段，无法区分来源。",
+      "failureScenario": "模型执行 `cat api/openapi.yaml` 或 `head -50 src/http/statusText.ts`，输出中有 `  404: 'Not Found',`、`200:` 这类数字键行；该条目被归属到该文件且无 range。producer 引用这条 E-id 时，展开出 `src/http/statusText.ts:404-404` 并合并进 sourceRefs/reasoning.sources：文件不足 404 行则门禁报 SOURCE_REF_LINE_OUT_OF_RANGE 误拒有效证据；文件够长则把错误行号作为来源持久化。",
+      "suggestedFix": "在 kernel 的 EvidenceLedgerLike.get/listRecent 返回类型中加入可选 `tool` 字段（EvidenceLedgerStore 条目已有 tool），仅当 `tool === 'code.search'` 时派生命中行标签，其余 file-only 条目保持裸文件标签。这是 kernel 内部类型扩展，不涉及 451 个运行时绑定；需同步更新 SubmissionSanitize.test.ts 的 P1c terminal 用例。",
+      "confidence": "medium",
+      "scope": "cross-layer"
+    },
+    {
+      "id": "U16-F9",
+      "file": "src/tools/runtime/handlers/submitEvidenceExpansion.ts",
+      "line": 216,
+      "severity": "low",
+      "category": "observability",
+      "title": "sanitize 全部来源无法匹配时回退保留原列表，但仍把它们记入 dropped，日志与修复统计失真",
+      "evidence": "215-220: `} else { dropped.push(source); } } // 全部被丢时保留原列表 ... return kept.length > 0 ? kept : list;`。authoring.ts:177-181 依据 `sanitized.dropped.length > 0` 记 `evidence_sanitized` 统计并打印 `dropped=[...]`。测试 SubmissionSanitize.test.ts:84-94 的全坏用例只断言 sources 被保留，未断言 dropped。",
+      "failureScenario": "候选所有手写来源都是台账外的坏路径：实际一条未丢，日志却写 `dropped=[Never/Existed/zzz.ts:1]` 且 evidence_sanitized 计数加一。真机复盘按日志判断「净化丢弃了证据导致拒绝」，与实际（原样交门禁拒绝）相反；同一来源同时出现在 sources 与 sourceRefs 时还会重复记两次。",
+      "suggestedFix": "sanitizeList 内用局部 droppedHere 数组，只有 kept.length > 0 时才并入外层 dropped；全丢回退时改记一个 `retainedUnresolved` 清单（或在日志中单独标注）。补断言。SubmissionSanitizeResult 是内部类型，若新增字段不影响公开面。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U16-F10",
+      "file": "src/tools/runtime/handlers/submitEvidenceExpansion.ts",
+      "line": 465,
+      "severity": "low",
+      "category": "correctness",
+      "title": "引用推断先取子串匹配前 5 条再做精确过滤，且总取最早条目，可能漏掉精确文件或选中过期/无区间条目",
+      "evidence": "465: `const hit = ledger.searchByFile(filePart, 5).find((entry) => entry.file === filePart);`。EvidenceLedgerStore.searchByFile 用 `entry.file?.toLowerCase().includes(needle)` 按采集序返回至多 limit 条。",
+      "failureScenario": "手写来源 `src/app.ts`，台账先采集了 `src/app.tsx`、`packages/web/src/app.ts` 等 5 条子串命中，精确条目排在第 6 条之后 → 推断为空，候选被 EVIDENCE_REFS_REQUIRED 拒绝。或同一文件先被 search（file-only）后被 read（带区间）、或文件在 run 中途变更后被重读：推断选中最早条目，展开得到 search 命中行标签而非引用区间，或因旧哈希判 EVIDENCE_STALE 拒绝，尽管台账里有新鲜条目。",
+      "suggestedFix": "调用 searchByFile 时不设小上限（或用 stats().entries），先精确过滤再选择：优先最新的带区间条目，其次最新的 file-only 条目。不改导出签名。",
+      "confidence": "medium",
+      "scope": "local"
+    },
+    {
+      "id": "U16-F11",
+      "file": "src/tools/runtime/handlers/terminal.ts",
+      "line": 459,
+      "severity": "low",
+      "category": "observability",
+      "title": "压缩器异常与审计 sink 异常被空 catch 吞掉，没有日志或诊断",
+      "evidence": "459-461: `} catch { // compressor 失败，返回清理后的原始输出 }`；439-441: `} catch { // Audit failures must not alter the terminal tool result. }`。文件头 7 行写「OutputCompressor 压缩 → token budget 截断」，但截断实际由 router.enforceOutputLimit 完成。",
+      "failureScenario": "宿主 OutputCompressor 对某类输出持续抛错时，terminal 结果悄悄退回未压缩原文（再被 router 硬截断到 4000 token），模型看到的是被截掉关键尾部的原始日志而不是结构化摘要，没有任何日志说明发生了降级；审计 sink 写失败时生产审计静默丢条目。违反「任何 fallback/降级/跳过必须有可定位的日志或诊断事件」规则。",
+      "suggestedFix": "两处改为 `catch (err: unknown)`，压缩失败时在结果 _meta.diagnosticWarnings 加 `terminal_compressor_failed`（含错误消息），审计失败时用 Logger warn 记录 `[terminal] audit sink failed`（只记哈希与错误，不记命令原文）；文件头注释改为说明截断由 router 负责。不改公开面。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U16-F12",
+      "file": "src/tools/runtime/handlers/terminalSafety.ts",
+      "line": 262,
+      "severity": "low",
+      "category": "security",
+      "title": "allowlist 只比较 bin 的 basename，路径限定的任意可执行文件只要同名即放行",
+      "evidence": "262-265: `const [rawBin, ...args] = words.words; const bin = path.basename(rawBin ?? '').toLowerCase(); const allowedBins = new Set(...); if (!bin || !allowedBins.has(bin)) {`。实测 `./tools/git log`、`/tmp/x/cat a` 返回 {safe:true}。",
+      "failureScenario": "被分析仓库自带 `scripts/git` 或 `bin/cat` 之类同名脚本（或经 U16-F1/F4 写入的文件），Evolution 中执行 `./scripts/git log` 会运行该脚本而非系统 git，绕过 git 子命令只读约束。",
+      "suggestedFix": "allowlist 模式下拒绝含路径分隔符的 rawBin（只允许裸命令名，由 PATH 解析），或仅允许 `node_modules/.bin/` 前缀。补测试。不改导出。",
+      "confidence": "medium",
+      "scope": "local"
+    },
+    {
+      "id": "U16-F13",
+      "file": "src/tools/runtime/handlers/terminalSafety.ts",
+      "line": 60,
+      "severity": "low",
+      "category": "doc-drift",
+      "title": "原始正则预检把任意位置的 su/sudo/dd 等单词当作执行，与注释所称只检查命令位置矛盾，误拦取证命令",
+      "evidence": "60: `pattern: /(^|[\\s;&|()])[\"']?(sudo|su)[\"']?(?=$|[\\s;&|()])/im,`；66: `(dd|mkfs|shutdown|reboot|halt|passwd|killall)`；119 注释：`仅命令位置及已知 wrapper 链有执行身份；cat ./docs/sudo 等普通参数不是可执行文件。`。实测 `rg -n sudo src`、`ls dd`、`git log --grep su` 都被 shell-privilege-escalation / shell-destructive-bin 拦截。",
+      "failureScenario": "分析安全相关代码时模型执行 `rg -n sudo src` 或 `git log --author su` 取证，被当作提权命令拦截，返回「Privilege escalation commands are blocked」误导模型；注释给人「参数位置不会被拦」的错误预期。",
+      "suggestedFix": "在 U16-F2 的 wrapper 解包补齐后，把 sudo/su/dd 等可执行文件判定交给 token 级检查，正则预检只保留 token 化无法表达的模式（curl|sh、fork bomb、rm -rf 合并旗标）；或保持现状但修正 119 行注释，明确正则预检会误拦参数中的同名单词。不改导出。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U16-F14",
+      "file": "src/tools/runtime/handlers/terminal.ts",
+      "line": 281,
+      "severity": "low",
+      "category": "repo-rule",
+      "title": "降级分支 catch 用类型断言代替类型守卫，exitCode 可能是字符串；执行器返回值也未归一化",
+      "evidence": "281: `const e = err as { code?: number; stdout?: string; stderr?: string; killed?: boolean };`；285: `exitCode: e.code ?? 1`。Node 子进程错误的 code 可以是 'ENOENT'、'ERR_OUT_OF_RANGE' 等字符串。250-262 对 executor.exec 返回的 stdout/stderr/exitCode 直接使用，只归一化了 diagnostics。",
+      "failureScenario": "显式许可无沙箱时 cwd 在执行前被删除，exec 回调错误 code='ENOENT'，exitCode 变成字符串，输出 `[exit ENOENT]` 且类型声明为 number；另一个宿主执行器若返回 `stdout: undefined` 或 `exitCode: '0'`，137 分支的 stripAnsi 抛错被外层 catch 报成「Executor threw after invocation」，或 `exitCode === 0` 判失败，掩盖真实原因。违反「catch (err: unknown) + 类型守卫」与「宿主事件先归一化」规则。",
+      "suggestedFix": "降级分支用守卫读取：`typeof e.code === 'number' ? e.code : 1`，字符串 code 放入 diagnostics；对执行器结果做 `typeof stdout === 'string' ? stdout : ''`、`Number.isInteger(exitCode) ? exitCode : 1` 归一化，并在归一化发生时加诊断警告。不改公开面。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U16-F15",
+      "file": "src/tools/runtime/handlers/submitEvidenceExpansion.ts",
+      "line": 435,
+      "severity": "low",
+      "category": "doc-drift",
+      "title": "buildEvidenceCandidatesHint 的文档注释错位到 inferEvidenceRefsFromSources 之前，成为悬空注释",
+      "evidence": "435-438: `/** INSUFFICIENT_EVIDENCE 拒绝反馈增强（E5）：告诉模型台账里真实可引用的 distinct 文件 ... */` 紧接 439-444 另一个 `/** 拒收治理 ... */`，随后是 445 `export function inferEvidenceRefsFromSources`；476 `export function buildEvidenceCandidatesHint` 本身没有注释。",
+      "failureScenario": "IDE/TS 只把紧邻的 439 注释挂到 inferEvidenceRefsFromSources，435 注释成为孤立块；阅读者会误以为 inferEvidenceRefsFromSources 负责 INSUFFICIENT_EVIDENCE 反馈，真正的提示构造函数无说明。",
+      "suggestedFix": "把 435-438 注释移到 476 行 buildEvidenceCandidatesHint 之前。纯注释调整，不影响任何行为。",
+      "confidence": "high",
+      "scope": "local"
+    }
+  ],
+  "crossFileNotes": [
+    "allowlist 被检查两次：src/agent/runtime/toolPipeline/accessGates.ts:160-169 按 loopCtx.capabilities 的 commandAllowlist 检查，terminal.ts:86-96 按 router 注入的 ctx.commandAllowlist 再检查。双层防御本身合理，但两处错误消息不同（accessGates 只给 reason，terminal 给 reason+rule），且 U16-F1/F4 的绕过同时穿透两层，修复只需在 terminalSafety.ts 一处完成。",
+    "宿主 ../Alembic/lib/tools/ToolContextFactory.ts 的 SandboxExecutorBridge 固定使用 `filesystem: 'project-write'` 并把完整 process.env（含 provider API key）传入沙箱，没有读取 capability 的 `intent: { filesystem: 'read-only' }`。因此 Evolution 的只读意图只靠 terminalSafety 的 allowlist 实现；若宿主按 intent 选择 read-only profile，U16-F1/F4 的影响会降到很低。这一项属于宿主（cross-repo），需单独确认，不应在 Agent 侧擅自处理。",
+    "knowledge/authoring.ts 的执行顺序是 expandEvidenceRefsForSubmit → inferEvidenceRefsFromSources（精确文件匹配）→ sanitizeSubmissionEvidence（basename 矫正）。推断先于矫正，导致漏仓库前缀的手写来源无法推断出 evidenceRefs，被 EVIDENCE_REFS_REQUIRED 拒绝，即使随后的 sanitize 能唯一矫正这些路径。调整顺序属于 authoring.ts 所在单元，且涉及 2026-07-05 拒收治理策略，需要编排负责人决定。",
+    "submitEvidenceExpansion.ts 的 REPAIRABLE_STYLE_CODES 与 Core styleWaiver.ts 的 SOFT_VIOLATION_CODES 是两个不同集合：前者包含 Core 视为硬规则的 GRAPH_REF_INVALID，不包含 STAGE3_MARKDOWN_NEEDS_CODE_OR_FILEREF、STAGE3_CORECODE_INCOMPLETE 和 *_NON_ENGLISH。上一轮台账已记录「Agent 拥有修复预算与编排、不复制 Core 谓词」，属于有意设计，但两个集合的差异没有在代码中说明，建议在常量旁写明差异理由。",
+    "terminalSafety.ts 导出的 DENIED_BINS、detectDangerousShellPayload、containsShellMeta 在 src/test 中没有外部消费者，也不在公开 API 签名清单中，可以去掉 export 收窄模块面（低优先级）。",
+    "terminal.ts 的 137 状态映射（不把 137 推断为超时）是 R03 记录的有意决定；宿主 SandboxExecutor 对超时、取消和输出配额超限都返回 137，因此生产中超时被报告为 interrupted/unknown-termination。如需区分超时，需要宿主在 diagnostics 中报告杀进程原因（cross-repo），不应在 Agent 侧按耗时猜测。"
+  ]
+}

@@ -1,0 +1,212 @@
+{
+  "unitId": "U10",
+  "moduleSummary": "U10 覆盖 tools kernel 的结果信封契约（result.ts）、路由服务 seam（routing.ts）、schema/selection 类型（toolSchema.ts）、动作授权快照与集合运算（toolSelection.ts），以及 tools/workflow 下的 WorkflowRegistry。toolSchema.ts 与 toolSelection.ts 语义自洽、与 router/catalog/AgentRuntime 调用方一致，未发现逻辑错误。主要问题集中在 result.ts：其 4096 节点“显示”预算被 ToolRouterAdapter 当作规范化步骤，直接改写内部信封的 structuredContent，大结构化结果被静默掏空成 {} 但状态仍为 success；D23 普通输出禁用字段规则在所有带 structuredContent 的生产路径上都不生效，而在生效的纯文本路径上会按任意深度删掉正常的 message/success 业务字段。routing.ts 两个 helper 与 WorkflowRegistry 在本仓与宿主中都没有真实调用方（宿主只注册 workflowRegistry 单例、从不解析），属于公开面收窄决定②的范围。",
+  "files": [
+    {
+      "path": "src/tools/kernel/result.ts",
+      "lines": 446,
+      "readCompletely": true,
+      "responsibility": "拥有对外稳定的 ToolResultEnvelope 七态结果信封、诊断、信任、产物与资源引用类型，以及普通输出投影（D23 禁用字段删除、诊断摘要、失败分类复制、不可序列化值降级显示）。它不负责执行、状态判定或重试，也不负责把 handler 的 ToolResult 转成信封（这一步在 ToolRouterAdapter 里）。",
+      "interface": [
+        { "name": "ToolResultStatus", "kind": "type", "contract": "七态联合：success/partial/error/blocked/aborted/timeout/needs-confirmation；宿主 tool-envelope-response.ts 按它映射 HTTP 状态码。" },
+        { "name": "TOOL_RESULT_FORBIDDEN_ORDINARY_OUTPUT_FIELDS", "kind": "const (frozen array)", "contract": "D23 普通输出禁用字段。不含点的条目按键名匹配任意深度（数组元素不计入路径），含点的条目（data.result）按从根开始的点路径匹配。公开冻结面的一部分，AgentInterfaceContract 再导出。" },
+        { "name": "ToolResultTrust / ToolArtifactRef / ToolResourceRef / ToolResultCacheInfo / ToolResultDiagnostics", "kind": "interface", "contract": "信封各组成部分的结构；isToolResultEnvelope（presenter.ts）按同一结构做运行时校验。" },
+        { "name": "ToolResultEnvelope<T>", "kind": "interface", "contract": "内部与宿主共用的结果信封，ok 与 status 并存（ok:true 也可以是 partial/timeout）；diagnostics、trust 必填。" },
+        { "name": "ToolResultDiagnosticSummary / ToolResultFailureTaxonomy / ToolResultOrdinaryOutput<T> / ToolResultOrdinaryOutputProjectionOptions", "kind": "interface", "contract": "普通输出形状：不含 diagnostics 和 trust，只带诊断摘要；failureTaxonomy 只能由调用方显式传入，不会从信封推断。" },
+        { "name": "projectToolResultOrdinaryOutput(envelope, options?)", "kind": "function", "contract": "输入信封与可选 forbiddenFields/failureTaxonomy；输出新的普通输出对象，不改原信封。不抛错：循环、accessor、自有 toJSON、BigInt、非有限数、深度超过 64、超过 4096 节点都换成固定占位串或被截断，并记 TOOL_RESULT_DISPLAY_* 警告码，summary.degraded=true。text 只有能 JSON.parse 时才清理并重新序列化，否则原样返回。泛型 T 不传到返回类型（返回 ToolResultOrdinaryOutput<unknown>）。" }
+      ],
+      "consumers": [
+        "src/tools/runtime/adapter/ToolRouterAdapter.ts:261（forbiddenFields:[] 调用，把投影结果写回内部信封的 structuredContent 和 text，用作 JSON 安全化步骤）",
+        "src/tools/kernel/presenter.ts:10（presentToolResult 取投影 text；在 src 和宿主中都没有调用方）",
+        "src/agent/runtime/toolPipeline/runtimeBridge.ts:24-29（只在没有 structuredContent 时返回默认投影，否则直接返回原始 structuredContent 给工具循环）",
+        "src/agent/tasks/AgentTaskHandlers.ts:365-369（任务工具结果，取舍逻辑同上）",
+        "src/agent/runtime/AgentInterfaceContract.ts:9/53/82/122/385（再导出禁用字段，并引用 ToolResultFailureTaxonomy 类型）",
+        "src/agent/runtime/{DiagnosticsCollector,MessageAdapter,toolReceipt,PcvNodeEvidenceRecorder,forcedSummary,AgentRuntimeTypes}.ts、src/agent/memory/ActiveContext.ts、src/agent/runtime/toolPipeline/duplicateCache.ts、src/tools/kernel/{request,context,registry}.ts（只用信封和状态类型）",
+        "../Alembic/lib/http/utils/tool-envelope-response.ts（ToolResultEnvelope/ToolResultStatus → HTTP 状态码，并把整个信封作为响应体）",
+        "../Alembic/lib/http/utils/dashboard-operation.ts（宿主自己构造 ToolResultEnvelope/Diagnostics/Trust）",
+        "../Alembic/lib/http/routes/ai.ts:139,624,696（toolRouter.execute 返回类型；/agent/tool 和 /agent/task 直接把信封返回给 HTTP 客户端）"
+      ],
+      "dependencies": ["无运行时依赖；只用语言内建（JSON、Object、Date.prototype）"],
+      "failureHandling": "投影按“显示不改执行真值”设计：内部 try/catch（catch (err: unknown) + void err）把异常换成固定占位串加警告码，不把宿主异常文本外泄。没有取消和超时语义。问题在于节点预算截断是静默的：对象和数组被截短后没有任何带内标记，只有 diagnostics 里的 TOOL_RESULT_DISPLAY_LIMIT 警告，status 不变（见 U10-F1）。",
+      "testCoverage": "test/tool-system.test.ts 的 describe('tool result ordinary output')（约 934 行起）覆盖：JSON 文本清理、禁用字段（collectObjectKeys 递归断言）、全部分支状态、D23 taxonomy、receipt 的 getter/toJSON/__proto__、循环/bigint/超深/超宽（11000 项）/抛错 toJSON/accessor、原生 Date。缺口：(1) 没有测试覆盖“读类工具的大结构化结果超出预算后，规范 structuredContent 被掏空但 status 仍为 success”这一调用方语义；超宽用例反而把 success+degraded 固化成了预期；(2) 没有测试默认投影下嵌套 message/success 业务字段（例如 recipeAuthoringGate 的 violation.message）会被删除；(3) 没有覆盖 NaN/Infinity 变成字符串占位、而不是 JSON 的 null。",
+      "layerFit": "放在 tools/kernel 合适（tools → shared 无依赖）。但这个“显示投影”函数同时被 adapter 当成规范化步骤使用，显示预算和规范数据的规范化挤在同一个入口里，职责有混淆（见 U10-F1）。",
+      "verdict": "needs-fix"
+    },
+    {
+      "path": "src/tools/kernel/routing.ts",
+      "lines": 34,
+      "readCompletely": true,
+      "responsibility": "为 ToolCallContext.serviceContracts.toolRouting 这个 seam 提供包装（create）和读取（resolve）helper，并用鸭子类型检查 ToolRouterContract（必须有 execute、executeChildCall、explain 三个方法）。不负责路由执行本身。",
+      "interface": [
+        { "name": "createToolRoutingServiceContract(toolRouter)", "kind": "function", "contract": "传入的 router 为假值时归一成 null，返回 { toolRouter }；不做校验，不抛错。" },
+        { "name": "resolveToolRouterFromContext(context)", "kind": "function", "contract": "读取 context.serviceContracts?.toolRouting?.toolRouter，三个方法都是函数时返回，否则返回 null；不回落到 service locator。getter 抛的异常会原样传出。" }
+      ],
+      "consumers": [
+        "src/tools/index.ts:10 与 src/tools/kernel/index.ts（只做再导出，最终进入根子路径 '.' 的公开冻结面）",
+        "src 内没有调用方；../Alembic/lib 与 ../Alembic/bin 也没有调用方；src 和宿主中没有任何代码写 serviceContracts.toolRouting"
+      ],
+      "dependencies": ["./context.js（ToolCallContext、ToolRoutingServiceContract 类型）", "./request.js（ToolRouterContract 类型）"],
+      "failureHandling": "解析失败返回 null，没有日志；由于没有调用方，目前没有实际影响。",
+      "testCoverage": "test/ 中没有任何用例覆盖这两个函数。",
+      "layerFit": "放在 kernel 合适，但是一个没有生产者也没有消费者的 seam helper。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/tools/kernel/toolSchema.ts",
+      "lines": 37,
+      "readCompletely": true,
+      "responsibility": "只包含类型：模型可见的 schema 投影、selection 和 action allowlist 语义、schema 查询入参与结果，以及 ToolSchemaQueryPort 端口。不含运行时实现。",
+      "interface": [
+        { "name": "ToolSchemaProjection", "kind": "interface", "contract": "name/description/parameters 必填，并带 [key:string]: unknown 扩展索引，允许保留宿主扩展字段。" },
+        { "name": "ToolActionAllowlist", "kind": "type", "contract": "缺键=未选；键值为 null/undefined=该工具全部动作；[]=禁用该工具。" },
+        { "name": "ToolSelection", "kind": "type", "contract": "顶层 null/undefined=不限制；string[]=按 id 选择；allowlist=按动作选择；显式空数组或空对象=一个都不选。" },
+        { "name": "ToolSchemaQuery", "kind": "interface", "contract": "selection/model/apiModelId（由路由方解析，catalog 不猜 provider 分隔符）/mode(full|mixed|lightweight)/firstRound/runtime。" },
+        { "name": "ToolSchemaQueryResult", "kind": "interface", "contract": "schemas、与之同一次投影得到的完整 allowedTools，以及可选的 unavailable 原因。" },
+        { "name": "ToolSchemaQueryPort", "kind": "interface", "contract": "querySchemas(query?) 同步返回 ToolSchemaQueryResult；结果可见不代表执行时免检。" }
+      ],
+      "consumers": [
+        "src/tools/catalog/CapabilityCatalog.ts:9-20（实现 ToolSchemaQueryPort）",
+        "src/tools/catalog/schemaQuery.ts:10（查询归一与宿主结果校验）",
+        "src/tools/catalog/UnifiedToolCatalog.ts:30（full/lightweight/mixed 投影，apiModelId 用于匹配模型覆盖）",
+        "src/tools/runtime/adapter/RuntimeCapabilityCatalog.ts:18-27（实现端口）",
+        "src/tools/runtime/{selection,registry,router,index}.ts、src/tools/runtime/toolsets/RuntimeCapability.ts、src/tools/catalog/CapabilityManifest.ts（类型与再导出）",
+        "src/agent/runtime/AgentRuntime.ts:46,2214-2240（构造 mixed 查询，apiModelId 取 modelRef 冒号之后的部分）",
+        "src/agent/runtime/SystemPromptBuilder.ts:16（allowedTools 用于提示不可用工具）",
+        "../Alembic/lib/http/routes/ai.ts:10,720-726（ToolSchemaQueryPort['querySchemas']，用 {runtime:{}} 列出能力）"
+      ],
+      "dependencies": ["./availability.js（ToolUnavailableReason 类型）", "./context.js（ToolRuntimeCallContext 类型）"],
+      "failureHandling": "纯类型文件，没有运行时行为。",
+      "testCoverage": "test/tool-schema-projection.test.ts（selection 语义矩阵、交集、旧端口兼容）与 test/tool-availability.test.ts 间接覆盖。",
+      "layerFit": "合适；kernel/index.ts 只导出类型，runtime/index.ts 和 CapabilityManifest 各自再导出一份。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/tools/kernel/toolSelection.ts",
+      "lines": 151,
+      "readCompletely": true,
+      "responsibility": "动作授权的单点读取快照，以及选择、归一、准入、求交四个纯函数。负责“读一次再校验”（防 getter 二次读取）、键的可枚举性语义（enumerable 用于目录，own 用于准入）和 null/[] 语义。不负责日志和诊断，也不负责宿主可用性判断（在 runtime/selection.ts）。",
+      "interface": [
+        { "name": "isToolStringList(value)", "kind": "function", "contract": "必须是数组且每一项（包括 hole 读出的 undefined）都是 string。" },
+        { "name": "snapshotToolActionAllowlist(value, keys='enumerable'|'own')", "kind": "function", "contract": "传入非数组对象时，返回冻结快照：每个值只读一次，数组被复制并冻结，保留 null/undefined 和 []，保留键的可枚举性与原顺序；形状非法时返回 null，不抛错。" },
+        { "name": "snapshotToolSelection(selection)", "kind": "function", "contract": "null/undefined 原样返回；字符串数组返回冻结副本；对象返回 allowlist 快照；其他情况抛 Error('Invalid tool selection: ...')。" },
+        { "name": "selectToolActions(selection, registeredTools)", "kind": "function", "contract": "按注册 id 产出完整 allowlist：id 列表选中的项和不限制的项都给 null（全部动作），allowlist 中的 [] 项被剔除，动作去重并冻结；未注册的 id 静默丢弃。selection 非法时抛错。" },
+        { "name": "normalizeToolActions(selection, availableActions)", "kind": "function", "contract": "与真实注册动作求交；null 展开为全部注册动作；结果为空的工具不进入返回值。" },
+        { "name": "isToolActionAllowed(allowlist, tool, action?)", "kind": "function", "contract": "用 own 快照加 hasOwn 判断；allowlist 非法、缺键或 [] 一律返回 false；不传 action 时只问该工具是否至少有一个可用动作。" },
+        { "name": "intersectToolActions(left, right)", "kind": "function", "contract": "left 用 enumerable 读、right 用 own 读；任一方缺键即排除；null 与另一方求交得另一方；结果为空则剔除。任一输入非法时抛 Error('Invalid tool action allowlist')。" }
+      ],
+      "consumers": [
+        "src/tools/runtime/router.ts:23-28,163-178（#selection：先做 capability 与 stage 的 own 快照，再求交）",
+        "src/tools/runtime/selection.ts:5-9,28,63,178-193（宿主可用性快照、按注册动作归一、准入）",
+        "src/tools/catalog/schemaQuery.ts:11-16,86,166-190,202（查询前固定 selection、与宿主动作求交、校验端口结果）",
+        "src/tools/catalog/CapabilityCatalog.ts:12,77（静态目录选择）",
+        "src/tools/runtime/toolsets/RuntimeCapability.ts:11、src/tools/runtime/adapter/RuntimeCapabilityCatalog.ts:21（归一与准入）",
+        "src/agent/runtime/AgentRuntime.ts:47,2176（校验 capability 的 allowedTools）",
+        "src/agent/runtime/toolPipeline/accessGates.ts:5,184（执行前的动作准入）",
+        "src/agent/runtime/SystemPromptBuilder.ts:17,241（判断整个工具是否不可用）",
+        "宿主没有直接使用（这些 helper 只从模块直接导出，不经 kernel barrel，也不在公开面中）"
+      ],
+      "dependencies": ["./toolSchema.js（ToolActionAllowlist、ToolSelection 类型）"],
+      "failureHandling": "形状非法时，snapshotToolActionAllowlist 返回 null，isToolActionAllowed 返回 false（失败即拒绝），snapshotToolSelection 与 intersectToolActions 抛出 Error 实例。纯函数，不打日志；诊断由调用方负责（router 抛错，AgentRuntime 记录 stage toolset）。",
+      "testCoverage": "test/tool-schema-projection.test.ts 直接测了 intersectToolActions/isToolActionAllowed（约 53-64 行），并通过 RuntimeCapabilityCatalog/generateLightweightSchemas 间接覆盖选择和归一矩阵；test/tool-availability.test.ts 覆盖隐藏键与隐藏动作掩码。缺口：snapshotToolSelection 的抛错分支（第 57 行）和 intersectToolActions 的非法输入分支没有断言；normalizeToolActions 对“注册动作为空”的工具剔除没有直接用例（见 U10-F5）。",
+      "layerFit": "合适：纯 tools 层，没有越层依赖，且不进入公开面。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/tools/workflow/WorkflowRegistry.ts",
+      "lines": 53,
+      "readCompletely": true,
+      "responsibility": "进程内的 workflow 定义注册表，按 id 增删查列（Map 存储，注册时浅复制并给 parameters 默认 {}）。没有执行入口，也不调用 handler。",
+      "interface": [
+        { "name": "WorkflowHandlerContext", "kind": "interface", "contract": "toolCallContext 必填，toolRouter 可选。" },
+        { "name": "WorkflowHandler", "kind": "type", "contract": "(params, context) => Promise<unknown>。" },
+        { "name": "WorkflowDefinition", "kind": "interface", "contract": "id/description/parameters?/handler。" },
+        { "name": "WorkflowRegistry", "kind": "class", "contract": "register：id 为空或重复时抛 Error，不校验 handler 是否为函数；unregister 返回 boolean；get 返回定义或 null；has；list 返回内部存储对象的数组（引用可变）。也有 default export。" }
+      ],
+      "consumers": [
+        "src/tools/index.ts:13（再导出，进入根子路径 '.' 的公开冻结面：WorkflowRegistry class）",
+        "../Alembic/lib/injection/modules/AgentModule.ts:8,83（注册 DI 单例 'workflowRegistry'；在 Alembic 全仓（不含 node_modules/dist）中没有任何 get('workflowRegistry') 或其他解析点）",
+        "src 内没有任何 register/get 调用"
+      ],
+      "dependencies": ["#tools/kernel/index.js（ToolCallContext、ToolRouterContract 类型）"],
+      "failureHandling": "只在注册非法时同步抛 Error；没有执行，因此不涉及取消或超时。",
+      "testCoverage": "test/ 中没有任何用例。",
+      "layerFit": "放在 tools 层没有越层，但它是一个没有执行入口、没有注册者、也没有消费者的空注册表，与仓库规则“不做空壳接口”相冲突。",
+      "verdict": "minor-issues"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U10-F1",
+      "file": "src/tools/kernel/result.ts",
+      "line": 289,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "4096 节点“显示预算”被 adapter 用来改写规范 structuredContent，大结果被静默掏空成 {}，但 status 仍为 success",
+      "evidence": "result.ts:289 `remaining: 4096,`；:364-366 `if (state.remaining <= 0) { state.warningCodes.add('TOOL_RESULT_DISPLAY_LIMIT'); break; }`；:310 的注释称“显示投影不是业务执行”。但 ToolRouterAdapter.ts:261-262 `const display = projectToolResultOrdinaryOutput(envelope, { forbiddenFields: [] }); envelope.structuredContent = display.structuredContent;`，status 仍取 `result._meta?.resultStatus ?? (result.ok ? 'success' : 'error')`。runtimeBridge.ts:24-27 和 AgentTaskHandlers.ts:365-367 把这份 structuredContent 原样交给工具循环或任务；宿主 tool-envelope-response.ts 以 200 返回整个信封。ledger r03-result-boundary-verification.json 写明，4096 是为了让测试中的普通 JSON 低于 100000 字符而从 10000 下调的。",
+      "failureScenario": "已用本地探针复现（直接调用当前 result.ts）：某个工具返回 {items: 500 个各含 10 个字段的对象, total: 500}，经 adapter 归一后 items 仍有 500 项，但其中 140 项变成 {}、1 项缺字段，total 仍是 500，警告码只有 TOOL_RESULT_DISPLAY_LIMIT。router 的 enforceOutputLimit 只截断字符串结果，对结构化数据没有任何上限，所以这里就是唯一的截断点。影响路径：(1) Agent 循环里，模型拿到的是一组空对象，没有任何带内提示说明“已截断”，可能把空对象当成真实数据去推理；(2) 宿主的 /api/v1/ai/agent/tool 以 HTTP 200 和 status:'success' 把残缺数据返回给 Dashboard；(3) AgentTaskHandlers.invokeTaskTool 只检查 status==='success'，会把残缺的 violations/similar 列表当成完整结果，例如 violationCount 与 violations 实际条数对不上。",
+      "suggestedFix": "把“JSON 安全化”（循环、accessor、toJSON、BigInt、Date）和“显示预算”拆开：给 projectToolResultOrdinaryOutput 增加一个可选的预算参数（例如 nodeBudget，默认仍为 4096），ToolRouterAdapter 在规范化步骤传入不限预算，只在真正面向显示的 text 投影上保留 4096。如果必须保留上限，就在被截断的位置写入带内标记（例如数组末尾追加 '[N items omitted: display limit]'），并让 adapter 在出现 DISPLAY_LIMIT 时把 'success' 降为 'partial'。前一种做法只新增一个可选的类型字段，公开函数签名保持兼容，但宿主 HTTP 响应会变成携带完整数据；后一种会改变宿主可见的 status 和 HTTP 状态码（206），需要宿主确认。",
+      "confidence": "high",
+      "scope": "cross-layer"
+    },
+    {
+      "id": "U10-F2",
+      "file": "src/tools/kernel/result.ts",
+      "line": 178,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "D23 普通输出禁用字段规则在带 structuredContent 的生产路径上都不生效；在生效的纯文本路径上又按任意深度删除业务字段",
+      "evidence": "result.ts:178 `const forbiddenFields = options.forbiddenFields ?? TOOL_RESULT_FORBIDDEN_ORDINARY_OUTPUT_FIELDS;`；:285 `const forbiddenKeys = new Set(forbiddenFields.filter((field) => !field.includes('.')));`；:360 `if (!array && (forbiddenKeys.has(key) || forbiddenPaths.has(dottedPath)))` 在任意深度都按键名删除 success/message/errorCode。生产调用方中：ToolRouterAdapter.ts:261 显式传 `forbiddenFields: []`；runtimeBridge.ts:25-27 与 AgentTaskHandlers.ts:366-367 在 `structuredContent !== undefined` 时直接返回原始 payload；presenter.ts:9 的 presentToolResult 在 src 和宿主中都没有调用方；宿主 tool-envelope-response.ts 把整个信封返回给客户端。AgentInterfaceContract.ts:121-126 却把这份列表声明为 D23 普通输出策略。",
+      "failureScenario": "(a) 不生效：宿主注入的知识或 MCP 工具返回 {id, threadId, reasoningContent, rawProviderResponse}，这些字段会进入模型上下文，并经 /agent/tool 原样回给 HTTP 客户端，D23 声明的“普通输出不含 threadId/reasoning/raw provider 字段”在实际出口上没有执行。(b) 误删：一个没有 structuredContent 的失败信封，如果 text 是 JSON（例如宿主转发的 '{\"error\":{\"code\":403,\"message\":\"permission denied\"}}'），runtimeBridge 走默认投影后 text 变成 '{\"error\":{\"code\":403}}'，模型看不到失败原因。同样，如果以后有调用方对 recipeAuthoringGate 的 {violation:{code, message, nextAction}} 结果使用 presentToolResult，violation.message 会被删掉。",
+      "suggestedFix": "先明确 D23 的语义：如果它针对的是旧信封的顶层字段（success/errorCode/message/data.result），就把这几项改成只在根路径匹配（例如 '$.success'），而把 apiKey/hostCredential/threadId/reasoning*/raw* 这类秘密字段保留为任意深度匹配。然后在真实出口执行这条规则：runtimeBridge 返回给模型之前，以及宿主 HTTP 出口。前者只改模块内部行为；后者会改变宿主可见的响应体，并影响 AgentInterfaceContract 的 D23 声明，需要宿主侧（cross-repo）确认。如果决定 D23 只适用于纯文本信封，就应修改 AgentInterfaceContract 的注释和测试，说明结构化结果不受该规则约束。",
+      "confidence": "high",
+      "scope": "cross-layer"
+    },
+    {
+      "id": "U10-F3",
+      "file": "src/tools/workflow/WorkflowRegistry.ts",
+      "line": 20,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "WorkflowRegistry 端到端都没有使用：本仓没有注册者也没有执行入口，宿主只注册单例、从不解析",
+      "evidence": "WorkflowRegistry.ts:20-51 只有 register/unregister/get/has/list，没有任何执行方法；src 中除 src/tools/index.ts:13 的再导出外没有引用。宿主 ../Alembic/lib/injection/modules/AgentModule.ts:83 `c.singleton('workflowRegistry', () => new WorkflowRegistry());`，但 Alembic 全仓（不含 node_modules/dist）没有任何读取 'workflowRegistry' 的地方。test/ 中没有用例。",
+      "failureScenario": "目前没有运行时错误，但存在两个问题：宿主每次装配都会构造一个永远为空的注册表；公开面上冻结了一个看起来可用、实际上没有执行链的 class 和类型。以后如果有调用方往里注册 workflow，会以为某处会执行它，但仓内没有任何执行或权限链路。另外 list() 返回内部存储对象的引用，调用方可以就地修改已注册的定义；register 也不校验 handler 是否为函数。",
+      "suggestedFix": "依赖待决事项②（公开面收窄）：如果决定收窄，就从 src/tools/index.ts 与 config/agent-public-api-signatures.json 中移除 WorkflowRegistry（属于 public-api 变更），并由宿主窗口删除 AgentModule.ts:83 的单例注册（cross-repo）。如果决定保留，就需要补上真实的执行入口（经 ToolRouterContract 执行、带取消和超时）以及单元测试，并让 list() 返回副本、register 校验 handler 类型。在决定之前不要擅自删除。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U10-F4",
+      "file": "src/tools/kernel/routing.ts",
+      "line": 10,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "createToolRoutingServiceContract/resolveToolRouterFromContext 没有生产者也没有消费者，serviceContracts.toolRouting 这个 seam 是空的",
+      "evidence": "routing.ts:10-24 定义了两个 helper；在 src、../Alembic/lib、../Alembic/bin 中用 rg 搜索 createToolRoutingServiceContract、resolveToolRouterFromContext 和 toolRouting，只命中 routing.ts 本身、context.ts:64 的类型声明和公开签名 config/agent-public-api-signatures.json:442,602。handler.ts:68 只是把 serviceContracts 透传下去，没有任何代码写入它。test/ 中没有用例。上一轮 ledger 也记录为“无本仓生产 helper 调用；保留，明确 deferred”。",
+      "failureScenario": "目前没有运行时影响。风险在于契约漂移：isToolRouterContract 要求 executeChildCall 存在，而 ToolRouterAdapter.executeChildCall 只是委托给 execute。下一个想通过 context 取 router 的调用方会发现 serviceContracts 从来没有被填充，resolve 永远返回 null，而且没有任何日志说明原因。",
+      "suggestedFix": "依赖待决事项②（公开面收窄）：如果收窄，就连同 context.ts 中的 ToolRoutingServiceContract 和 ToolServiceContracts.toolRouting 一起移除，并同步更新公开签名（public-api 变更，宿主未使用）。如果保留，至少补一条单元测试，并在 resolve 返回 null 时让调用方能区分“未配置”和“形状不符”。在决定之前保持现状。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U10-F5",
+      "file": "src/tools/kernel/toolSelection.ts",
+      "line": 57,
+      "severity": "low",
+      "category": "test-gap",
+      "title": "selection 快照与求交的非法输入分支没有直接测试",
+      "evidence": "toolSelection.ts:57 `throw new Error('Invalid tool selection: expected tool ids or an action allowlist');` 与 :125-131 的两处 `throw new Error('Invalid tool action allowlist');`；在 test/ 中 rg 'Invalid tool selection' 和 'Invalid tool action allowlist' 都没有命中（只有 'Invalid capability action allowlist' 被断言）。",
+      "failureScenario": "公开的 UnifiedToolCatalog.toToolSchemas(ids) 或 querySchemas({selection}) 收到 ['code', 1] 或 {code: 'all'} 这类输入时，应当以 Error 失败而不是放宽授权。如果以后有人把 snapshotToolSelection 改成返回 null 或宽松处理，导致非法 selection 落入“不限制”分支（顶层 null 的语义），现有测试不会失败，授权会被静默放宽。",
+      "suggestedFix": "在 test/tool-schema-projection.test.ts 中补充：非法数组、非法动作值、数组里带 hole 时 querySchemas 抛 'Invalid tool selection'；intersectToolActions 对非法 right 抛错；normalizeToolActions 对注册动作为空的工具不产出条目。只增加测试，不改公开面，也不改宿主可见行为。",
+      "confidence": "medium",
+      "scope": "local"
+    }
+  ],
+  "crossFileNotes": [
+    "result.ts 的 projectToolResultOrdinaryOutput 承担了两个角色：ToolRouterAdapter 把它当作规范化步骤（JSON 安全化、不删字段），presenter、runtimeBridge、AgentTaskHandlers 把它当作 D23 显示投影。两种用法共用同一个 4096 节点预算和同一组警告码，导致显示层面的限制渗透进规范数据（U10-F1）。建议拆成 normalizeToolResultPayload（无预算，只处理不可序列化值）和 projectToolResultOrdinaryOutput（显示用，带预算并删除禁用字段），这与 ToolRouterAdapter 所在单元的审阅需要联动。",
+    "presenter.ts 的 presentToolResult 在 src 和宿主中都没有调用方，D23 默认投影实际只在纯文本信封上执行；和 U10-F2 一起，应由 runtimeBridge/AgentTaskHandlers 所在单元决定 D23 的真实出口。",
+    "context.ts 的 ToolServiceContracts（toolRouting/knowledge/guard/lifecycle/infra/quality）在本仓和宿主中都没有生产者，handler.ts:68 只透传；routing.ts 是这个空 seam 的一部分。建议在审阅 context.ts 的单元里统一判断是否整体收窄（属于待决事项②）。",
+    "toolSchema 的类型通过 kernel/index.ts、tools/runtime/index.ts、catalog/CapabilityManifest.ts、RuntimeCapabilityCatalog.ts 四处再导出，同一个类型有多条导入路径；toolSelection 的 helper 则只能从模块路径直接导入，不进入 barrel，这与 ledger R14 的“不新增 barrel 值出口”一致，是有意的。",
+    "toolSelection 中 intersectToolActions 的左侧按 enumerable 读、右侧按 own 读。在 router.#selection 中，capability 的隐藏键在没有 stage 时会被准入，有 stage 交集时会被丢弃。现有 capability 都是用 class getter 返回普通对象，生产中不会出现隐藏键，因此不作为发现报告；如果以后宿主可以注入 capability，需要统一这两种读取方式。",
+    "AgentTaskHandlers.ts:283 有一个裸 `catch {`（不在本单元），违反 catch (err: unknown) 的规则，且吞掉 AI 建议失败时没有诊断；建议在审阅 AgentTaskHandlers 的单元里核实。"
+  ]
+}

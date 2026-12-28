@@ -1,0 +1,28 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+const source = async (file) => import(pathToFileURL(path.resolve('src', file)).href);
+const {initEnhancementRegistry} = await source('core/enhancement/index.ts');
+const [a,b] = await Promise.all([initEnhancementRegistry(),initEnhancementRegistry()]);
+const ids=a.all().map(p=>p.id);
+console.log('ENHANCEMENT_INIT',JSON.stringify({same:a===b,packCount:ids.length,distinctCount:new Set(ids).size,duplicates:ids.filter((id,i)=>ids.indexOf(id)!==i)}));
+const {readFileSyntaxEvidence} = await source('core/facts/fileSyntaxEvidence.ts');
+const {resolveExportedDeclaration} = await source('core/linking/exportTable.ts');
+const texts = {'barrel.ts':"function helper() {}\nexport * from './public';", 'public.ts':'export function helper() {}'};
+const evidences=new Map(Object.entries(texts).map(([filePath,text])=>[filePath,readFileSyntaxEvidence({filePath,text,lineCount:text.split('\n').length},true)]));
+const access={declarations:async(file)=>{const e=evidences.get(file);return e?{symbols:e.symbols.symbols,exports:e.exports,defaultExportNames:e.defaultExportNames}:undefined;},resolveModule:async()=>({filePath:'public.ts'})};
+const target=await resolveExportedDeclaration(access,'barrel.ts','helper');
+console.log('PRIVATE_EXPORT',JSON.stringify({expected:'public.ts#helper',actual:target&&target.filePath+'#'+target.symbol.name,actualExported:target?.symbol.exported,viaReexport:target?.viaReexport}));
+const {registerLanguage} = await source('core/ast/languageRegistry.ts');
+const {plugin} = await source('core/ast/lang-typescript.ts');
+const {normalizeIndexOptions} = await source('service/source-graph/SourceGraphIndexOptions.ts');
+const {analyzeInventoryFile} = await source('service/source-graph/SourceGraphFileAnalyzer.ts');
+const root=await fs.mkdtemp(path.join(os.tmpdir(),'alembic-review-calls-'));
+try {
+ const file=path.join(root,'app.ts');await fs.writeFile(file,'function helper() {}\nexport function run() { helper(); }\n');const stat=await fs.stat(file);
+ registerLanguage('typescript',{...plugin,extractCallSites(){throw new Error('controlled call evidence failure');}});
+ const result=await analyzeInventoryFile({absolutePath:file,repoRelativePath:'app.ts',language:'typescript',classification:'source',sizeBytes:stat.size,mtimeMs:stat.mtimeMs,extension:'.ts'},await normalizeIndexOptions({projectRoot:root}),'probe');
+ console.log('INCOMPLETE_CALLS',JSON.stringify({parseStatus:result.file.parseStatus,diagnostics:result.diagnostics,hasLinkFacts:!!result.facts,calls:result.facts?.callSites}));
+} finally {registerLanguage('typescript',plugin);await fs.rm(root,{recursive:true,force:true});}
+

@@ -1,0 +1,196 @@
+{
+  "unitId": "U27",
+  "moduleSummary": "U27 只有一个文件 src/agent/runtime/PcvNodeEvidenceRecorder.ts（1688 行），它是 AgentRuntime 单次 reactLoop 的 PCV 节点证据观察器：负责输入装配引用、每轮 grounding 台账（burn 分类）、note_finding 采纳/拒绝引用、来源引用抽取与规范化、质量门证据和进程事件快照。上一轮的四个 P2（R05-PCV-01..04）在当前代码里都已修复，并有测试守住。本轮确认的新问题集中在来源规范化子系统。第一，宿主真实注入的键是 projectScopeSourceIdentityMap（{contract, entries}），记录器不认这个键，所以规范化索引在生产中从未挂上（探针 P2 复现）。第二，就算接上了，这个索引也不解析相对路径和绝对路径；Core 宿主身份的 qualifiedPath 带目录显示名，工具给出的 src/foo.ts 这类引用会被整体丢弃（探针 P1）。第三，诊断和 missingLinkReasons 没有上限，每个进程事件都会全量复制（探针 P5：1200 条、约 120KB）。另外还有：失败或被阻断的工具调用参数仍会计入节点 sourceRefs；类型守卫过弱，旧形状证据会导致质量门抛 TypeError（探针 P3）；身份回退和统计读取都没有诊断。分层位置合理（agent/runtime，依赖 ai/registry 与 tools/kernel 类型，符合 agent→ai,tools 契约）。文件同时承载来源索引、分类器和快照投影三类职责，可以在内部拆分，但 11 个公开函数都在冻结的公开面内，宿主一个也没直接导入。",
+  "files": [
+    {
+      "path": "src/agent/runtime/PcvNodeEvidenceRecorder.ts",
+      "lines": 1688,
+      "readCompletely": true,
+      "responsibility": "拥有单次 Agent 循环的 PCV 节点证据可变状态（PcvNodeEvidenceSummary），并提供记录 API：输入装配引用与 grounding 台账条目的写入和分类、工具回执中的来源引用和 note_finding 采纳/拒绝引用、质量门证据合成、结果快照与进程事件元数据投影，以及基于 ProjectScope 来源身份的引用规范化。它只观察、不驱动控制流：是否阻断由 AnalyzeGroundingGuard 和 AgentRuntime 决定。它不拥有 ProjectScope 权威索引（属于 Core），也不拥有 note_finding 真伪判定（属于 MemoryCoordinator 和证据台账）。",
+      "interface": [
+        {
+          "name": "createPcvNodeEvidence",
+          "kind": "function",
+          "contract": "输入 LoopContext。从 context、sharedState 和 tracker 推导维度、阶段、runId、canonical 节点身份（未命中映射时回退为 agent:<stage>:<scope>）、ledgerRefs 和修复状态，并挂上来源索引（WeakMap）。返回可变的 PcvNodeEvidenceSummary，不抛错（getStats 的异常被 safeCall 吞掉）。"
+        },
+        {
+          "name": "recordPcvInputAssembly",
+          "kind": "function",
+          "contract": "输入证据对象、LLMInputAssembly 和可选的 tool choice、iteration、modelRef。写入 inputAssembly 和 stageProfile，按 ref（输入要素的 sha1 前 12 位）对台账条目做 upsert：初始分类为 planning-only 或 summary-only，各增量清零，台账超过 32 条时截掉最早的。返回 void。"
+        },
+        {
+          "name": "recordPcvLlmOutput",
+          "kind": "function",
+          "contract": "对最新的台账条目写入文本长度、推理 token、输出引用、已消费的确定性引用和函数调用名，并重新分类。没有条目时返回 null，否则返回被修改的条目（同一个引用）。"
+        },
+        {
+          "name": "recordPcvToolRoundOutcome",
+          "kind": "function",
+          "contract": "把工具调用、证据工具调用、已采纳和已拒绝的增量累加到最新台账条目并重新分类。没有条目时返回 null。"
+        },
+        {
+          "name": "getLatestPcvBurnGrounding",
+          "kind": "function",
+          "contract": "只读返回最新的台账条目（可变引用）或 null，AnalyzeGroundingGuard 用它做阻断判定。"
+        },
+        {
+          "name": "recordPcvToolResult",
+          "kind": "function",
+          "contract": "输入函数调用、工具结果、envelope，以及可选的 toolSucceeded 和 evidenceLedger。从参数、结果和 envelope 中抽取来源引用并入节点 sourceRefs（不区分工具是否成功）。如果是 note_finding（或 memory.note_finding）：recorded 且 target 为 activeContext 时进入 accepted，否则进入 rejected 并附 reason；修复阶段同时更新 repair.status。返回 void，不抛错。"
+        },
+        {
+          "name": "buildPcvNodeEvidenceSummary",
+          "kind": "function",
+          "contract": "深拷贝证据（WeakMap 索引随之迁移），规范化引用、去重和截断（sourceRefs 80、台账 32），再重新计算派生的 missingLinkReasons（可选要求 qualityGate）。返回新快照，不修改输入。"
+        },
+        {
+          "name": "buildPcvNodeEvidenceProcessMetadata",
+          "kind": "function",
+          "contract": "先调用 buildPcvNodeEvidenceSummary，再投影成进程事件元数据：只放 ref 列表，台账截到最后 8 条，sourceRefs 截到 24 条。sourceRefDiagnostics 和 missingLinkReasons 不截断。每个进程事件都会调用一次。"
+        },
+        {
+          "name": "buildPcvQualityGateEvidence",
+          "kind": "function",
+          "contract": "输入 artifact、dimId、gate、sharedState、source、stageNodeContext。source.pcvNodeEvidence 通过弱守卫（schemaVersion===1 且 nodeId 为字符串）时以它为基底深拷贝，否则构造回退证据。然后应用 quality_gate 的 canonical 身份，把 referencedFiles 和 findings 记为 quality_artifact 的已采纳引用，写入 qualityGate（pass/action/status/scores），更新修复状态，最后以 requireQualityGate 生成摘要。基底形状不完整时会抛 TypeError。"
+        },
+        {
+          "name": "extractSourceRefsFromValue",
+          "kind": "function",
+          "contract": "用 FILE_REF_RE 递归抽取疑似文件引用：深度不超过 5，最多 80 条，单个字符串截到 20000 字符，跳过疑似密钥的键，检测循环引用。返回去重后的字符串数组，可能包含 Node.js 这类误报。LLMInputAssembly 也使用它。"
+        },
+        {
+          "name": "resolvePcvStageNodeIdentity",
+          "kind": "function",
+          "contract": "按阶段别名（pipelinePhase、stageProfile、trackerPhase、pipelineType 及其归一化形式）依次在 7 个候选映射（context、sharedState 中的 pcvStageNodeMap、pcvChainNodes、stageNodeMap 及其下划线变体）中查找。返回 {nodeId, chainNodeId} 或 null，无副作用。"
+        },
+        {
+          "name": "PcvNodeEvidenceSummary / PcvNodeEvidenceProcessMetadata / PcvBurnGroundingLedgerEntry / PcvBurnGroundingClassification / PcvNodeInputAssemblyEvidence / PcvNodeLedgerRef / PcvNodeAcceptedFindingRef / PcvNodeRejectedFindingRef / PcvSourceRefDiagnostic / PcvNodeQualityGateEvidence / PcvNodeRepairEvidence / PcvNodeStageIdentity / PcvStageNodeIdentity / PcvStageNodeMap / ResolvedPcvStageNodeIdentity",
+          "kind": "type",
+          "contract": "schemaVersion 为 1 的可序列化证据形状，经 @alembic/agent/runtime 公开（冻结面）。groundingEnforcement 是 AP-4 的纯观察标记；deepseekV4ToolChoiceMode 是保留的历史证据字段名。"
+        }
+      ],
+      "consumers": [
+        "src/agent/runtime/LoopContext.ts（构造时调用 createPcvNodeEvidence；buildResult 调用 buildPcvNodeEvidenceSummary 作为 AgentRunResult.pcvNodeEvidence）",
+        "src/agent/runtime/AgentRuntime.ts（每次调用 LLM 前用 recordPcvInputAssembly，响应后用 recordPcvLlmOutput，每个工具回执后用 recordPcvToolResult 和 recordPcvToolRoundOutcome，每个进程事件用 buildPcvNodeEvidenceProcessMetadata）",
+        "src/agent/runtime/AnalyzeGroundingGuard.ts（getLatestPcvBurnGrounding，在 guard 模式下用 invalid-no-evidence 阻断）",
+        "src/agent/runtime/LLMInputAssembly.ts（用 extractSourceRefsFromValue 生成 evidenceStarterRefs 和 deterministicEvidenceRefs）",
+        "src/agent/evaluation/gateEvaluators.ts（insightGateEvaluator 用 buildPcvQualityGateEvidence 生成 artifact.pcvNodeEvidence 和 metadata.pcvNodeEvidenceMissingLinks）",
+        "src/agent/runtime/index.ts（再导出 11 个函数和 15 个类型，属于公开面）",
+        "宿主 ../Alembic/lib 和 bin 不直接导入本文件任何导出；只通过数据消费：lib/daemon/observability/PcvObservabilityLinkage.ts（读事件 metadata.pcvNodeEvidence 的 nodeId、chainNodeId、sourceRefs）、lib/recipe-pipeline/generate/execution/ReportAugmenters.ts（汇总 groundingLedger 分类计数和 missingLinkReasons）、lib/daemon/observability/JobDisplaySnapshotStore.ts（遍历 pcvNodeEvidence）"
+      ],
+      "dependencies": [
+        "node:crypto createHash（sha1 短哈希，作为 ref）",
+        "#ai/registry/ModelQuirks.js resolveModelQuirks（forcedToolChoiceUnsupported 观察字段）",
+        "#tools/kernel ToolResultEnvelope（仅类型）",
+        "../evidence/EvidenceLedgerStore.js（仅类型，Pick<'get'>）",
+        "./LLMInputAssembly.js、./LoopContext.js（仅类型，构成类型层面的循环引用但没有运行时环）"
+      ],
+      "failureHandling": "所有记录 API 都是尽力而为的观察，不抛错（例外：buildPcvQualityGateEvidence 遇到形状不完整的 source.pcvNodeEvidence 会抛 TypeError）。trace.getStats 的异常被 safeCall 用裸 catch 吞掉，不留诊断。没有台账条目时，recordPcvLlmOutput 和 recordPcvToolRoundOutcome 静默返回 null。来源规范化失败会写入 sourceRefDiagnostics，并镜像成 missingLinkReasons。取消和超时由 AgentRuntime 负责：被中止的晚到响应不会写入证据，工具失败按 toolSucceeded=false 传入，但失败调用的参数仍会计入 sourceRefs。部分结果：每条回执立即入账，后续失败不会回滚已记录的引用。",
+      "testCoverage": "test/evidence-recording-phase-chain.test.ts（18 条：质量门 canonical 身份、qualifiedPath 和裸 basename 规范化及 ambiguous 诊断、record_repair、现代 note_finding 台账来源、快照所有权、缺失链接重算、被阻断工具不计 evidence-produced）、test/AgentRuntime.test.ts:784（经 context.sourceIdentities 的端到端规范化）、test/pcv-observe-only-baseline.characterization.test.ts（14 条，off/guard 分类基线）、test/pcv-observe-only-five-scenario.acceptance.test.ts（5 条）、test/llm-input-layering.test.ts。三个 PCV 测试文件单独运行都通过。缺口：(1) 来源身份只通过 sourceIdentities 和 _sourceIdentities 注入，没有覆盖宿主真实写入的 projectScopeSourceIdentityMap；(2) 没有覆盖带目录显示名时的相对路径和绝对路径引用；(3) 诊断和 missingLinkReasons 没有上限，也没有测试；(4) 没有断言失败或被阻断的工具调用不会给 sourceRefs 增加引用；(5) 没有覆盖 buildPcvQualityGateEvidence 收到不完整 source 时的行为。",
+      "layerFit": "放在 src/agent/runtime 合适：它是循环级观察状态，依赖方向（agent→ai、tools 类型）符合层契约，也没有引入 Core 的确定性能力。职责偏多：来源身份索引（约 1117–1356 行）本质上是 Core ProjectScope 索引的弱化重复实现；快照和投影（cloneEvidence、ProcessMetadata）与 burn 分类器可以拆成内部模块，前提是公开导出不变。",
+      "verdict": "needs-fix"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U27-F1",
+      "file": "src/agent/runtime/PcvNodeEvidenceRecorder.ts",
+      "line": 1145,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "来源身份索引只认宿主从不写入的键，生产中规范化路径从未生效",
+      "evidence": "1145-1157：`function collectCanonicalSourceIdentities(source: unknown)` 的候选是 `record.sourceIdentities, record.projectScopeSourceIdentities, record.canonicalSourceIdentities, record.sourceRefIdentities, record._sourceIdentities, asRecord(record.projectScope).sourceIdentities, ...`；1141 行 `const candidates = [record.sourceRefIndex, record.projectScopeSourceRefIndex];`。宿主 ../Alembic/lib/recipe-pipeline/generate/execution/AgentRunInputBuilders.ts:73-127 只注入 `projectScopeSourceIdentityMap`（形状为 `{contract, contractVersion, entries:[...]}`，见 ProjectScopeAnalysis.ts:191-215）和 `_projectScopeSourceIdentityMap`。src/agent/strategies/PipelineStrategy.ts:1467-1475 的别名解析里也没有这个键，config/implicit-keys.json 同样没有登记。探针 P2：只注入 projectScopeSourceIdentityMap 时，结果为 sourceRefs=[\"src/foo.ts\",\"Vue.js\",\"Node.js\"]，diag=[]。",
+      "failureScenario": "生产冷启动的维度运行中，宿主在 context、strategyContext、sharedState 和 message.metadata.context 里都只放了 projectScopeSourceIdentityMap，所以 attachPcvSourceRefIndex 找不到身份，normalizeSourceRefsForEvidence 走无索引分支，原样保留。结果是：节点 sourceRefs 夹带 FILE_REF_RE 的误报（Node.js、Vue.js 等），以及不在项目范围内的路径；这些噪声把 'missing-source-refs' 压掉了；进程事件只保留 24 个 sourceRefs 槽位，噪声挤占后宿主 PcvObservabilityLinkage 归一化时再丢弃，真实引用可能已在截断中丢失；sourceRefDiagnostics 在生产中恒为空。现有测试（AgentRuntime.test.ts:866、evidence-recording-phase-chain.test.ts:436）只用 sourceIdentities 和 _sourceIdentities 注入，给出了虚假的覆盖信心。",
+      "suggestedFix": "二选一，都要在 implicit-keys.json 登记或注销对应键。(a) 接线：在 PipelineStrategy 的 sourceIdentities 解析和 collectCanonicalSourceIdentities 中识别 projectScopeSourceIdentityMap.entries（以及 sharedState._projectScopeSourceIdentityMap.entries），并加一条用宿主真实形状注入的测试。注意必须先修 U27-F2 和 U27-F3，否则接线后会丢弃相对路径、诊断也会爆量。(b) 如果决定由宿主事后归一化（PcvObservabilityLinkage 已在做），就删除 Agent 侧这套从未接线的索引和 9 个别名读取。两种方案都不改公开导出名，但会改变宿主可见的 pcvNodeEvidence.sourceRefs 内容。这个选择依赖用户待决事项③（单宿主假设与别名、兼容读取的去留），scope 标为 cross-repo。",
+      "confidence": "high",
+      "scope": "cross-repo"
+    },
+    {
+      "id": "U27-F2",
+      "file": "src/agent/runtime/PcvNodeEvidenceRecorder.ts",
+      "line": 1219,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "Agent 侧来源索引不解析 relativePath 和 absolutePath，带目录显示名时工具相对路径被整体丢弃",
+      "evidence": "1219-1248：`const qualified = index.byQualifiedPath.get(normalized); ... if (!normalized.includes('/')) { ...basename... } return { normalizedRef: null, reason: 'not-found', status: 'missing' };`。1191-1217 的索引只建 byQualifiedPath 和 byBasename。Core 的 createCanonicalSourceIdentity（AlembicCore/src/shared/ProjectScope.ts:509-511）在有 folderDisplayName 时生成 `qualifiedPath = `${folderDisplayName}/${relativePath}``；Core 的 resolveProjectScopeSourceRef（同文件 572-596）还会在单文件夹时按 byRelativePath 解析，并按 byAbsolutePath 解析。探针 P1：身份为 {qualifiedPath:'MyApp/src/foo.ts', relativePath:'src/foo.ts'}，code 工具参数 path='src/foo.ts' 时结果为 refs=[]，diag=[{input:'src/foo.ts',reason:'not-found',status:'missing'}]，missingLinkReasons 含 'missing-source-ref:src/foo.ts' 和 'missing-source-refs'。",
+      "failureScenario": "一旦注入身份（测试路径，或 F1 接线之后），code.read、note_finding 证据、LLM 输出里常见的项目相对路径 src/x.ts:10 和绝对路径都会被判为 missing 并从 sourceRefs、finding.sourceRefs 中删除，只剩裸 basename 和完整 qualifiedPath 能通过。节点会被错误标记为 'missing-source-refs'，诊断也会被真实存在的文件刷满。宿主用 Core 语义归一化时，同一个引用却是 active，两边结论相反。",
+      "suggestedFix": "改为通过 @alembic/core/shared 的 buildProjectScopeSourceRefIndex 和 resolveProjectScopeSourceRef 解析（agent→core 包子路径属于允许的接入方式）。唯一 basename 作为 Agent 侧的补充，在 Core 返回 missing 后再尝试，并单独记 reason。如果暂不引入 Core，至少补上单文件夹 byRelativePath 和 byAbsolutePath 两种查找，并补测试：folderDisplayName 加相对路径、加绝对路径。不改公开面；会改变宿主可见的 sourceRefs 和诊断内容（变得更正确）。上一轮台账注明“需要显式迁移”，scope 标为 module。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U27-F3",
+      "file": "src/agent/runtime/PcvNodeEvidenceRecorder.ts",
+      "line": 1319,
+      "severity": "medium",
+      "category": "performance",
+      "title": "sourceRefDiagnostics 与镜像的 missingLinkReasons 没有上限，每个进程事件都全量克隆、规范化和序列化",
+      "evidence": "1323-1337：`if (evidence.sourceRefDiagnostics.some(...)) return; evidence.sourceRefDiagnostics.push(diagnostic); evidence.missingLinkReasons = uniqueStrings([...evidence.missingLinkReasons, `${diagnostic.status}-source-ref:${diagnostic.input}`]);` 没有任何上限，去重是线性查找。632 行 `sourceRefDiagnostics: summary.sourceRefDiagnostics,` 和 619 行 `missingLinkReasons: summary.missingLinkReasons,` 在事件投影中没有截断（相比之下 633 行 sourceRefs 截到 24）。AgentRuntime.ts:2389 每个进程事件都会调用 buildPcvNodeEvidenceProcessMetadata。探针 P5：20 次工具回执、每次 60 个未命中引用，得到 meta.sourceRefDiagnostics=1200 条、missingLinkReasons=1204 条，单个事件元数据 JSON 约 120KB。",
+      "failureScenario": "一旦注入来源身份（F1 接线后，或现有 sourceIdentities 注入路径），长分析运行中每次 code.read 的内容（import 路径、配置文件名）都会产生 missing 诊断。每个 tool_call、tool_result 和 LLM 输出事件都要深拷贝加规范化全部证据，复杂度 O(n)，加上去重的 O(n²)，然后通过 onProgress 和事件总线推送上百 KB。gateEvaluators 还会把上千条 missingLinkReasons 原样写进 artifact.metadata.pcvNodeEvidenceMissingLinks，宿主 ReportAugmenters 按 reason 字符串做并集，报告里的缺失原因因此被逐条路径的噪声淹没。",
+      "suggestedFix": "给 sourceRefDiagnostics 设上限（例如 64 条，另加 droppedDiagnosticCount 计数），用 Set 键去重。不再把每条诊断镜像进 missingLinkReasons，改为一个聚合原因（例如 'unresolved-source-refs'）或计数。buildPcvNodeEvidenceProcessMetadata 对诊断再截断到事件上限。会改变宿主可见的 missingLinkReasons 字符串集合，需要同步确认宿主 ReportAugmenters 和 PcvObservabilityLinkage 不依赖逐路径的 reason 格式；不改导出名。",
+      "confidence": "high",
+      "scope": "cross-layer"
+    },
+    {
+      "id": "U27-F4",
+      "file": "src/agent/runtime/PcvNodeEvidenceRecorder.ts",
+      "line": 508,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "失败或被阻断的工具调用参数仍计入节点 sourceRefs，掩盖 missing-source-refs",
+      "evidence": "506-519：`const sourceRefs = normalizeSourceRefsForEvidence(evidence, extractSourceRefsFromValue([call.args, result, envelope?.structuredContent, envelope?.artifacts, envelope?.resources, envelope?.text])); addSourceRefs(evidence, sourceRefs);` 在读取 `options.toolSucceeded` 之前无条件执行。AgentRuntime.ts:1549-1583 中，被 hook 阻断的调用（result 为 `{ error: 'Tool call blocked by hook' }`）、阶段门拒绝的调用和执行失败的调用，都会以 toolSucceeded=false 调用 recordPcvToolResult。",
+      "failureScenario": "Analyst 在 VERIFY 或 record_repair 阶段请求 code.read({path:'src/secret/a.ts'})，被阶段门拒绝，或模型编造了一个不存在的路径导致读取失败。这个路径仍进入 evidence.sourceRefs，buildMissingLinkReasons 因此不再报 'missing-source-refs'。宿主 PcvObservabilityLinkage 会把这个节点的 sourceRefs 当作已链接来源（只要路径在 scope 内就保留），所以一个所有读取都失败的节点会显示为 linked 而不是 blocked-by-observability-gap。这和 R05-PCV-04 修复的分类语义（失败调用不算产出证据）不一致。",
+      "suggestedFix": "options.toolSucceeded === false（或 envelope.ok === false）时，不把 args、result 中抽取的引用并入节点 sourceRefs。如果需要保留审计，可以另记一个 attemptedSourceRefs 字段，或记一条 'failed-tool-source-ref' 诊断。补一条测试：被阻断的 code.read 不增加 sourceRefs，且仍报 missing-source-refs。会改变宿主可见的 sourceRefs 内容；新增字段属于类型层面的公开面增量，不加字段则不改公开面。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U27-F5",
+      "file": "src/agent/runtime/PcvNodeEvidenceRecorder.ts",
+      "line": 1038,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "isPcvNodeEvidenceSummary 守卫过弱，形状不完整的 source 证据让质量门抛 TypeError",
+      "evidence": "1038-1041：`return record.schemaVersion === 1 && typeof record.nodeId === 'string';`。随后 cloneEvidence（1534-1588）直接解引用 `evidence.findingRefs.accepted.map`、`evidence.ledgerRefs.map`、`evidence.repair.evidencePaths`、`evidence.sourceRefs`，但对 groundingLedger、sourceRefDiagnostics、missingLinkReasons 用了 `|| []` 兜底，兼容口径不一致。PcvNodeEvidenceProcessMetadata 同样满足 schemaVersion:1 和 nodeId。探针 P3：`buildPcvQualityGateEvidence({ source: { pcvNodeEvidence: buildPcvNodeEvidenceProcessMetadata(ev) }, ... })` 抛出 `TypeError: Cannot read properties of undefined (reading 'accepted')`。探针 P6：基底缺少 groundingEnforcement 时，结果的 groundingEnforcement 为 undefined，与类型声明的必填 'off' | 'guard' 不符。",
+      "failureScenario": "如果下一个调用方把事件元数据、持久化或反序列化的旧版摘要，或宿主重组过的结果当作 AnalystResult 传给 insightGateEvaluator，质量门会在评估中抛 TypeError，整个维度的 quality_gate 阶段失败，而不是退回 fallback 证据。当前唯一的生产来源 LoopContext.buildResult 总是完整形状，所以暂时触发不到。",
+      "suggestedFix": "把守卫改为校验 findingRefs.accepted、findingRefs.rejected、ledgerRefs、sourceRefs、repair 和 correlation 都是对象或数组。不合格时走 createFallbackQualityGateEvidence，并在 missingLinkReasons 中记录 'invalid-source-pcv-evidence'（满足降级必须可观测的规则）。cloneEvidence 对 groundingEnforcement 缺失时补 'off'。不改公开面，宿主可见行为只在异常输入下改变。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U27-F6",
+      "file": "src/agent/runtime/PcvNodeEvidenceRecorder.ts",
+      "line": 971,
+      "severity": "low",
+      "category": "observability",
+      "title": "ledgerRefs.stats 只在循环开始时取一次（陈旧），读取异常被裸 catch 静默吞掉",
+      "evidence": "971-984：`const stats = safeCall(() => ctx.trace?.getStats?.()) || null; ... ...(stats ? { stats: sanitizeStats(stats) } : {})` 只在 createPcvNodeEvidence（LoopContext 构造时，iteration=0）调用一次，之后不再刷新。1658-1664：`function safeCall<T>(fn) { try { return fn() ?? null; } catch { return null; } }` 没有 `catch (err: unknown)`，也没有日志或诊断。ActiveContext.getStats（src/agent/memory/ActiveContext.ts:746-757）返回 totalRounds、totalActions 等随轮次增长的计数。",
+      "failureScenario": "一次 12 轮的分析运行结束后，LoopContext.buildResult 返回的 pcvNodeEvidence.ledgerRefs[0].stats 仍是循环开始时的 {totalRounds:0, totalActions:0, ...}（共享 ActiveContext 时是上一阶段的值），审计者会据此误判观察台账为空。getStats 抛错时 stats 静默消失，无法定位原因，违反“跳过或降级必须有诊断”的仓库规则。",
+      "suggestedFix": "两种做法任选：在 buildPcvNodeEvidenceSummary 时通过保存在 WeakMap 中的 trace 引用重新取 stats；或者删掉 stats，只保留 ref（宿主不读 ledgerRefs.stats，经 rg 确认）。safeCall 改为 `catch (err: unknown)`，并向 evidence.missingLinkReasons 写入 'observation-ledger-stats-unavailable'，或经 ctx.diagnostics 记录警告。不改导出名，ledgerRefs.stats 内容会变化。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U27-F7",
+      "file": "src/agent/runtime/PcvNodeEvidenceRecorder.ts",
+      "line": 276,
+      "severity": "low",
+      "category": "observability",
+      "title": "canonical 节点身份未命中时静默回退为 agent:<stage>:<scope>，没有诊断或缺失原因",
+      "evidence": "276-284：`const nodeId = firstStringValue(mappedIdentity?.nodeId, ctx.context?.pcvNodeId, ctx.context?.nodeId, ctx.context?.stageNodeId) || `agent:${stageSlug}:${scopeSlug}`;`。827 行注释为“缺失时保留 fallback”，但 buildMissingLinkReasons（1058-1090）不检查身份来源，也没有日志。宿主映射（Alembic/lib/recipe-pipeline/generate/execution/PcvStageNodeMap.ts:192-197）只有 analyze、quality_gate、record_repair 三个键。",
+      "failureScenario": "插件 insight 预设的 produce 阶段运行时带着宿主的 pcvStageNodeMap，但映射里没有 produce 键，nodeId 回退为 'agent:produce:<scope>'，证据里无法区分“宿主没提供 canonical 节点”还是“Agent 别名没匹配上”。宿主 PcvObservabilityLinkage 按 nodeId 关联链节点时只能看到一个非 canonical id，定位 PCV 链断点时缺少依据。",
+      "suggestedFix": "在 createPcvNodeEvidence 中，当存在任一候选映射但 resolvePcvStageNodeIdentity 返回 null，且 context 中也没有显式 nodeId 时，向 missingLinkReasons 追加 'canonical-stage-node-unresolved:<stageSlug>'（属于持久的非派生原因）。可选地在 stageIdentity 中标注 identitySource（'map' | 'context' | 'fallback'）。增加字段属于类型层面的公开面增量；只加 reason 则不改公开面，但宿主可见的 missingLinkReasons 会多出一条。",
+      "confidence": "medium",
+      "scope": "module"
+    }
+  ],
+  "crossFileNotes": [
+    "PipelineStrategy.ts:1450-1503 和本文件 resolvePcvStageNodeIdentity 及 collectCanonicalSourceIdentities（828-836、1145-1157）各自维护一套别名候选表：pcvStageNodeMap、pcvChainNodes、stageNodeMap、sourceIdentities、projectScopeSourceIdentities 及其下划线变体。PipelineStrategy 已把这些归一化为阶段 context.sourceIdentities 和 sharedState._sourceIdentities，记录器又重新探测 9 个来源路径。别名读取应收敛到一处（依赖决定③），宿主真实键 projectScopeSourceIdentityMap 应在这一处接线（见 U27-F1）。",
+    "来源规范化存在三份实现：本文件的 buildPcvProjectScopeSourceRefIndex 和 normalizePcvProjectScopeSourceRef（qualified 加 basename）、Core 的 shared/ProjectScope.ts（qualified、relative、absolute 加歧义）、宿主的 project-scope/ProjectScopeAnalysis.ts normalizeProjectScopeSourceRefsForRuntime。语义不一致（U27-F2）。建议 Agent 侧改为委托 Core，basename 只作为 Agent 补充；归属需要与决定⑤（契约库归属）一起考虑。",
+    "宿主 Alembic/lib/daemon/observability/PcvObservabilityLinkage.ts:299-310 和 352-360 读取 pcvNodeEvidence.referencedFiles 与 pcvNodeEvidence.findings，但 Agent 的 PcvNodeEvidenceSummary 和 ProcessMetadata 都没有这两个字段（只有 sourceRefs 和 findingRefs.accepted[].sourceRefs；ProcessMetadata 只有 ref 列表）。这是跨仓形状漂移，宿主那两个分支对 Agent 证据永远为空。需要跨仓确认是宿主读错键，还是 Agent 应投影出 referencedFiles。",
+    "公开面：本文件 11 个运行时函数全部在 config/agent-public-api-signatures.json 冻结面内，但宿主生产代码没有导入任何一个（只消费数据形状）。resolvePcvStageNodeIdentity、extractSourceRefsFromValue、recordPcv* 等是公开面收窄的候选（决定②）。",
+    "groundingEnforcement 语义不一致：质量门证据以 analyze 运行的证据为基底时继承其 'off' 或 'guard'，fallback 路径（1005-1006 行）却写死 'off'，注释说质量门不是 guard 运行。同类节点的同一字段含义取决于走哪条路径；宿主目前不读这个字段，影响低，建议统一。",
+    "职责拆分建议（不改导出）：(a) 来源身份发现和索引（约 1117–1356 行）在委托 Core 后会显著变薄；(b) burn 分类器（classifyGroundingEntry、collectConsumedEvidenceRefs）与 AnalyzeGroundingGuard 是读写同一分类的一对，可以放在同一个内部模块；(c) 快照和投影（cloneEvidence、buildPcvNodeEvidenceProcessMetadata）可以独立出来，并给事件投影统一加上限（配合 U27-F3）。",
+    "复现用的探针放在 scratchpad/u27probe/u27.probe.test.ts（P1 相对路径被丢弃、P2 宿主身份映射被忽略、P3 TypeError、P5 诊断爆量、P6 groundingEnforcement 缺失），使用独立的 vitest 配置运行，没有改动仓库文件。三个现有 PCV 测试文件单独运行都通过：18、14、5 条。"
+  ]
+}

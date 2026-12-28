@@ -1,0 +1,275 @@
+{
+  "unitId": "U48",
+  "moduleSummary": "L7 evidence production 子模块由三件组成：EvidenceLedgerStore（session/维度级 append-only JSONL 证据台账：落盘、hydrate 完整性、查询/切片/新鲜度、跨维 seed）、ProductionEvidenceLedgerAuthority（公开 production 工厂：可信坐标校验、capture/read 冻结 facet、WeakMap 真实性绑定、Core strict snapshot）、loopLedger（AgentRuntime 每轮循环打开唯一 production 台账并为合成维度 seed）。整体 fail-closed 设计清晰、测试较充分；主要问题是：production capture 对内容静默脱敏+8000 字符截断，与宿主严格语义评审/Core direct witness 要求的逐字节一致相冲突（真实文件超长即失败且残留部分条目）；写失败残留半行时后续 append 直接拼接导致已回执条目在重开后丢失；seed 把目标台账写失败当作“跳过来源”吞掉，与 loopLedger 注释的“持久化失败必须终止初始化”相矛盾；完整性错误码把外来 session、哈希篡改、旧哈希都记为 authority，难以定位；另有遗留哈希兼容分支在生产不可达、seed 顺序依赖 readdir、合成维度 id 硬编码、误导性日志等小问题。",
+  "files": [
+    {
+      "path": "src/agent/evidence/EvidenceLedgerStore.ts",
+      "readCompletely": true,
+      "lines": 510,
+      "responsibility": "拥有单个 <dataRoot>/.asd/evidence-ledger/<jobId>/<dimensionId>.jsonl 的 append-only 持久化：确定性序列化、落盘前脱敏+上限截断、canonical sha256 内容哈希、hydrate 完整性诊断（json/shape/authority/duplicate/非连续/历史改变）、同进程多实例的磁盘版本刷新；提供 get（含子区间切片）/has/search/searchByFile/listRecent/stats/checkFreshness 查询与 strict snapshot 闸门；另含跨维合成的兄弟台账 seed。不拥有 EvidenceEntry/ref 语法与结构守卫（Core @alembic/core/knowledge）、不拥有跨进程写锁、不拥有工具结果到草稿的归一化（EvidenceCapture）。",
+      "interface": [
+        {
+          "name": "EvidenceLedgerStoreOptions",
+          "kind": "interface",
+          "contract": "dataRoot/jobId/sessionId/dimensionId 决定文件路径与条目归属；redactor 缺省恒等（生产须注入 redactDeveloperText）。本类不校验坐标安全性（由 production 工厂负责）。"
+        },
+        {
+          "name": "EvidenceEntryDraft",
+          "kind": "interface",
+          "contract": "append 输入：tool/callId/content 必填，file/range 可选；不做运行期校验，调用方（EvidenceCapture 或 production capture facet）负责归一化。"
+        },
+        {
+          "name": "EVIDENCE_TRUNCATION_MARKER",
+          "kind": "const",
+          "contract": "超 EVIDENCE_ENTRY_MAX_CHARS 时附加在 content 尾部的显式截断标记；sliceEntry 依赖它判定尾部不可达行。"
+        },
+        {
+          "name": "hashEvidenceContent",
+          "kind": "function",
+          "contract": "content → `sha256:<hex>`（原始 UTF-8 字节），与 Core strict fact/semantic-review authority 同尺；纯函数不抛错。"
+        },
+        {
+          "name": "EvidenceLedgerStore",
+          "kind": "class",
+          "contract": "构造即 hydrate（读失败抛出）。append(draft)→脱敏截断后写一行 JSONL 并返回克隆条目；写失败抛出且不消耗序号；post-append stat 失败仅告警。get(ref)→`E-n` 或 `E-n@a-b`，非法/未知/越界返回 null，子区间返回派生副本（同 id，content 为切片、contentHash 重算）。checkFreshness(ref, currentFile)→fresh/stale/unknown（仅 file+range 条目可复核）。search/searchByFile/listRecent/stats 为只读查询，按采集序。listStrictSnapshotEntries()→任何 hydrate 污染抛 EVIDENCE_LEDGER_STRICT_SNAPSHOT_INVALID，空台账抛 EVIDENCE_LEDGER_STRICT_SNAPSHOT_EMPTY。assertProductionAuthorityHealthy()→污染抛 EVIDENCE_LEDGER_PRODUCTION_AUTHORITY_INVALID。每个公开方法先 #refresh（statSync，可抛 I/O 错误）。"
+        },
+        {
+          "name": "seedLedgerFromJobSiblings",
+          "kind": "function",
+          "contract": "把同 job 目录下其他维度 JSONL 经 strict snapshot 验证后 append 进目标 store（重编号、callId=seed:<dim>:<id>），返回成功 seed 条数；任何单文件异常（包括目标 store 写失败）都被 catch 并经可选 logger.warn 记录后继续，属部分结果语义。"
+        }
+      ],
+      "consumers": [
+        "src/agent/evidence/ProductionEvidenceLedgerAuthority.ts（唯一生产构造点，注入 redactDeveloperText 并做健康闸门）",
+        "src/agent/evidence/loopLedger.ts（seedLedgerFromJobSiblings 合成维度 seed；返回类型）",
+        "src/agent/evidence/EvidenceCapture.ts（captureEvidenceFromEnvelope 直接调用 store.append 落账工具结果）",
+        "src/agent/runtime/LoopContext.ts（evidenceLedger 字段类型）",
+        "src/agent/runtime/PcvNodeEvidenceRecorder.ts（Pick<'get'> 解析证据引用）",
+        "src/tools/runtime/handlers/evidence.ts（evidence.get/search 经 kernel context 接口）",
+        "src/tools/runtime/handlers/submitEvidenceExpansion.ts（get/listRecent/checkFreshness/searchByFile/stats 做引用展开、新鲜度终检与候选提示）",
+        "src/tools/runtime/handlers/memory.ts（listRecent 候选提示）",
+        "src/tools/runtime/availability.ts（get/listRecent 存在性决定工具可用）",
+        "../Alembic/lib、../Alembic/bin：无直接引用（仅通过 production facade 间接使用）"
+      ],
+      "dependencies": [
+        "node:crypto createHash",
+        "node:fs appendFileSync/existsSync/mkdirSync/readdirSync/readFileSync/statSync",
+        "@alembic/core/knowledge（EVIDENCE_ENTRY_MAX_CHARS、EvidenceEntry/Range/ToolId、isValidEvidenceEntry、makeEvidenceId、parseEvidenceRef）",
+        "@alembic/core/logging Logger",
+        "#shared/observers.js observeSafely"
+      ],
+      "failureHandling": "hydrate 先完成 I/O 再替换缓存，读失败不污染版本号；坏行记录完整性问题但普通查询继续（宽进），strict/production 闸门 fail closed（严出）；append 写失败抛出且不消耗序号，但若写失败留下半行，后续 append 不补换行而直接拼接（见 U48-F2）；post-append stat 失败只告警并强制下次重读；seed 对所有异常一律 catch+warn（包括目标台账写失败，见 U48-F3）。无取消/超时语义（全同步 I/O）。不是跨进程写锁（注释已说明）。",
+      "testCoverage": "test/EvidenceLedgerStore.test.ts 覆盖写读回与确定性序列化、两类切片、截断与哈希、redactor、hydrate 续接、strict snapshot（坏 JSON/旧哈希/外来 session/重复 id）、污染行占号、写失败不消耗序号、同坐标双实例、截断尾部子区间、seed 拒绝坏哈希来源、刷新读失败、尾部删除、post-append stat 失败、零填充 id、跨 session seed、production 脱敏与新鲜度；test/SubmitEvidenceExpansion.test.ts、test/EvidenceToolAndQuota.test.ts、test/EvidenceCapture.test.ts 覆盖查询消费。缺口：写失败留下半行后再 append 的拼接丢失；seed 时目标 store 写失败的传播；seed 的部分完成与顺序确定性；外来 session 与哈希篡改错误码区分。",
+      "layerFit": "放在 src/agent/evidence 合适（Agent 私有持久化生命周期，Core 只给契约）。seedLedgerFromJobSiblings 属于合成维度编排，放在本文件尚可，但与 loopLedger 的初始化语义（失败终止）不一致，建议由 loopLedger 决定失败策略。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/evidence/ProductionEvidenceLedgerAuthority.ts",
+      "readCompletely": true,
+      "lines": 344,
+      "responsibility": "公开 production 工厂：校验可信宿主坐标（绝对 dataRoot、无路径分隔/控制字符的 job/session/dimension），构造唯一 EvidenceLedgerStore（固定 redactDeveloperText），生成不暴露路径的 identity（storeId/storeConfigHash），暴露冻结的 capture/read facet，并通过 WeakMap 让 Durable runtime 认证真实 read facet、让 AgentRuntime 取回私有 store。拥有 capture 草稿的运行期白名单校验；不拥有存储实现、Core snapshot 语义、宿主文件投影。",
+      "interface": [
+        {
+          "name": "ProductionEvidenceLedgerCoordinatesV1",
+          "kind": "interface",
+          "contract": "dataRoot（必须为无首尾空白的绝对路径，path.resolve 规范化）、jobId/sessionId/dimensionId（1..512 字符，非 ./..，不含 / \\ \\0，无首尾空白）。"
+        },
+        {
+          "name": "ProductionEvidenceLedgerIdentityV1",
+          "kind": "interface",
+          "contract": "schemaVersion=1、authorityKind、storeId（含 dataRoot 哈希）、storeConfigHash（authorityKind/persistence/redaction 版本/storeId）、jobId/sessionId/dimensionId、persistence='append-only-jsonl-v1'。"
+        },
+        {
+          "name": "ProductionEvidenceCaptureInputV1",
+          "kind": "type",
+          "contract": "Readonly<EvidenceEntryDraft>；运行期以白名单字段校验。"
+        },
+        {
+          "name": "ProductionEvidenceLedgerCaptureFacetV1",
+          "kind": "interface",
+          "contract": "capture(input)：校验失败抛 ALEMBIC_AGENT_EVIDENCE_LEDGER_CAPTURE_INVALID:<reason>（不写盘不占号）；随后检查磁盘健康（污染抛 EVIDENCE_LEDGER_PRODUCTION_AUTHORITY_INVALID）；成功返回冻结条目，其 content 可能已被脱敏或截断到 8000 字符（未在契约中声明，见 U48-F1）。"
+        },
+        {
+          "name": "ProductionEvidenceLedgerReadFacetV1",
+          "kind": "interface",
+          "contract": "get(ref)→冻结条目或 null；strictSnapshot()→Core createStrictEvidenceLedgerSnapshotV1，污染/空台账抛错。"
+        },
+        {
+          "name": "ProductionEvidenceLedgerAuthorityV1",
+          "kind": "interface",
+          "contract": "{identity, capture, read} 冻结对象，两个 facet 闭包同一 store。"
+        },
+        {
+          "name": "createProductionEvidenceLedgerAuthority",
+          "kind": "function",
+          "contract": "坐标非法抛 ALEMBIC_AGENT_EVIDENCE_LEDGER_COORDINATES_INVALID；已有 JSONL 任何 hydrate 污染（含不同 sessionId 写入的条目）抛 EVIDENCE_LEDGER_PRODUCTION_AUTHORITY_INVALID；同坐标重复调用会 hydrate 同一文件。公开导出于 @alembic/agent/production。"
+        },
+        {
+          "name": "resolveProductionEvidenceLedgerReadBinding",
+          "kind": "function",
+          "contract": "内部：read facet 在 WeakMap 中则返回 {identity, store}，否则 null（拒绝结构相同的伪造 adapter）。未从包 facade 导出。"
+        },
+        {
+          "name": "resolveProductionEvidenceLedgerStore",
+          "kind": "function",
+          "contract": "内部：从真实 authority 取回私有可变 store；非工厂产物抛 ALEMBIC_AGENT_EVIDENCE_LEDGER_AUTHORITY_INVALID。"
+        }
+      ],
+      "consumers": [
+        "src/production.ts（公开 facade 再导出 createProductionEvidenceLedgerAuthority 与 6 个类型）",
+        "src/agent/evidence/loopLedger.ts（create + resolveProductionEvidenceLedgerStore，AgentRuntime 循环证据）",
+        "src/agent/evaluation/DurableSemanticReviewRuntime.ts（resolveProductionEvidenceLedgerReadBinding 认证 evidence.ledger read facet，行 248、825）",
+        "../Alembic/lib/service/semantic-review/StrictSemanticReviewRuntimeFactory.ts（openSession：以 runId 为 job/session 打开台账，逐个 capture 冻结源文件全文，再 strictSnapshot 并要求 entry.content 与文件字节完全一致）"
+      ],
+      "dependencies": [
+        "node:crypto、node:path",
+        "@alembic/core/host-agent-workflows createStrictEvidenceLedgerSnapshotV1",
+        "@alembic/core/knowledge isEvidenceToolId 与类型",
+        "../utils/Redaction.js redactDeveloperText",
+        "./EvidenceLedgerStore.js"
+      ],
+      "failureHandling": "坐标与草稿均先校验后写；草稿校验用每次调用私有 token 认证自身错误，getter trap 等异常统一归为 UNREADABLE_INPUT；每次 capture 前重新检查磁盘健康，fail closed。无取消/超时（同步）。内容转换（脱敏/截断）不作为错误或标志返回，调用方只能自行比对。",
+      "testCoverage": "test/production-evidence-ledger-authority.test.ts 覆盖冻结捕获与重开同 identity、全部畸形草稿拒绝且不改动文件/序号、identity 绑定存储根、不同 session 重开 fail closed；test/durable-semantic-review-runtime.test.ts 覆盖 read facet WeakMap 认证；test/EvidenceLedgerStore.test.ts 末例覆盖 production 脱敏。缺口：超过 EVIDENCE_ENTRY_MAX_CHARS 的 capture 返回截断内容、含敏感模式的源文件 capture 的行为，以及这两者与宿主严格语义评审逐字节一致要求的冲突都没有测试。",
+      "layerFit": "放在 agent/evidence 并经 production 子路径公开合适；但 capture facet 同时服务“循环证据（需脱敏截断）”与“严格冻结源文件见证（需逐字节）”两种语义，契约归属待用户决定事项⑤。",
+      "verdict": "needs-fix"
+    },
+    {
+      "path": "src/agent/evidence/loopLedger.ts",
+      "readCompletely": true,
+      "lines": 84,
+      "responsibility": "AgentRuntime 每次循环的证据资源准备：从 sharedState 的 _bootstrapSessionId/_dimensionMeta.id/_dimensionScopeId 推导 job 与维度坐标，经 production 工厂打开唯一台账并取回私有 store；合成维度空台账时 seed 兄弟维度证据；旁路日志失败不改变结果。不持有 Runtime 或循环状态，无维度身份时返回 null。",
+      "interface": [
+        {
+          "name": "openLoopEvidence",
+          "kind": "function",
+          "contract": "输入 dataRoot/defaultJobId/sessionId(runtime id)/sharedState/logger；无维度身份返回 null；坐标非法或台账污染时记 warn 并原样（Error 化）抛出终止初始化；成功返回 EvidenceLedgerStore。合成维度 seed 的单文件失败（含目标台账写失败）不会终止，见 U48-F3。"
+        }
+      ],
+      "consumers": [
+        "src/agent/runtime/AgentRuntime.ts:718（reactLoop/execute 初始化，在查询工具 schema 之前调用）"
+      ],
+      "dependencies": [
+        "#shared/observers.js observeSafely",
+        "./EvidenceLedgerStore.js（类型、seedLedgerFromJobSiblings）",
+        "./ProductionEvidenceLedgerAuthority.js（create、resolveProductionEvidenceLedgerStore）"
+      ],
+      "failureHandling": "整体 try/catch：任何失败先经 observeSafely 记 warn，再抛出 Error 实例；日志观察器失败只记旁路 warn。seed 部分失败由 seedLedgerFromJobSiblings 吞掉，只体现在 seeded 计数与 warn 日志。",
+      "testCoverage": "test/AgentRuntime.test.ts（约 240-305 行）以 reactLoop 覆盖非法维度坐标拒绝、schema/seed info 观察器抛错不影响结果；test/layer-contract.test.ts 仅登记依赖边。缺口：没有以真实兄弟台账经 openLoopEvidence 走 seed 的测试、没有 seed 目标写失败/部分 seed 后再次循环不再补 seed 的测试、没有 _dimensionScopeId 回退分支测试。",
+      "layerFit": "合适（agent 层内部资源准备）。合成维度 id 应取自 Core 的 SYNTHESIS_DIM_IDS 而非硬编码；‘schema variant active’ 日志不属于本模块能断言的事实。",
+      "verdict": "minor-issues"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U48-F1",
+      "file": "src/agent/evidence/ProductionEvidenceLedgerAuthority.ts",
+      "line": 95,
+      "severity": "high",
+      "category": "contract-drift",
+      "title": "production capture 静默脱敏并截断到 8000 字符，与宿主严格语义评审/Core direct witness 的逐字节一致要求冲突",
+      "evidence": "ProductionEvidenceLedgerAuthority.ts:83-86 `new EvidenceLedgerStore({ ...coordinates, redactor: redactDeveloperText })`，:95 `return freezeEvidenceEntry(store.append(validated));`；EvidenceLedgerStore.ts:160 `const capped = this.#redactAndCap(draft.content);`、:244-246 超过 EVIDENCE_ENTRY_MAX_CHARS(8000) 时 `redacted.slice(0, EVIDENCE_ENTRY_MAX_CHARS - EVIDENCE_TRUNCATION_MARKER.length - 1)` 加标记。宿主 ../Alembic/lib/service/semantic-review/StrictSemanticReviewRuntimeFactory.ts:257-266 以 `content: decodeFile(file)` 捕获冻结源文件全文，:309-310 要求 `entry.content !== decodeFile(file) || entry.contentHash !== hashBytes(...)` 即抛 STRICT_SEMANTIC_REVIEW_LEDGER_PROJECTION_MISMATCH；Core StrictFactExecution.ts:545 也要求 `Buffer.from(input.evidenceEntry.content).equals(Buffer.from(expectedEvidenceBytes))`。身份 :292-298 storeConfigHash 只绑定 `redaction: 'redact-developer-text-v1'`，未绑定截断上限。",
+      "failureScenario": "严格语义评审 openSession 的投影中任一源文件超过约 7960 字符（真实项目常见），或含 redactDeveloperText 匹配的片段（如 `password=\"...\"`、API key 形态），capture 返回被截断/脱敏的内容（已用临时探针确认：9000 字符输入返回长度 8000，`apiKey = \"sk-ant-...\"` 返回 `\"[redacted]\"`），宿主比对抛 PROJECTION_MISMATCH，严格语义评审会话必然失败；并且 E-1..E-k 已落盘，同 runId 重开时宿主因 `read.get('E-1') !== null` 跳过捕获，后续永远是数量/内容不匹配，该 runId 无法恢复。",
+      "suggestedFix": "依赖待用户决定事项⑤（严格契约库归属）。可选做法：(a) 在 production capture facet 增加显式拒因：脱敏或截断会改变内容时在写盘前抛 `ALEMBIC_AGENT_EVIDENCE_LEDGER_CAPTURE_INVALID:CONTENT_TRANSFORMED`（或返回带 transformed 标志的结果），让宿主在写任何条目前得知并 fail fast，避免残留部分条目；(b) 为冻结源文件见证提供逐字节（不脱敏不截断）的独立 capture 模式，并把截断上限与脱敏版本一起写入 storeConfigHash。两者都会改变公开 capture 的宿主可见行为（错误码或返回形状），属于 public-api/cross-repo 变更，需要宿主 StrictSemanticReviewRuntimeFactory 同步调整；补测试覆盖超长与含敏感模式的 capture。",
+      "confidence": "high",
+      "scope": "cross-repo"
+    },
+    {
+      "id": "U48-F2",
+      "file": "src/agent/evidence/EvidenceLedgerStore.ts",
+      "line": 426,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "写失败残留半行后，下一次 append 直接拼接在半行之后，已回执的条目在重开后丢失",
+      "evidence": ":175 注释 `写失败的下次调用先刷新磁盘以发现残行`，但 :421-427 `#writeLine` 只做 `appendFileSync(this.filePath, `${stableStringifyEntry(entry)}\\n`, 'utf8')`，不检查文件末尾是否为换行；:158-159 append 只 `this.#refresh()`，hydrate 发现 `line-N:json` 后（:370）仍继续写入；:178-180 写后把 diskRevision 更新为新版本，本实例不再重读。",
+      "failureScenario": "循环路径（EvidenceCapture.captureEvidenceFromEnvelope → store.append，不经 capture facet 的健康闸门）遇 ENOSPC 等导致 appendFileSync 只写出部分字节；下一次工具结果 append 时，新行被接到半行后面形成一整条坏 JSON。临时探针确认：先写 E-1，再人工追加半行 `{\"callId\":\"c2\",\"capt`，随后 append 返回 E-2 且本实例 get('E-2') 可读，但新实例 get('E-2') 为 null。模型已看到 `[evidence] E-2` 标注并可能引用；下一轮循环 openLoopEvidence 重开时 production 闸门抛 EVIDENCE_LEDGER_PRODUCTION_AUTHORITY_INVALID，维度初始化失败，且本可保留的 E-2 证据已不可恢复。",
+      "suggestedFix": "在 #writeLine 中，当文件存在且大小 > 0 时读取最后一个字节，不是 '\\n' 则先写入 '\\n' 再写条目（或在 hydrate 中记录“尾部半行”标志，append 时据此补换行并打 warn 诊断）；也可在 append 时若 hydrate 存在 json 类完整性问题则 fail closed 并记录日志。仅改变内部持久化行为，不改公开面；补“残留半行后 append 再重开”的回归测试。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U48-F3",
+      "file": "src/agent/evidence/EvidenceLedgerStore.ts",
+      "line": 499,
+      "severity": "medium",
+      "category": "error-handling",
+      "title": "seed 把目标（合成维度）台账的写失败当成“跳过来源”吞掉，与 loopLedger“持久化失败必须终止初始化”矛盾，且部分 seed 永不补齐",
+      "evidence": "EvidenceLedgerStore.ts:471-498 的 try 同时包住来源读取/校验与 `store.append({... callId: `seed:${sourceDim}:${entry.id}` ...})`（目标写入），:499-506 一律 `catch (err: unknown)` 后只 `options.logger?.warn(`[EvidenceLedger] seed skip ${name}: ...`)` 并继续；loopLedger.ts:11 注释 `坐标、持久化或 seed 的真实失败必须原样终止初始化`，而 :57 `if (dimensionId === 'cross-dimension-synthesis' && store.stats().entries === 0)` 只在空台账时 seed 一次。",
+      "failureScenario": "合成维度目标 JSONL 不可写（EACCES/ENOSPC，或写入中途失败）：每个兄弟维度都被记成“seed skip”，openLoopEvidence 照常记录 `synthesis seeded N` 并返回 store，合成维度在缺失兄弟证据的情况下继续运行，产出无多维证据支撑的结论；若某来源 seed 到一半失败，已写入的部分条目使 entries>0，后续循环不再 seed，剩余来源永久缺失，而日志只说“skip”，掩盖了部分写入。",
+      "suggestedFix": "把来源读取/校验（可跳过）与目标 append（持久化失败）分开：来源异常保持 warn+跳过；目标 store.append 抛错时包装为 Error（如 `EVIDENCE_LEDGER_SEED_TARGET_WRITE_FAILED`）向上抛出，让 openLoopEvidence 按注释终止初始化；同时返回或记录每个来源的 seeded/skipped 明细。属内部行为，不改公开面；合成维度在磁盘故障时会从“静默降级”变为“初始化失败”，需在回填中说明。补目标写失败与部分 seed 的测试。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U48-F4",
+      "file": "src/agent/evidence/EvidenceLedgerStore.ts",
+      "line": 384,
+      "severity": "medium",
+      "category": "observability",
+      "title": "完整性错误码把外来 session/维度、哈希篡改、旧哈希统一记为 authority，且头注释声称的断点续跑在生产中必然被此路径拒绝",
+      "evidence": ":383-385 `if (parsed.sessionId !== this.#sessionId || parsed.dimensionId !== this.#dimensionId) { this.#hydrateIntegrityIssues.push(`line-${lineIndex + 1}:authority`);`，:387-388 哈希不符同样 push `:authority`；头注释 :14-15 `构造时文件已存在则回读（run 中断重建/断点续跑场景），不合法行整条丢弃（宽进严出）`。生产 sessionId 来自 AgentRuntime.ts:721 `sessionId: this.id`，而 id 缺省为 AgentRuntime.ts:204 `runtime_${randomUUID().slice(0, 8)}`（AgentRuntimeBuilder 不传 id）。",
+      "failureScenario": "同一 bootstrap job（同 _bootstrapSessionId）内的某维度被新的 AgentRuntime 实例再次运行（续跑/重跑），新 runtime id 不同，openLoopEvidence 打开已有台账即抛 `EVIDENCE_LEDGER_PRODUCTION_AUTHORITY_INVALID:line-1:authority,missing-id:non-contiguous`（临时探针已复现），运维无法从错误码区分是“不同 session 重开”还是“内容被篡改”；头注释承诺的断点续跑实际不可用。",
+      "suggestedFix": "把错误码拆成 `foreign-session`、`foreign-dimension`、`hash-mismatch`、`legacy-hash`，并修正头注释：生产台账绑定 runtime session，重开必须使用同一 sessionId，否则 fail closed。是否让续跑复用稳定 sessionId（例如用 job+维度派生）属于行为决定，应交用户/宿主确认，本单元不擅自扩展。错误码字符串会出现在宿主可见的异常消息中，需同步检查断言这些字符串的测试（production-evidence-ledger-authority.test.ts 的不同 session 用例）。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U48-F5",
+      "file": "src/agent/evidence/EvidenceLedgerStore.ts",
+      "line": 389,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "旧版 domain-separated 哈希兼容分支在生产路径不可达",
+      "evidence": ":69-71 `hashLegacyEvidenceContent` 与 :389-391 `if (parsed.contentHash !== hashLegacyEvidenceContent(parsed.content)) { continue; }` 让旧哈希条目留在宽松查询里；但 src 中仅有两处构造 store：ProductionEvidenceLedgerAuthority.ts:83（随后 :87 `store.assertProductionAuthorityHealthy()` 遇到 authority 问题即抛错）和 EvidenceLedgerStore.ts:482 seed（随后 :488 `listStrictSnapshotEntries()` 同样抛错）。只有 test/EvidenceLedgerStore.test.ts:221 直接 new store 才能触达。",
+      "failureScenario": "任何含旧哈希条目的历史台账在生产中都会在打开时被拒绝，兼容保留逻辑从不生效；读者会误以为生产仍兼容旧台账，维护者也可能为它继续写测试。",
+      "suggestedFix": "删除 hashLegacyEvidenceContent 与保留分支（旧哈希一律按 hash-mismatch 处理），同步更新测试用例的 retainsForCompatibility 断言与头注释；或者若仍需兼容，写明真实消费者与移除条件。仅内部，不改公开面。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U48-F6",
+      "file": "src/agent/evidence/EvidenceLedgerStore.ts",
+      "line": 466,
+      "severity": "low",
+      "category": "correctness",
+      "title": "seed 按 readdirSync 的文件系统顺序重编号，合成维度的 E-n 分配不确定",
+      "evidence": ":466 `for (const name of readdirSync(dir)) {`，随后 :490 逐条 `store.append(...)` 分配连续 E-n；头注释 :10 声称 `可重放、可审计、可字节比对`。",
+      "failureScenario": "同一组兄弟台账在不同文件系统（如 Linux ext4 的哈希序与 APFS）上 seed，合成维度的 E-n 与来源维度的映射不同，跨机重放/比对合成证据与引用时结果不一致。",
+      "suggestedFix": "改为 `readdirSync(dir).sort()`（码元序），使 seed 顺序确定；不改公开面。",
+      "confidence": "medium",
+      "scope": "local"
+    },
+    {
+      "id": "U48-F7",
+      "file": "src/agent/evidence/loopLedger.ts",
+      "line": 57,
+      "severity": "low",
+      "category": "duplication",
+      "title": "合成维度 id 硬编码，未复用 Core 的 SYNTHESIS_DIM_IDS",
+      "evidence": ":57 `if (dimensionId === 'cross-dimension-synthesis' && store.stats().entries === 0) {`；Core 已在 @alembic/core/dimensions 公开 `SYNTHESIS_DIM_IDS = ['cross-dimension-synthesis'] as const`（AlembicCore/src/domain/dimension/UnifiedDimension.ts:108），Agent 已在 src/tools/runtime/handlers/knowledge/input.ts 使用该子路径。",
+      "failureScenario": "Core 新增或改名合成维度时，Agent 不会为新的合成维度 seed 兄弟证据，合成维度只能看到自己的证据，无编译期或测试信号。",
+      "suggestedFix": "改为 `(SYNTHESIS_DIM_IDS as readonly string[]).includes(dimensionId)`，从 @alembic/core/dimensions 导入（稳定 facade，满足 core-import-boundary）。不改公开面。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U48-F8",
+      "file": "src/agent/evidence/loopLedger.ts",
+      "line": 70,
+      "severity": "low",
+      "category": "observability",
+      "title": "证据台账打开处断言“submit schema 变体已生效”，但该事实由之后的 schema 投影决定",
+      "evidence": ":70-74 `observe('schema-ready', () => options.logger.info('[AgentRuntime] dimension submit schema variant active (evidenceRefs required, per-iteration)'))` 在每次台账打开成功后无条件输出；而 AgentRuntime.ts:728 之后才由 `#queryToolSchemas(...)` 按阶段工具集决定是否应用 dimensionSubmitParameters 变体（src/tools/runtime/parameters.ts:18）。",
+      "failureScenario": "分析阶段的工具集不含 submit 工具，或宿主未接线 submit 时，日志仍声称 evidenceRefs 必填变体已生效，排查“模型为何没收到 evidenceRefs 必填 schema”时会被误导。",
+      "suggestedFix": "把这条日志移到 AgentRuntime 完成 schema 投影之后，且仅在投影中实际包含 submit 变体时输出；loopLedger 只记录台账已打开（job/维度/条目数）。不改公开面；AgentRuntime.test.ts 中依赖该日志文本的观察器用例需同步。",
+      "confidence": "medium",
+      "scope": "module"
+    }
+  ],
+  "crossFileNotes": [
+    "AgentRuntime 循环路径通过 resolveProductionEvidenceLedgerStore 取回可变 store，由 EvidenceCapture 直接调用 store.append，绕过 capture facet 的白名单校验和每次写入前的健康检查；production 工厂注释说 capture 前必须核对磁盘完整性，但这只对宿主 facet 路径成立。两条写入路径的保护强度不同（U48-F2 的半行拼接只在循环路径出现），建议统一由一个内部 append 入口承担健康检查与尾部换行修复。",
+    "freezeEvidenceEntry 在 EvidenceLedgerStore.ts:437 与 ProductionEvidenceLedgerAuthority.ts:320 各实现一份，语义相同（store.append 已返回克隆，authority 再冻结一次）；可由 store 导出一份内部 helper 复用。",
+    "宿主 StrictSemanticReviewRuntimeFactory.openFactEvidenceAuthority 用 `read.get('E-1') === null` 判断是否需要捕获，捕获循环中途失败会留下部分条目，后续同 runId 永远数量不匹配；这与 U48-F1 叠加时 runId 不可恢复。修复需要宿主配合（例如先校验全部文件可逐字节入账再写，或按 runId 重建台账），属于跨仓事项，依赖决定⑤。",
+    "seed 只在合成维度空台账时执行一次，正确性依赖宿主分层调度（Core 中合成维度的 tierHint=9，需要 tiered 模式让它最后运行）；在非 tiered 并发模式下合成维度可能读到兄弟维度的部分台账且之后不再补 seed。建议在 seed 日志里记录各来源条目数，或由宿主保证 tier 顺序。",
+    "submitEvidenceExpansion 对 `E-n@a-b` 子区间引用调用 checkFreshness 时，比对的是整条条目区间而不是子区间（EvidenceLedgerStore.checkFreshness 忽略 parsed.range）；行为偏保守（区间外的改动也判 stale），目前无错误结论，但与 get 的子区间语义不对称，后续若放宽需同步。"
+  ]
+}

@@ -1,0 +1,44 @@
+{
+  "verdicts": [
+    {
+      "findingId": "U40-F5",
+      "verdict": "refuted",
+      "reasoning": "代码事实属实（expiresAt 在 try 外，update 未包装，operation 只有 'add'），但失败场景不可达：MemoryStoreWriteError 的唯一诊断消费方是 MemoryCoordinator.extractFromConversation（#recordMemoryWriteFailure），该方法在 src、../Alembic/lib、../Alembic/bin 中均无调用方；其三处 append 调用都不传 ttl，因此 ttl=1e10 的 RangeError 路径不存在。MemoryRetriever.append 命中重复时的 update 失败同样只在这条无调用方的链上。'负数 ttlDays 静默写入立即过期记忆'是有意可用的行为：test/memory-context.test.ts 正是用 ttlDays: -1 构造过期记忆来验证 compact 的 expired 计数，按建议拒绝非正 ttl 会破坏该夹具。在死链上扩展公开错误类的 operation 联合不值得。",
+      "adjustedSeverity": "none",
+      "fixGuidance": "不单独修改。若待决事项②决定保留 append/extractFromConversation 链，再随该链一并把 update 写失败纳入 MemoryStoreWriteError（operation 'add'|'update'），且不要拒绝负 ttlDays；若决定删除该链，此问题随之消失。",
+      "behaviorChange": "none"
+    },
+    {
+      "findingId": "U40-F6",
+      "verdict": "confirmed",
+      "reasoning": "MemoryStore.ts touchAccess 用无参 catch { /* non-critical */ } 静默吞错，safeParseJSON 同样无参 catch 直接回退，违反'catch (err: unknown) + 类型守卫'与'回退/跳过必须有日志'两条仓库规则。touchAccess 被 MemoryRetriever 三处调用（检索与 prompt 渲染路径），失败会让 last_accessed_at 不更新，进而影响 compact 的遗忘判定且无任何痕迹。safeParseJSON 对合法但非数组的 JSON 原样返回，确实可能违反 string[] 类型。属小的仓库规则违规与可观测性缺口，低严重度。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "touchAccess 改为 catch (err: unknown)，记录 warn（含记忆 id 与 err 名称/消息，不含正文）后继续；safeParseJSON 改为 catch (err: unknown) 并记录 warn，deserialize 中对 relatedEntities/relatedMemories/tags 用 Array.isArray 校验，不符时回退 [] 并记录。MemoryStore 当前无 logger，可经 Core Logger 或构造参数可选注入；不改公开签名与返回值。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U40-F7",
+      "verdict": "confirmed",
+      "reasoning": "归档 SQL 'SET importance = MAX(1, importance - 1) WHERE last_accessed_at < ? AND importance < 3' 会匹配 importance=1 的行，SQLite 的 changes 计入这些值未变的行，archived 计数虚高。compact 在生产路径可达：宿主 ../Alembic/lib/recipe-pipeline/generate/completion/CompletionSteps.ts 构造 EpisodicConsolidator，后者调用 semanticMemory.compact()，PersistentMemory.compact 把 archived 打入日志。PersistentMemory.compact 注释'过期清理 + 容量控制'以及 MemoryStore.compact 的 JSDoc'清理过期记忆 + 容量控制'都与实现不符（容量控制只在 MemoryConsolidator.consolidate 内调用 enforceCapacity）。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "归档条件追加 AND importance > 1（行为上只改计数，importance=1 的值本就不变）；把 PersistentMemory.compact 与 MemoryStore.compact 的注释改为'过期清理 + 遗忘 + 归档；容量控制由 consolidate 内 enforceCapacity 负责'。不要在 compact 内加入淘汰或改返回结构。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U40-F8",
+      "verdict": "confirmed",
+      "reasoning": "package.json exports 只暴露 ./memory → dist/agent/memory/index.js，index.ts 只具名再导出 PersistentMemory，根 index 用 export * 也不带 default 与 ProjectSemanticMemory；rg 在 src、test、../Alembic/lib、bin 中除定义行外零命中（仅 AlembicPlugin CHANGELOG 历史文本）。别名与 default 导出是外部不可达的死代码，删除不改变公开基线。PersistentMemory/MemoryRetriever 上 load/search/append 等旧 Memory.js 兼容方法无生产调用方也属实，但它们在公开面内，去留依赖待决事项②。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "删除 PersistentMemory.ts 末尾的 'export { PersistentMemory as ProjectSemanticMemory }' 与 'export default PersistentMemory' 及'向后兼容'注释；删除前再跑 rg 确认无默认导入，并跑 tsc --noEmit 与公开签名检查确认基线不变。兼容方法与 extractFromConversation 链只登记，等待事项②（公开面收窄）决定后再处理。",
+      "behaviorChange": "none"
+    },
+    {
+      "findingId": "U40-F9",
+      "verdict": "confirmed",
+      "reasoning": "test/ 中 enforceCapacity 零命中；MemoryStore 用例只断言 compact().expired 与 getStats，未覆盖 forget/archive 阈值、archived 计数、容量淘汰排序、getCandidates LIMIT 50 窗口。enforceCapacity 经 MemoryConsolidator.consolidate 在宿主冷启动收尾路径可达，会删除持久数据，阈值或排序误改时现有测试不报错。注意本机该测试文件因 better-sqlite3 ABI 不匹配无法运行，新用例需在 Node 22 环境验证。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "在 test/memory-context.test.ts 增加：插入 501+ 条（不同 importance/access_count/updated_at）验证 enforceCapacity 淘汰顺序；直接写入固定 last_accessed_at 验证 forget（importance<7 且 >90 天）与 archive（30 天、importance<3）并断言 archived 计数（配合 F7 修复后不计 importance=1）；验证 >50 条候选时 findSimilar 的窗口行为。只改测试。",
+      "behaviorChange": "none"
+    }
+  ]
+}

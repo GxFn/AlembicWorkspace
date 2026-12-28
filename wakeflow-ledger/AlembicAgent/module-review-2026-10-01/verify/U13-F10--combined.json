@@ -1,0 +1,12 @@
+{
+  "id": "U13-F10",
+  "verdict": "confirmed",
+  "reasoning": "PackageParser.ts:17 的 NPM_AUDIT_RE 要求数字后紧跟 vulnerabilit，npm 在只有一种严重级别时输出 'N <level> severity vulnerabilit(y|ies)'，因此不命中；tryNpm 仍因 'added N packages' 命中而返回摘要，formatResult 只输出 'added 3 packages, removed 0, 0 warnings'，漏洞行与 'npm audit fix' 提示全部丢失。'found 0 vulnerabilities' 会被摘出 '0 vulnerabilities'（本身准确，只是反差）；多级别 '3 vulnerabilities (1 low, 2 high)' 仅保留总数、丢失分级明细。探针 tmp/review-probes/U13-F10/audit.probe.test.ts 直接调用 parse 与 OutputCompressor.compress(command='npm install lodash') 均断言输出不含 'vulnerab'，测试通过，证明信息丢失。该摘要只作用于 stdout，而 npm 安装汇总与审计摘要正是写到 stdout。无注释、测试或台账表明这是有意设计：文件头注释称'未知格式交回原文降级'，但这里是已识别格式中部分内容被静默丢弃，也没有诊断事件；2026-09-21 台账 R04 只修过 YN0000/错误行问题，未涉及审计摘要。test/ 中无任何 vulnerab 相关用例。严重度维持 medium：影响的是交给 LLM 的工具输出摘要，属于边缘但真实的输入（有单级别漏洞的 npm install），不影响持久化或安全边界本身，但会让 Agent 误以为安装干净。",
+  "reachable": "yes",
+  "realCallChain": "宿主 ../Alembic/lib/tools/ToolContextFactory.ts 构造 new OutputCompressor() 并作为 ctx.compressor 注入 → src/tools/runtime/handlers/terminal.ts:175 compressOutput(combineOutput(stdout, stderr), command, ctx) → ctx.compressor.compress(raw, {command}) → OutputCompressor.compressSync 按 /^(npm|pnpm|yarn|bun)\\s+(install|add|remove|update)\\b/ 匹配 package 解析器（非复合命令时）→ PackageParser.parse(stdout) → tryNpm → NPM_AUDIT_RE 不命中 → 摘要无漏洞信息。前提：terminal 有沙箱执行器（1cfe23a 之后无沙箱会拒绝执行）。",
+  "probe": "tmp/review-probes/U13-F10/audit.probe.test.ts：parse('added 3 packages, and audited 4 packages in 1s\\n\\n2 moderate severity vulnerabilities\\n\\nTo address all issues, run:\\n  npm audit fix...') 与 '1 high severity vulnerability' 变体的输出均不含 'vulnerab'；'found 0 vulnerabilities' 输出含 '0 vulnerabilities'；经 OutputCompressor.compress(..., {command:'npm install lodash'}) 同样丢失。npx vitest run --config tmp/review-probes/vitest.probe.config.mts --maxWorkers=1 U13-F10 → 2 passed。",
+  "adjustedSeverity": "medium",
+  "fixGuidance": "把 NPM_AUDIT_RE 扩展为可选严重级别前缀与可选括号明细，例如 /(\\d+)\\s+(?:(?:info|low|moderate|high|critical)\\s+severity\\s+)?vulnerabilit(?:y|ies)(?:\\s*\\([^)]*\\))?/；保底策略：若原文存在含 'vulnerabilit' 的行但正则未识别，返回 null 让 OutputCompressor 走原文回退（已有 reportFallback('unrecognized-output') 诊断）。同时补充 PackageParser 单元测试覆盖单级别、多级别、0 漏洞三种 npm 审计摘要。",
+  "behaviorChange": "visible",
+  "contractRisk": "不改变导出名或签名（parsePackageOutput 仍为 (raw: string) => string | null），公开面冻结清单不受影响；仅改变宿主 terminal 工具返回给 LLM 的压缩文本内容（多出漏洞摘要或回退原文），可能影响依赖摘要原文精确比对的测试快照。"
+}

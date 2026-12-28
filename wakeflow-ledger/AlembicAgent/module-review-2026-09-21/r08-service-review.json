@@ -1,0 +1,213 @@
+{
+  "reviewType": "R08 bounded read-only advisory service review",
+  "baselineCommit": "84349ee",
+  "scope": "All5 assigned service files,863lines; adjacent Main and supporting Agent runtime/compiler/coordinator paths only read. No product or formal test edits.",
+  "files": [
+    {
+      "path": "src/agent/service/AgentRunContracts.ts",
+      "reviewedWholeFile": true,
+      "lines": 260,
+      "reviewedSha256": "489dd55c0f78b4476de87b7715fdbf6f6f2833966fd453beaef38ef7b9cbafc9",
+      "role": "Agent公开run/profile/message/context/execution/result词汇与结构型Runtime端口；保留source、sourceContext、会话身份和真实部分结果边界。",
+      "callers": [
+        "src/agent/profiles/AgentProfileCompiler.ts",
+        "src/agent/coordination/AgentRunCoordinator.ts",
+        "src/agent/runs/**",
+        "src/agent/service/**",
+        "../Alembic/lib/http/routes/ai.ts",
+        "../Alembic/lib/recipe-pipeline/generate/execution/SessionExecutionBuilder.ts",
+        "test/fixtures/public-strict-consumer/**"
+      ],
+      "findingIds": [
+        "SVC-05",
+        "SVC-06"
+      ]
+    },
+    {
+      "path": "src/agent/service/AgentRuntimeBuilder.ts",
+      "reviewedWholeFile": true,
+      "lines": 152,
+      "reviewedSha256": "ccf44f0f8d7c6a64ff90c67224b334e81e776efa7fd64fe952ce0c58063b2a74",
+      "role": "把preset/compiled profile装配成真实AgentRuntime，实例化capability和PolicyEngine，并注入宿主provider/router/project/data根及callbacks。",
+      "callers": [
+        "src/agent/service/AgentService.ts",
+        "../Alembic/lib/injection/modules/AgentModule.ts",
+        "../Alembic/lib/injection/ServiceMap.ts",
+        "test/module-mining-agent-run.test.ts",
+        "test/plan-agent-run.test.ts",
+        "test/mining-e2e-pipeline.test.ts"
+      ],
+      "findingIds": [
+        "SVC-03",
+        "SVC-04"
+      ]
+    },
+    {
+      "path": "src/agent/service/AgentService.ts",
+      "reviewedWholeFile": true,
+      "lines": 360,
+      "reviewedSha256": "0077a04aa79ecf14e42b95aff3f7dffd89ca6b24d3070591511fabc1b35303ad",
+      "role": "run入口校验/compile、可选child协调、消息及选项投影、Runtime调用与结果状态/用量/异常转换。",
+      "callers": [
+        "src/agent/runs/**",
+        "../Alembic/lib/injection/modules/AgentModule.ts",
+        "../Alembic/lib/http/routes/ai.ts",
+        "../Alembic/lib/http/routes/extract.ts",
+        "../Alembic/lib/http/routes/recipes.ts",
+        "../Alembic/lib/cli/AiScanService.ts",
+        "../Alembic/lib/recipe-pipeline/plan/PlanSelectionGate.ts",
+        "../Alembic/lib/recipe-pipeline/generate/ModuleMiningWorkflow.ts",
+        "../Alembic/lib/recipe-pipeline/generate/strict/StrictPrivateCorpusRuntime.ts"
+      ],
+      "findingIds": [
+        "SVC-01",
+        "SVC-02",
+        "SVC-03",
+        "SVC-05",
+        "SVC-06"
+      ]
+    },
+    {
+      "path": "src/agent/service/SystemRunContextFactory.ts",
+      "reviewedWholeFile": true,
+      "lines": 71,
+      "reviewedSha256": "ff24dfe7898c3c69359541762b79f0d15d6307a4ab65202f010368ed864a1c9a",
+      "role": "为单次系统扫描创建独立ContextWindow/MemoryCoordinator/ActiveContext/tracker与共享scope资源投影。",
+      "callers": [
+        "src/agent/runs/scan/ScanAgentRun.ts",
+        "../Alembic/lib/injection/modules/AgentModule.ts",
+        "../Alembic/lib/http/routes/ai.ts",
+        "../Alembic/lib/http/routes/extract.ts",
+        "../Alembic/lib/cli/AiScanService.ts",
+        "../Alembic/lib/service/module/ModuleService.ts"
+      ],
+      "findingIds": []
+    },
+    {
+      "path": "src/agent/service/index.ts",
+      "reviewedWholeFile": true,
+      "lines": 20,
+      "reviewedSha256": "6733aec5512fa8dd8217f469f795b0eb5d7ea316ba4514328310bffcaf386688",
+      "role": "兼容service包入口，重导出profile/coordinator及任务facade；保持public imports，不承担执行编排。",
+      "callers": [
+        "package.json exports ./service",
+        "src/index.ts",
+        "../Alembic/lib/injection/modules/AgentModule.ts",
+        "../Alembic/lib/http/routes/ai.ts",
+        "test/contract-surface.test.ts",
+        "test/fixtures/public-strict-consumer/strict-facades.ts"
+      ],
+      "findingIds": []
+    }
+  ],
+  "findings": [
+    {
+      "id": "SVC-01",
+      "severity": "P2",
+      "file": "src/agent/service/AgentService.ts",
+      "line": 100,
+      "title": "Observer logging can erase a confirmed execution result",
+      "observed": "Logger.info throws only on runtime execute complete after execute returned real tool receipt and usage. Service catches it as execution failure and returns error/empty toolCalls/zero usage. Coordinated complete/warn logging can similarly replace a completed result or original coordination error.",
+      "probe": "service completion logging cannot erase a confirmed execution result",
+      "repair": "Use existing safe observer primitive for Service and Builder logging. Logging must not mutate status/usage, drop partial results or replace a caught error."
+    },
+    {
+      "id": "SVC-02",
+      "severity": "P2",
+      "file": "src/agent/service/AgentService.ts",
+      "line": 204,
+      "title": "Metadata prompt context is constructed then silently overwritten",
+      "observed": "buildAgentMessage merges message.metadata.context + context.promptContext, but buildRuntimeOptions always supplies context based only on promptContext. Actual SingleStrategy spreads opts after metadata context; legacyOnly disappears.",
+      "probe": "service forwards legacy metadata context through the actual SingleStrategy merge",
+      "repair": "Resolve prompt payload once or reuse the same merge in both projections; explicit context.promptContext keeps precedence and scope projection remains authoritative. Do not clone/disconnect mutable runtime resource ports."
+    },
+    {
+      "id": "SVC-03",
+      "severity": "P2",
+      "file": "src/agent/service/AgentRuntimeBuilder.ts",
+      "line": 121,
+      "title": "Preset params are ignored in both direct Builder and Service compiled paths",
+      "observed": "{preset:chat,params:{maxIterations:2,maxTokens:333,temperature:0.1,timeoutMs:4567}} builds actual default8/4096/0.7/120000. Service compiler retains params but leaves runtimeOverrides empty for preset refs.",
+      "probes": [
+        "direct runtime builder preserves preset parameter overrides",
+        "service compilation preserves explicit preset params at the real builder seam"
+      ],
+      "repair": "Share the canonical compiler normalization for raw/compiled public inputs and explicitly map supported preset budget parameters, retaining definition-specific policy precedence. Root owns Compiler work; do not build a second unrelated parser in Builder."
+    },
+    {
+      "id": "SVC-04",
+      "severity": "P2",
+      "file": "src/agent/service/AgentRuntimeBuilder.ts",
+      "line": 74,
+      "title": "Direct public Builder raw policy declarations are not executable",
+      "observed": "Builder accepts AgentProfileOverride.policies [{type:budget,...}] but passes the declaration object straight to PolicyEngine; validateBefore throws TypeError policy.validateBefore is not a function and getBudget cannot find a BudgetPolicy. Service/compiler path does compile these same declarations.",
+      "probe": "raw override policy declarations are executable at the public builder entry",
+      "repair": "Route supported raw Builder profile inputs through shared existing compiler semantics, preserving real custom Policy instances/functions where supported. Do not introduce a placeholder policy layer or silently skip unrecognized policy execution."
+    },
+    {
+      "id": "SVC-05",
+      "severity": "P2",
+      "file": "src/agent/service/AgentService.ts",
+      "line": 82,
+      "title": "Standalone runs ignore the declared shouldAbort preflight",
+      "observed": "execution.shouldAbort async returns true, but standalone AgentService still invokes runtime.execute and reports success. Callback currently only checked by coordinated parent path.",
+      "probe": "a true standalone shouldAbort check prevents starting runtime work",
+      "repair": "Perform bounded pre-start cancellation check for standalone execution and recheck signal after awaited callback; ongoing cancellation remains abortSignal, not a new polling protocol. Preserve existing Coordinator queue-stop semantics.",
+      "consumerQualification": "Main SessionExecutionBuilder currently uses shouldAbort on coordinated bootstrap parent. Standalone bug is at the supported public AgentRunExecutionOptions contract, not a claim that every current Main task uses this callback."
+    },
+    {
+      "id": "SVC-06",
+      "severity": "P2",
+      "file": "src/agent/service/AgentService.ts",
+      "line": 125,
+      "title": "Ordinary Runtime failures after confirmed work lose partial receipts",
+      "observed": "Real AgentRuntime+SingleStrategy executes two fixture model calls and one actual ToolPipeline meta receipt; validateAfter throws. Service correctly returns error but toolCalls=[] and usage reset instead of the confirmed receipt and4 input tokens. Timeout has trusted partialResult support; ordinary runtime failures do not.",
+      "probe": "a real post-execution failure preserves already confirmed tool receipts in the service result",
+      "repair": "Bind a trusted runtime snapshot to errors at AgentRuntime catch and consume it in Service. Do not trust arbitrary provider Error.partialResult or read Runtime private history from Service. Preserve error identity/classification and already confirmed tools/tokens."
+    }
+  ],
+  "validation": [
+    {
+      "log": "tmp/agent-service-review-2026-09-26/service-probe-red.log",
+      "result": "6 RED tests covering logging, context, direct+compiled params, raw policy, standalone cancellation"
+    },
+    {
+      "log": "tmp/agent-service-review-2026-09-26/service-partial-error-red.log",
+      "result": "1 RED using real AgentRuntime/SingleStrategy/ToolPipeline with fixture provider and post-policy business failure"
+    },
+    {
+      "log": "tmp/agent-service-review-2026-09-26/service-factory-control.log",
+      "result": "1 PASS proving independent per-run SystemRunContextFactory resources and intended within-context mutable identity"
+    }
+  ],
+  "probeConfig": "tmp/agent-service-review-2026-09-26/service-probe.config.ts",
+  "probeFile": "tmp/agent-service-review-2026-09-26/service-probe.test.ts",
+  "node": "Node22 via existing ignored tmp/npm-cache/_npx/52027bd8fc0022aa/node_modules/.bin; custom config replaces test.include, no build/fullcheck/network/API",
+  "architectureConclusions": [
+    "Keep Service as host-neutral orchestration/projection entry; Main owns DI, HTTP/SSE/CLI and choosing project/data roots.",
+    "Builder should consume one profile compilation vocabulary. Its current raw normalizeProfile path is a duplicate that has drifted in params and declaration policy handling.",
+    "AgentRunContracts owns run input/output vocabulary; Core has no reverse AgentService dependency in the inspected source scan. Core logging is a service dependency, not a reason to move Agent orchestration into Core.",
+    "SystemRunContextFactory correctly creates independent memory coordinator/window/tracker per invocation while projectSystemRunContext intentionally shares mutable ports within one run. Blanket structuredClone would break these contracts.",
+    "Service index is an existing public import facade. Keep exports stable; no broad facade deletion or stage ownership relocation."
+  ],
+  "boundaryEvidence": [
+    "../Alembic/lib/injection/modules/AgentModule.ts wires factory, builder and Service as AI-dependent host singletons.",
+    "../Alembic/lib/recipe-pipeline/generate/execution/SessionExecutionBuilder.ts supplies bootstrap parent abortSignal plus shouldAbort and coordination callbacks.",
+    "src/agent/coordination/AgentRunCoordinator.ts checks shouldAbort before dispatch and after lazy child preparation, preserves partial result on coordination hook failure; Service must not rewrite this behavior.",
+    "src/agent/runtime/AgentRuntime.ts handles per-run timeout and signal boundary and releases tool resources; new ordinary error partial fix should reuse its actual snapshot facts.",
+    "src/agent/strategies/SingleStrategy.ts spreads options after message.metadata.context, proving Service duplicated projection bug."
+  ],
+  "testConsolidation": [
+    "Put logger/cancel/trusted ordinary-error partial behavior into existing agent-lifecycle.test.ts Service/Runtime boundary owner. Do not add one service test file per trivial wrapper.",
+    "Put metadata context precedence regression into pipeline-context-projection.test.ts, which already owns flat/system/strategy resource precedence. Keep actual SingleStrategy path in that case.",
+    "Put raw/compiled preset and policy normalization cases alongside compiler/profile runtime checks in agent-surface-floor.test.ts; no duplicate manual compiler fixture module.",
+    "Keep SystemRunContextFactory scope isolation control in existing context projection or scan integration owner; retain end-to-end scan and module-mining tests because they exercise different real callers."
+  ],
+  "remainingObservations": [
+    "inferErrorStatus still classifies legacy error text with timeout/abort/denied regex. No additional concrete misclassification was promoted without a real current caller.",
+    "presentation.responseShape and actor.role are carried metadata/adapter hints rather than Service result-shape switching. Do not delete declared public fields during this review without R09 consumer migration.",
+    "AgentRuntimeBuilder direct raw input support is part of its current public signature even though actual Main uses AgentService compiled profiles; preserve coherent behavior rather than silently narrowing the entry."
+  ],
+  "reviewerChanges": "Ignored probes/config/report only. No src/test writes, commits, neighbor writes, state/ledger updates, real API requests or builds.",
+  "followupReview": "tmp/agent-service-review-2026-09-26/service-cross-review.json"
+}

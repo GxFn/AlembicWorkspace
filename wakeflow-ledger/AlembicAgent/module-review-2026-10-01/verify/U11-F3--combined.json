@@ -1,0 +1,11 @@
+{
+  "verdict": "confirmed",
+  "reasoning": "代码事实成立：parameters.ts:108-111 的 catch 以 void err 丢弃 Ajv 编译异常，只返回固定文案 'Invalid tool parameter schema'，无日志/诊断事件；失败结果不写入 cached.variants（仅成功路径第106行写缓存），每次调用重编译；router.explain:77-79 以 stage:'discover' 返回，admission.ts:11-16 映射为 TOOL_CALL_INVALID，与模型参数错误同码。探针 tmp/review-probes/U11-F3/compile.probe.test.ts 复现：给参数加 format:'uri'（未注册 ajv-formats）后 validateToolParameters 返回 'Invalid tool parameter schema for x.y'，经 toolAdmissionFailure 得 code=TOOL_CALL_INVALID，且无 Ajv 关键字/路径信息；替换 TOOL_REGISTRY.code 某动作 params 后 router.explain 返回 stage:'discover'。但可达性很弱：同一探针遍历 TOOL_REGISTRY 全部 7 个工具的所有动作、base 与 dimension-submit 两种变体，全部编译成功；TOOL_REGISTRY 是静态常量，getToolSpec 只读它，宿主 ../Alembic lib/bin 无任何 TOOL_REGISTRY 引用或修改，故当前生产路径不会触发。触发前提是开发者向静态注册表加入非法 schema，此时该动作所有调用都会失败，常规测试即可暴露，只是定位时缺少 Ajv 细节。注释给出的'避免写入私有值'理由不成立（Ajv 编译错误只描述 schema 关键字与路径，schema 本身就投影给模型），上一轮台账 r04 也未记录吞错为有意决定。属于 fallback/错误归类无诊断的仓库规则违规与潜在可观测性缺陷，而非生产可达错误，审阅者关于'模型反复改参重试'的场景是推测，降为 low。",
+  "reachable": "no",
+  "realCallChain": "ToolRouterAdapter / ToolRouter.execute → ToolRouter.explain(router.ts:68) → getToolSpec(静态 TOOL_REGISTRY, router.ts:341) → validateToolParameters(parameters.ts:124) → compiledParameters(parameters.ts:66) → Ajv.compile 抛错 → catch(108) 返回 {error} → explain 返回 {stage:'discover'} → toolAdmissionFailure(admission.ts:5) code=TOOL_CALL_INVALID。当前注册表全部动作两种变体均可编译，宿主不修改注册表，生产不可达。",
+  "probe": "tmp/review-probes/U11-F3/compile.probe.test.ts（3 条全通过）：①遍历 TOOL_REGISTRY 全部动作 base/dimension-submit 两变体，编译失败列表为空；②format:'uri' schema 返回 'Invalid tool parameter schema for x.y'，admission code=TOOL_CALL_INVALID，无 Ajv 细节；③临时替换 TOOL_REGISTRY.code 首个动作 params 后 router.explain 返回 stage:'discover'（finally 中恢复）。",
+  "adjustedSeverity": "low",
+  "fixGuidance": "最小修复：catch 中保留 Ajv 编译错误 message（仅含 schema 关键字/路径），输出一次可定位的 tool_parameter_schema_invalid 诊断（logger 或返回结构的 diagnostic 字段），并把失败结果写入 cached.variants 避免重复编译；补一个遍历 TOOL_REGISTRY 全部动作、两种变体断言可编译的守护测试（本探针第①条可直接转正），以及 $async/非法 schema 用例。是否把该拒绝从 stage:'discover'/TOOL_CALL_INVALID 改为 stage:'execute'/TOOL_UNAVAILABLE 属于宿主可见的错误码变化，可作为可选项单独决定；当前不可达，守护测试优先级高于改码。",
+  "behaviorChange": "internal",
+  "contractRisk": "最小修复（诊断+失败缓存+守护测试）不改公开面与错误码；若同时改映射为 TOOL_UNAVAILABLE，则宿主/模型可见的 data.code 变化（visible），但当前注册表无此类动作，实际无调用方受影响。"
+}

@@ -1,0 +1,298 @@
+{
+  "unitId": "U35",
+  "moduleSummary": "U35 由三个文件组成：l4MemoryPackage.ts 负责 L4 压缩的结构化记忆包（构建、渲染、摘要校验、摘要格式化），由 ContextWindow.compactL4 与 AgentRuntime->BudgetController 的 l4MemoryPackageProvider 消费；L4 只在设置 ALEMBIC_AGENT_ENABLE_L4_COMPACTION=1 或传入 enableL4Compaction 时启用，不设置时这条路径不会运行。ExplorationStrategies.ts 是纯策略叶子，包含 bootstrap/analyst/producer 三套阶段转换表、toolChoice 和配额函数；NudgeGenerator.ts 是每次运行一个实例的有状态 nudge 生成器，二者都只由 ExplorationTracker 编排。生产宿主（../Alembic DimensionRuntimeBuilder）只用 strategy='analyst' 解析 tracker，PipelineStrategy 的后续阶段只解析 analyst 或 producer。因此 createGenerateStrategy 和 pipelineType='bootstrap' 的全部分支在生产中走不到。主要问题有四类：(1) analyst 的 VERIFY→RECORD 按原始发现数放行，RECORD→SUMMARIZE 却按已核实加权数收口，且台账无文件条目时配额下限仍为 3，RECORD 会一直空转到 maxIterations；(2) L4 摘要校验的分词对中文整段取 token，并接受 'true' 这类平凡针，忠实的中文摘要会被误拒，误接受也会发生，误拒累积后会触发 BudgetController 的 hardStop；(3) 从发现 evidence 文本抽路径的正则会把未核实标签里的 'code.read' 当成证据路径；(4) 收敛 nudge 在 analyst 中只可能在无证据状态下触发，触发时内容与事实不符，还与 toolChoice=required 相互矛盾。另有 unresolvedQuestions 被构建进包但从不渲染、静默 catch、文档漂移等低优先级问题。",
+  "files": [
+    {
+      "path": "src/agent/context/l4MemoryPackage.ts",
+      "lines": 554,
+      "readCompletely": true,
+      "responsibility": "把运行时工作记忆（ActiveContext.distill 的发现、工具摘要、计划与统计）、真实工具回执、诊断失败状态和近期消息，投影为纯文本字段的 L4MemoryPackage v1；渲染给 L4 摘要模型；校验摘要是否保留 phase、stageStatus、关键发现、证据路径和失败状态；把通过校验的摘要格式化为替换历史的消息。它不负责触发 L4、调用模型、替换消息或冷却与熔断，这些归 ContextWindow.compactL4 和 BudgetController。",
+      "interface": [
+        {
+          "name": "L4MemoryFinding / L4EvidenceRef / L4MemoryPackage / L4MemoryPackageInput / L4SummaryValidationResult",
+          "kind": "type",
+          "contract": "包的 kind 固定为 'l4_memory_package'，version 为 1。输入字段全部是 unknown 宽松形态，内部归一化。L4MemoryPackageInput 中的 evidence、distilledContext、unresolvedQuestions、failureState 当前没有任何生产调用方传入。"
+        },
+        {
+          "name": "buildL4MemoryPackage(input = {})",
+          "kind": "function",
+          "contract": "同步、纯函数，不抛错：activeContext.distill() 抛错时被静默吞掉并回退为 {}。findings 最多 8 条，evidenceRefs 最多 12 条（按发现、evidenceMap、成功工具调用的顺序去重），toolResultSummary 取最后 12 条，recentConversation 取最后 8 条，failureState 最多 12 条。失败的工具调用只进入摘要并标注 failed，不产生证据引用。"
+        },
+        {
+          "name": "renderL4MemoryPackage(pkg)",
+          "kind": "function",
+          "contract": "把包渲染为 Markdown 文本，交给摘要模型作输入。渲染 goal、phase、stageStatus、findings、evidenceRefs、工具摘要、计划、近期对话、失败状态和 stats；不渲染 unresolvedQuestions。"
+        },
+        {
+          "name": "validateL4Summary(summaryText, pkg)",
+          "kind": "function",
+          "contract": "启发式子串校验，返回 {ok, missing[]}。空摘要返回 missing=['summary_text']。phase 非 unknown 时摘要必须包含 phase；stageStatus 非 running/unknown 时必须包含它；前 3 条 finding 中至少一条的 id 或前 4 个长度不小于 4 的 token 要出现；前 5 条证据中至少一条的路径或 basename 要出现；前 4 条失败状态（整串，或按 '=' / ':' 切分后的末段）至少命中一个。"
+        },
+        {
+          "name": "formatL4MemorySummary(summaryText, pkg)",
+          "kind": "function",
+          "contract": "生成 '[[L4 Memory Summary]]' 头，带 source、phase、stageStatus 和前 5 条证据 path:line，后接 trim 后的摘要正文。"
+        }
+      ],
+      "consumers": [
+        "src/agent/context/ContextWindow.ts（compactL4：未传完整包时调用 buildL4MemoryPackage 构建，再用 renderL4MemoryPackage 生成摘要提示，validateL4Summary 决定是否替换历史，formatL4MemorySummary 生成替换消息）",
+        "src/agent/runtime/BudgetController.ts（类型 L4MemoryPackageInput；executeL4IfPending 调用 provider 并转交 compactL4）",
+        "src/agent/runtime/AgentRuntime.ts:830-843（l4MemoryPackageProvider：传入 goal、phase、stageStatus、activeContext=ctx.trace、diagnostics、recentMessages=toProjectedMessages()、toolCalls=ctx.toolCalls）",
+        "src/agent/context/index.ts（再导出，属于公开面 @alembic/agent/context 和根 facade）",
+        "../Alembic/lib、../Alembic/bin：没有直接使用"
+      ],
+      "dependencies": [
+        "node:path（basename）",
+        "src/agent/utils/toolOutcomes.ts（readToolObservation、successfulReadPaths）"
+      ],
+      "failureHandling": "所有输入按 unknown 归一化，不抛错。distill() 抛错被 catch {} 静默吞掉，没有日志（L169-173）。safeJson 序列化失败时回退为 String(value)。失败的工具回执只进摘要、不产生证据。本文件不涉及取消和超时，由 ContextWindow 处理。",
+      "testCoverage": "test/ContextWindow.test.ts 的 'L4 memory package' describe（L502-608）覆盖：嵌套 read 回执产生证据、失败调用进入摘要、distill 投影、tool 消息转文本、诊断失败状态、英文发现的校验通过与笼统摘要被拒。compactL4 的用例（L234-362、L626-800）间接覆盖渲染与格式化。缺口：未覆盖台账展开后的 evidence 标签（含 unverified 的 'code.read' 文本）、中文发现与中文摘要的校验、degraded=true 的失败针、unresolvedQuestions 的渲染、explorationLog/evidenceMap 输入，以及工具摘要在超过 12 条时的截断。",
+      "layerFit": "放在 agent/context 合适：它是 ContextWindow 压缩的输入投影，只依赖 agent/utils，符合分层契约。evidence（EvidenceCollectorResult）输入分支属于另一条证据链的兼容入口，当前无调用方。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/context/exploration/ExplorationStrategies.ts",
+      "lines": 330,
+      "readCompletely": true,
+      "responsibility": "纯策略叶子模块：定义 PipelineType、探索指标、预算、阶段、转换规则、ExplorationTrace 等共享类型，三套内置策略（createGenerateStrategy=bootstrap、STRATEGY_ANALYST、STRATEGY_PRODUCER）的阶段序列、metrics/text 转换条件和 toolChoice，以及配额函数（targetMemoryFindingCount、effectiveMemoryFindingCount、targetProducerSubmitCount）。阶段状态的持有、转换执行和 nudge 生成都不在这里，归 ExplorationTracker 和 NudgeGenerator。",
+      "interface": [
+        {
+          "name": "DEFAULT_REFLECTION_INTERVAL / DEFAULT_REPLAN_INTERVAL",
+          "kind": "const",
+          "contract": "值分别为 5 和 8，是反思间隔和重规划间隔的默认值，属于公开常量。"
+        },
+        {
+          "name": "PipelineType / ExplorationMetrics / ExplorationBudget / ExplorationPhase / FullExplorationMetrics / TransitionRule / TransitionEntry / ExplorationStrategy / ExplorationTrace",
+          "kind": "type",
+          "contract": "策略和 tracker 共享的类型。ExplorationStrategy.phases 是 string[]，但 getToolChoice 的入参是 ExplorationPhase，需要由调用方 cast。可选指标缺席时按旧版语义回退。"
+        },
+        {
+          "name": "targetMemoryFindingCount(m)",
+          "kind": "function",
+          "contract": "基数为 max(3, ceil(evidenceToolCallCount/2))。ledgerDistinctFiles 为不小于 0 的数字时，钳制为 min(base, max(3, distinctFiles*2))，所以下限恒为 3，distinctFiles=0 时也是 3。"
+        },
+        {
+          "name": "effectiveMemoryFindingCount(m)",
+          "kind": "function",
+          "contract": "只计已核实发现（verifiedFindingCount 缺席时回退为 memoryFindingCount），已核实且带深度槽的发现额外计 0.5。"
+        },
+        {
+          "name": "targetProducerSubmitCount(b)",
+          "kind": "function",
+          "contract": "targetSubmits 为有限正数时返回 clamp(floor(target), 1, maxSubmits)，否则返回 0。"
+        },
+        {
+          "name": "createGenerateStrategy(isSkillOnly)",
+          "kind": "function",
+          "contract": "bootstrap 策略：EXPLORE→(PRODUCE→)SUMMARIZE。每次调用返回新对象。生产中无调用方会走到它。"
+        },
+        {
+          "name": "STRATEGY_ANALYST",
+          "kind": "const",
+          "contract": "阶段为 SCAN→EXPLORE→VERIFY→RECORD→SUMMARIZE。VERIFY→RECORD 按原始 memoryFindingCount 放行；RECORD→SUMMARIZE 要求 effective ≥ target。这是模块级可变单例，所有 tracker 共享。"
+        },
+        {
+          "name": "STRATEGY_PRODUCER",
+          "kind": "const",
+          "contract": "阶段为 PRODUCE→SUMMARIZE，按 targetSubmits、maxSubmits、空闲轮次收口；不开启反思和规划。也是模块级单例。"
+        }
+      ],
+      "consumers": [
+        "src/agent/context/ExplorationTracker.ts（resolve 选策略；用 targetProducerSubmitCount 判断剩余提交；按 transitions 和 getToolChoice 驱动状态机）",
+        "src/agent/context/exploration/NudgeGenerator.ts（配额函数、DEFAULT_REFLECTION_INTERVAL、类型）",
+        "src/agent/context/exploration/PlanTracker.ts（DEFAULT_REPLAN_INTERVAL、PipelineType）",
+        "src/agent/strategies/PipelineStrategy.ts、src/agent/runtime/SystemRunContext.ts（PipelineType 类型）",
+        "src/agent/context/index.ts（export * 进入公开面）",
+        "../Alembic/lib/recipe-pipeline/generate/execution/DimensionRuntimeBuilder.ts:272（经 ExplorationTracker.resolve({strategy:'analyst'}) 间接使用 STRATEGY_ANALYST）"
+      ],
+      "dependencies": [
+        "无运行时依赖（纯叶子模块）"
+      ],
+      "failureHandling": "纯函数，不抛错。可选指标缺席时回退为旧版公式。没有任何防卡死出口，RECORD 空转只能依靠 ExplorationTracker.shouldExit 在 maxIterations 处强制进入终结阶段。",
+      "testCoverage": "test/ExplorationStrategies.test.ts 覆盖 analyst 各阶段边界、producer 目标提交、深度槽不转移、终结阶段 grace 等。test/EvidenceToolAndQuota.test.ts:133-139 覆盖 targetMemoryFindingCount 的钳制，并断言 distinctFiles=0 时为 3。test/DimensionSchemaVariant.test.ts 覆盖深度加权。缺口：没有用例覆盖 ledgerDistinctFiles=0 且全部发现未核实时，RECORD→SUMMARIZE 永远不满足的组合。",
+      "layerFit": "放在 agent/context/exploration 合适，是无依赖的纯叶子。但 bootstrap 策略在生产中不可达，仍占据公开面。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/context/exploration/NudgeGenerator.ts",
+      "lines": 475,
+      "readCompletely": true,
+      "responsibility": "按优先级为每轮生成至多一条运行时 nudge（force_exit、convergence、budget_warning、reflection），持有每次运行的一次性标志和 bootstrap 限流计数。同时生成阶段转换 nudge 文本（buildTransitionNudge）和系统提示尾部的阶段状态行（getPhaseContext）。它不负责 planning nudge（归 PlanTracker），不决定阶段转换，也不决定是否注入（归 ExplorationTracker 和 AgentRuntime）。",
+      "interface": [
+        {
+          "name": "NudgeGenerator",
+          "kind": "class",
+          "contract": "公开类，构造函数无参，实例有状态（#convergenceNudged、#budgetWarningInjected、bootstrap 计数和 TTL），一个 tracker 对应一个实例。"
+        },
+        {
+          "name": "NudgeGenerator#generate(state, trace)",
+          "kind": "method",
+          "contract": "返回 {type, text} 或 null。优先级依次为：gracefulExitRound 已到时的 force_exit，非终结阶段的 convergence（一次性），75% 预算警告（一次性），反思（周期或停滞，会调用 trace.setReflection 写入副作用）。bootstrap 管线经 #emitNudge 限流（最多 4 条、间隔 2 轮、PRODUCE 只放行 convergence），被限流时直接返回 null，没有日志，一次性标志照样被消耗。"
+        },
+        {
+          "name": "NudgeGenerator#buildTransitionNudge(state)",
+          "kind": "method",
+          "contract": "根据 toPhase、pipelineType 返回阶段转换指令文本：PRODUCE、RECORD（含配额）、SUMMARIZE（analyst/scan/producer 为 Markdown，bootstrap 为 dimensionDigest JSON）、SCAN→EXPLORE、VERIFY，其余返回通用文本。"
+        },
+        {
+          "name": "NudgeGenerator#getPhaseContext(state)",
+          "kind": "method",
+          "contract": "返回追加到系统提示的状态段：剩余轮次不超过 2 时给紧急警告，否则给阶段 hint，再否则给通用进度行。"
+        }
+      ],
+      "consumers": [
+        "src/agent/context/ExplorationTracker.ts（getNudge 委托 generate，前提是阶段非终结且非 RECORD；endRound 调用 buildTransitionNudge；getPhaseContext 委托）",
+        "src/agent/context/index.ts（公开再导出）",
+        "src/agent/runtime/forcedSummary.ts:148（注释称与 buildTransitionNudge 对齐，存在文本重复）",
+        "../Alembic/lib、../Alembic/bin：没有直接使用"
+      ],
+      "dependencies": [
+        "./ExplorationStrategies.js（类型、DEFAULT_REFLECTION_INTERVAL、effectiveMemoryFindingCount、targetMemoryFindingCount、targetProducerSubmitCount）"
+      ],
+      "failureHandling": "不抛错。trace 的方法都用可选调用，getRecentSummary 返回 null 时跳过反思。#emitNudge 的限流、短路和丢弃没有日志或诊断事件。不涉及取消和超时。",
+      "testCoverage": "test/runtime-efficiency.test.ts:916-958 只覆盖 bootstrap 在 PRODUCE 阶段被抑制。test/ExplorationStrategies.test.ts:639-690 经 tracker 覆盖 producer 提交停滞不误报、终结 grace。test/llm-input-correctness.test.ts:349 经 tracker 调用 getNudge。缺口：analyst 的 convergence、budget_warning、停滞反思的触发与内容，getPhaseContext 各阶段 hint，force_exit 分支，以及 bootstrap 限流吞掉一次性 nudge 的情形，都没有用例。",
+      "layerFit": "放在 agent/context/exploration 合适。但 bootstrap 专属分支（#emitNudge 限流、dimensionDigest 文本、force_exit）在生产中不可达；force_exit 不可达是上一轮已记录的有意保留。",
+      "verdict": "minor-issues"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U35-F1",
+      "file": "src/agent/context/exploration/ExplorationStrategies.ts",
+      "line": 261,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "analyst 的 VERIFY→RECORD 按原始发现数放行，RECORD→SUMMARIZE 按已核实配额收口；台账无文件条目时配额下限仍为 3，RECORD 空转到 maxIterations",
+      "evidence": "L261-267 'VERIFY→RECORD': onMetrics: (m.evidenceToolCallCount >= 2 || m.memoryFindingCount > 0) && (m.memoryFindingCount >= 3 || ...)，这里用的是原始 memoryFindingCount。L271-276 'RECORD→SUMMARIZE': effectiveMemoryFindingCount(m) >= targetMemoryFindingCount(m)。L133 effective 的基数只认 verifiedFindingCount。L111-113 if (typeof m.ledgerDistinctFiles === 'number' && m.ledgerDistinctFiles >= 0) { return Math.min(base, Math.max(3, m.ledgerDistinctFiles * 2)); }，distinctFiles=0 时目标仍为 3。L282-284 RECORD 的 toolChoice 是 'required'；AgentRuntime.#getIterationToolSchemas（AgentRuntime.ts:1019-1034）在 RECORD 只暴露 note_finding 和只读的 evidence 工具，无法再采集带文件的证据。头注释 L240 还写着“至少 3 条 note_finding 后进入 SUMMARIZE”，与实际的已核实加权配额不符。",
+      "failureScenario": "analyst 维度的证据全部来自 code.structure、graph.query、terminal.exec 等无文件归属的台账条目（noteLedgerStats 给出 distinctFiles=0）。VERIFY 中记了 3 条 note_finding，handler 判为 verified=false，于是 memoryFindingCount=3、verifiedFindingCount=0，VERIFY→RECORD 成立。进入 RECORD 后 target=3、effective=0。RECORD 只能调用 note_finding 和 evidence.get/search，台账里没有任何文件条目，新发现永远是 unverified，RECORD→SUMMARIZE 永远不成立。模型在 toolChoice=required 下反复记录未核实发现，直到 maxIterations 被 shouldExit 强制进入 SUMMARIZE，白白耗掉剩余轮次和 session token。已用 tsx 探针确认：VERIFY→RECORD 为 true，target=3，effective=0；即使 memoryFindingCount=20，RECORD→SUMMARIZE 仍为 false。",
+      "suggestedFix": "让两侧口径一致，二选一。(a) VERIFY→RECORD 改用 effectiveMemoryFindingCount(m) >= 3 或 verifiedFindingCount 判断，让补采留在仍可调用 code.read 的 VERIFY 阶段完成。(b) 在 RECORD→SUMMARIZE 中加一个出口：ledgerDistinctFiles===0 且 memoryFindingCount >= target 时收口，并通过 ExplorationTracker 打 warn 日志（例如 'RECORD quota unreachable: ledger has no file entries'）。不建议改 targetMemoryFindingCount 的下限 3，因为 EvidenceToolAndQuota.test.ts:136 把它锁定为有意行为。同步修正 L240 的注释。STRATEGY_ANALYST 的导出名和种类不变，公开签名不变；宿主可见的变化只是 analyst 在这种退化台账下会更早进入 SUMMARIZE。需要补一条 ExplorationTracker 级别的 RED 用例：distinctFiles=0 加 3 条 unverified 发现。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U35-F2",
+      "file": "src/agent/context/l4MemoryPackage.ts",
+      "line": 480,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "validateL4Summary 的分词与失败针对中文摘要误拒、对平凡英文词误接受，误拒累积会让 BudgetController hardStop 整个运行",
+      "evidence": "L480-486 findingTokens 用 split(/[^A-Za-z0-9_\\u4e00-\\u9fff]+/) 切分，再 .filter((token) => token.length >= 4).slice(0, 4)，连续中文整段成为一个 token，必须逐字出现。L513 只认 finding.id 或这些 token。L528-531 失败针取 state、state.split('=').at(-1)、state.split(':').at(-1)，degraded=true 的针是 'degraded=true' 或 'true'。ContextWindow.ts:548-552 的摘要提示要求“用中文输出，不超过 500 字”，只要求保留英文 phase/status/path 原文。",
+      "failureScenario": "生产的 note_finding 发现多为中文，例如 '依赖注入通过构造函数完成，避免全局单例'。模型按提示给出忠实的中文摘要：'RECORD 阶段：依赖通过构造器注入，不使用全局单例；证据 src/a.ts，已降级'。tsx 探针结果为 {ok:false, missing:['key_findings','failure_state']}，因为 token 是整句 '依赖注入通过构造函数完成' 和 '避免全局单例'，而 'degraded=true' 和 'true' 都不在中文摘要里。compactL4 返回 failed，BudgetController 的 l4FailureCount 递增；BudgetController.ts:335-339 在 l4FailureCount>=2 且压力达到 L4_REPEAT_FAILURE_HARD_STOP_RATIO 时置 hardStop，运行被强停。反方向上，摘要 'RECORD code.read is true' 能通过 failure_state 校验，因为平凡针 'true' 命中。",
+      "suggestedFix": "按字符级重叠或二元组判断 CJK 发现（例如任取 4 个连续汉字的窗口，只要摘要中出现一个即视为覆盖），英文 token 过滤常见停用词或要求长度不小于 6。失败针去掉 'true'/'false' 这类布尔末段，改为要求出现 key（如 'degraded'）或对应的中文同义词；也可以在摘要提示中显式要求原样保留 failureState 行。这只改变函数内部判定，不改导出签名；宿主可见变化是 L4 在中文场景下更少误拒。需要在 test/ContextWindow.test.ts 补中文发现、中文摘要和 degraded 的用例。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U35-F3",
+      "file": "src/agent/context/l4MemoryPackage.ts",
+      "line": 201,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "extractPathAndLine 把未核实发现标签里的 'code.read'（以及类似 'Foo.bar' 的摘录）当作证据路径写入 evidenceRefs",
+      "evidence": "L201 const match = text.match(/([A-Za-z0-9_./@-]+\\.[A-Za-z0-9]+)(?::(?:L)?(\\d+))?/); 匹配任何含点号的词。L221-233 evidenceFromFindings 把匹配结果当作 source:'finding' 的证据。note_finding handler（src/tools/runtime/handlers/memory.ts:164-167）为未核实发现生成的 evidence 文本是 `${labels} [unverified: 证据均无文件归属——用 code.read 补采关键文件后重记]`，其中的 labels 只是 'E-3' 这类不含点号的 id。",
+      "failureScenario": "ActiveContext 中第一条发现未核实，evidence 为 'E-3 [unverified: ...用 code.read 补采...]'。tsx 探针得到 evidenceRefs[0] = {path:'code.read', source:'finding'}。后果有三。第一，renderL4MemoryPackage 把 'code.read' 列为证据引用交给摘要模型。第二，formatL4MemorySummary 把 'evidenceRefs: code.read, ...' 写进替换历史的消息，后续轮次把它当作已核实证据。第三，validateL4Summary 前 5 条证据里混入假路径；如果其余证据都没被摘要提到，就会因 evidence_refs 被拒，反过来，摘要只要提到 'code.read' 就能“通过”证据校验。摘录里出现 'ContextWindow.compactL4' 这类成员访问时也会被当成路径。",
+      "suggestedFix": "evidenceFromFindings 只采用台账展开格式中 '=' 之后的文件部分：用 /\\bE-\\d+=([^:;\\s]+)(?::(\\d+))?/g 提取，可提取多个。没有 '=file' 时（未核实发现）不产生证据引用，而不是退回到通用正则。只有在调用方传入旧格式 'path:line'（非台账运行）时才使用旧正则，并且要求匹配结果含 '/' 或已知源码扩展名。签名不变；宿主可见变化是 L4 摘要不再出现伪证据路径。需要补未核实标签和带摘录的 RED 用例。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U35-F4",
+      "file": "src/agent/context/exploration/NudgeGenerator.ts",
+      "line": 104,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "analyst 管线中的 convergence nudge 只可能在“无代码证据”状态下触发，触发时既宣称“已充分探索”，又与 toolChoice=required 和 tracker 拒收文本相矛盾",
+      "evidence": "L104-110 的触发条件是 !isTerminalPhase && !this.#convergenceNudged && roundsSinceNewInfo >= 3 && m.iteration >= 10，没有检查证据。L126-128 文本为 '你已经充分探索了项目代码（${m.uniqueFiles.size} 个文件…）…否则请直接输出你的分析发现'。在 STRATEGY_ANALYST 中，只要 evidenceToolCallCount>0，EXPLORE→VERIFY 在 roundsSinceNewInfo>=3 时就先发生转换（ExplorationStrategies.ts:251-257），转换会把 roundsSinceNewInfo 清零；VERIFY→RECORD 在证据足够时于 roundsSinceNewInfo>=2 转换。所以 convergence 只会在 EXPLORE 且 evidence==0，或 VERIFY 且 evidence<2、findings==0 时触发。这两种状态下 getToolChoice 都返回 'required'（ExplorationStrategies.ts:289-296），ExplorationTracker.onTextResponse 还会回复 '当前还没有真实代码证据。不要输出分析正文'（ExplorationTracker.ts:524-532）。停滞反思 L336-338 没有一次性标志，同一状态下每轮都会再发一次。",
+      "failureScenario": "宿主未接线 code 工具，或 analyst 的读取全部失败（失败回执不计 evidence，但 roundsSinceNewInfo 持续递增）。到第 10 轮时注入：'你已经充分探索了项目代码（0 个文件，0 次不同搜索…）建议开始撰写分析总结'。这时 toolChoice=required，模型无法输出文本；即使它输出了，也会被 tracker 以“没有真实代码证据”打回。此后每轮还会叠加一条停滞反思 nudge。控制消息自相矛盾，浪费轮次，还误导模型以为已有足够证据，可能编造发现。",
+      "suggestedFix": "convergence 在非 PRODUCE 分支增加证据门槛：analyst 管线要求 evidenceToolCallCount>0。证据为 0 时改发一条指向“先取得真实代码证据”的 nudge，或者干脆不发。文本中的“已充分探索”只在 uniqueFiles.size>0 时使用。停滞反思加入与周期反思相同的间隔或一次性抑制（例如记录上次反思的轮次，至少间隔 interval 轮）。只改 nudge 内容和触发条件，不改公开签名；宿主可见变化是 analyst 在无证据退化场景下的控制消息。需要补 analyst 在 evidence==0、iteration=10、stale=3 时的用例。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U35-F5",
+      "file": "src/agent/context/l4MemoryPackage.ts",
+      "line": 413,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "unresolvedQuestions 被归一化进包，但 renderL4MemoryPackage 不渲染、validateL4Summary 不校验，L4 压缩后会被静默丢弃",
+      "evidence": "L99 包类型声明了 unresolvedQuestions: string[]，L413-415 也填充了它。L423-472 renderL4MemoryPackage 的 sections 只有 Key Findings、Evidence Refs、Tool Result Summary、Plan / Phase State、Recent Conversation、Failure / Degraded State 和 stats，没有 Unresolved Questions。ContextWindow.compactL4 只把渲染结果交给模型，L4 成功后用摘要替换全部历史（ContextWindow.ts:602-617）。",
+      "failureScenario": "当前生产 provider（AgentRuntime.ts:830-843）不传 unresolvedQuestions，所以现在还没触发。下一个调用方（例如把 PlanTracker 未完成步骤或 dimensionDigest gaps 作为 unresolvedQuestions 传入的路径）会以为未决问题会随 L4 保留下来。实际上它们既不进入摘要输入，也不会被校验；L4 替换历史后这些问题彻底消失，后续轮次不会再追问。",
+      "suggestedFix": "在 renderL4MemoryPackage 中加入 '## Unresolved Questions' 段（为空时写 '- none'）。如果需要保证保留，可在 validateL4Summary 中对非空 unresolvedQuestions 做与 failureState 类似的覆盖检查。如果判定该字段没有消费者，就从 L4MemoryPackageInput 和包类型中删除，但这属于 public-api 变更（类型导出在冻结面内），取决于待定决定②“公开面收窄”。前一种做法只改渲染文本，不改签名。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U35-F6",
+      "file": "src/agent/context/l4MemoryPackage.ts",
+      "line": 291,
+      "severity": "low",
+      "category": "duplication",
+      "title": "工具结果摘要同时拼接 ActiveContext 的观察摘要和 ctx.toolCalls 的原始回执，然后取最后 12 条，蒸馏摘要在生产中总是被挤掉",
+      "evidence": "L292 先放入 summaries = toArray(distilled.toolCallSummary)，这是 ActiveContext 对每次工具观察的压缩摘要（ActiveContext.ts:671-674）。L301-310 再为 input.toolCalls 的每一项追加 safeJson(body, 220)。L311 返回 summaries.filter(Boolean).slice(-MAX_TOOL_SUMMARIES)。生产 provider 同时传了 activeContext=ctx.trace 和 toolCalls=ctx.toolCalls（AgentRuntime.ts:830-843），两者覆盖的是同一批工具调用。",
+      "failureScenario": "L4 只在 session 压力超过 90% 时触发，那时工具调用通常远多于 12 次。最终保留的 12 条全部是最近 12 次调用的原始 JSON 前缀（220 字符），ActiveContext 已整理好的全程摘要被丢弃。同一调用在包内重复出现，早期关键读取的摘要不再进入 L4 输入，与文件头“不应摘要原始 transcript”的设计意图相违背。",
+      "suggestedFix": "两种来源只保留一种：有 distilled.toolCallSummary 时，toolCalls 只用于失败回执（!observation.ok）和证据引用，不再追加成功回执的原始 body；或者对两类分别设上限（例如蒸馏摘要取最后 8 条、失败回执取最后 4 条）。签名不变，只改变包内容。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U35-F7",
+      "file": "src/agent/context/l4MemoryPackage.ts",
+      "line": 169,
+      "severity": "low",
+      "category": "repo-rule",
+      "title": "readDistilled 用 catch {} 静默吞掉 distill() 异常并降级为空包，没有日志或诊断",
+      "evidence": "L169-173 try { return input.activeContext?.distill?.() || {}; } catch { return {}; }。仓库规则要求 catch (err: unknown) 加类型守卫，并要求任何降级都留下可定位的日志或诊断事件。",
+      "failureScenario": "ActiveContext.distill 抛错，例如严格上下文绑定状态异常或 getPlan 抛错时，L4 包的 keyFindings、plan、stats 全部为空，失败状态里也没有任何“蒸馏失败”的记录。摘要模型只能基于近期消息生成摘要，validateL4Summary 跳过 key_findings 检查后可能直接通过，用空洞的摘要替换历史，日志中找不到原因。",
+      "suggestedFix": "改为 catch (err: unknown)，把 `distill_failed:${err instanceof Error ? err.message : String(err)}` 写入返回包的 failureState（例如让 readDistilled 返回 {distilled, error}，再由 normalizeFailureState 合并），这样摘要和校验都能看到这次降级。本模块没有 logger；如需日志，可在 ContextWindow.compactL4 中检测这个 failureState 项后打 warn。签名不变。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U35-F8",
+      "file": "src/agent/context/exploration/NudgeGenerator.ts",
+      "line": 118,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "PRODUCE 阶段的 convergence nudge 要求“直接输出总结 JSON”，与 producer/scan 的 Markdown 总结契约冲突",
+      "evidence": "L118 写的是 `如果已达到提交上限或没有新的非重复候选，请停止继续读取/搜索，直接输出总结 JSON；`。同文件 L207 producer 的 SUMMARIZE 要求“直接输出生产总结（Markdown 格式）”，L200 scan 也要求 Markdown；src/agent/prompts/insightProducer.ts 也没有任何 JSON 总结契约。生产中会进入 PRODUCE 的只有 STRATEGY_PRODUCER（producer 或 scan 管线）。",
+      "failureScenario": "producer 在第 10 轮以后连续 3 轮没有新提交，收到要求输出 JSON 的 nudge。如果此时 targetSubmits 还没满，ExplorationTracker.onTextResponse 不接受完成文本，回复“请继续调用 knowledge 提交…”，形成相互矛盾的指令。如果已满，模型输出 JSON 而不是 SUMMARIZE 约定的 Markdown 生产总结，下游展示或报告拿到的格式不一致。",
+      "suggestedFix": "按 pipelineType 生成文本：producer/scan 改为“直接输出生产总结（Markdown）”；只有 bootstrap 才提 dimensionDigest JSON。只改 nudge 文本，不改签名。",
+      "confidence": "medium",
+      "scope": "local"
+    },
+    {
+      "id": "U35-F9",
+      "file": "src/agent/context/exploration/NudgeGenerator.ts",
+      "line": 255,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "bootstrap 策略和 nudge 分支在生产中不可达；bootstrap 限流还会先消耗一次性标志再静默丢弃 nudge",
+      "evidence": "NudgeGenerator.ts L255-274 #emitNudge 在 bootstrap 管线下按 BOOTSTRAP_NUDGE_BUDGET 和 TTL 返回 null，没有日志；而 L112 this.#convergenceNudged = true 和 L139 this.#budgetWarningInjected = true 在调用 #emitNudge 之前就已置位。ExplorationStrategies.ts L185 createGenerateStrategy 只在 ExplorationTracker.resolve 收到非 analyst/producer 的 strategy 时使用，而 src 内（SystemRunContextFactory 默认 'analyst'、PipelineStrategy 只用 'analyst'/'producer'）和宿主（DimensionRuntimeBuilder.ts:272 用 'analyst'）都没有这样的调用方，stageBuilders 中 pipelineType 也只设置了 'scan'。",
+      "failureScenario": "当前生产不可达，只有测试会构造 bootstrap。如果后续调用方重新启用 bootstrap，例如 maxIterations=8 时第 5 轮发出周期反思，第 6 轮满足 75% 预算警告，#budgetWarningInjected 已置 true，但 #emitNudge 因 TTL（6-5<2）返回 null，预算警告就永久丢失，日志中也没有任何“被限流”的记录。",
+      "suggestedFix": "如果保留 bootstrap：把一次性标志的置位移到 #emitNudge 返回非 null 之后，并在限流丢弃时通过返回值或 tracker 日志留下 'bootstrap nudge suppressed (budget|ttl|produce)' 诊断。如果删除 createGenerateStrategy、PipelineType 'bootstrap' 及其文本分支，属于 public-api 变更（createGenerateStrategy、NudgeGenerator 都在冻结面内），取决于待定决定②“公开面收窄”和④“旧 insight 链与 strict 链收敛”，不应擅自删除。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U35-F10",
+      "file": "src/agent/context/exploration/NudgeGenerator.ts",
+      "line": 14,
+      "severity": "low",
+      "category": "doc-drift",
+      "title": "头注释仍称“无状态（flags 从外部传入并返回更新）”，并把 force_exit 列为第一优先级；JSDoc 中的 @returns 是残片",
+      "evidence": "L14-17 写着 '设计原则: - 无状态（flags 从外部传入并返回更新）'，但 L76-79 类内持有 #convergenceNudged、#budgetWarningInjected、#bootstrapNudgeCount、#lastBootstrapNudgeIteration 等私有状态。L8 把 '1. force_exit — 轮次耗尽' 列为第一优先级，但 ExplorationTracker.getNudge 在终结阶段直接返回 null（ExplorationTracker.ts:271-273），而 gracefulExitRound 只会在转入终结阶段时设置，所以这条分支经 tracker 不可达。上一轮台账已记录为有意保留的兼容面，但注释没有说明。L86 和 L320 的 '@returns |null}' 是残缺的 JSDoc。",
+      "failureScenario": "维护者按注释把 NudgeGenerator 当成无状态对象，在多个 tracker 或多个阶段之间复用同一实例，结果 convergence 和预算警告的一次性标志跨运行泄漏，第二个运行收不到这些 nudge。维护者也可能以为 force_exit 是生产中轮次耗尽时的主要提示，而实际起作用的是 ExplorationTracker 和 forcedSummary 的文本。",
+      "suggestedFix": "把头注释改为“每次运行一个实例，有状态（一次性标志和 bootstrap 限流）”，在 force_exit 一行注明“经 ExplorationTracker 不可达，保留为公开兼容面（R06 决定）”，并修正两处 @returns。只改注释。",
+      "confidence": "high",
+      "scope": "local"
+    }
+  ],
+  "crossFileNotes": [
+    "L4 路径在默认生产中处于关闭状态：BudgetController.#enableL4Compaction 默认取 env ALEMBIC_AGENT_ENABLE_L4_COMPACTION==='1'，ContextWindow 的 enableL4LLM 在 src 和宿主中都没有被设为 true。所以 U35-F2、F3、F5、F6、F7 的影响面限于显式开启 L4 的运行。开启后，F2 和 F3 的误拒会经 BudgetController.ts:335-339 升级为 hardStop。",
+      "L4MemoryPackageInput 的 evidence（EvidenceCollectorResult 的 evidenceMap 和 explorationLog）和 distilledContext 输入在 src 与宿主中都没有调用方，evidenceFromMap 和 explorationLog 分支目前只有测试能触达。是否保留取决于图谱证据收集（42b0c7e/d08f8f6，另一窗口）是否会接入 L4，建议与待定决定①“重复调用缓存去留（随图谱接线）”一并判断。",
+      "终结阶段指令文本存在三处近似实现：NudgeGenerator.buildTransitionNudge 的 SUMMARIZE 分支、ExplorationTracker.onTextResponse L486-503 的终结 nudge，以及 src/agent/runtime/forcedSummary.ts:148 的注释所说的“与 buildTransitionNudge 对齐”。analyst 的“至少 3 个核心发现”、producer 的总结要求在三处各写一遍，已经出现 U35-F8 这样的不一致，建议把文本收敛到 NudgeGenerator 单源，由 tracker 调用。",
+      "配额语义跨三个文件分散：ExplorationStrategies 的 effective/target 函数、NudgeGenerator.#getPhaseHint 的 RECORD 进度文本（L449 只显示“已记 N 条、含深度槽 M 条”，不显示 verified 数），以及 note_finding handler 的 verified 判定。RECORD hint 应同时显示“已核实 X 条”，否则模型看到“已记 5 条”却仍被要求继续，无法理解原因（与 U35-F1 相关）。",
+      "STRATEGY_ANALYST 和 STRATEGY_PRODUCER 是模块级可变单例对象，所有 ExplorationTracker 共享同一个 transitions 引用，并经公开面导出。目前没有任何代码修改它们，但缺少 Object.freeze 或 as const 保护；createGenerateStrategy 则每次返回新对象，形态不一致。",
+      "ExplorationStrategy.phases 的类型是 string[]，getToolChoice 的入参却是 ExplorationPhase，ExplorationTracker.getToolChoice 只能用 `this.#phase as ExplorationPhase` 强转。transitions 的 key 是 `${from}→${to}` 字符串，没有类型检查，阶段名拼写错误只会让转换静默不触发。可考虑把 phases 改为 readonly ExplorationPhase[]，但导出类型属于冻结面，需要按 public-api 变更处理。"
+  ]
+}

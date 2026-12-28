@@ -1,0 +1,91 @@
+{
+ "id": "V7",
+ "ok": true,
+ "verdicts": [
+  {
+   "gap": "悬空键分支 1 对代码的误伤未如实披露（附录 D #12）",
+   "status": "partial",
+   "evidence": "已修部分：设计:613 把分支 1 限定为“分隔符为 `:` 或值为块指示符”；:623 和 K13 让 `const password =\\n    fetch(` 走分支 2；:626 和 MM-06（:1318）披露了 JS/TS 对象字面量 `password:\\n    getPassword(),`。\n仍未披露的部分：\n- 按 §3.5.1 的键提取，标识符 `[\\w$.-]+` 只要前一个字符不属于这个字符类就成立，所以 Python、Makefile 一类“行尾冒号加缩进块”的写法同样进入分支 1：`if token:`、`while not password:`、`class Token:`。\n- 按 :620 的“其他行：从首个非空白遮到行尾”，整个缩进块会被遮掉。\n- 实测脚本 AlembicAgent/tmp/verify-redesign/V7/dangling.ts，在 HEAD 与 v2、v3 上的结果：\n  - `def f(token):\\n    if token:\\n        headers = build_headers()\\n        session.mount(adapter)` 只遮 `headers`（`[redacted] = build_headers()`），`session.mount(adapter)` 原样；\n  - `class Token:\\n    kind = \"bearer\"\\n    ttl = 3600` 只遮 `kind`；\n  - `while not password:` 只遮下一行的首个记号。\n- 新设计会把这些块体整行遮到缩进回落，相对 HEAD 是大面积多遮。\n- 设计全文 grep `if token:`、`class Token`、`while not` 无命中；MM-06 标“否（如实披露）”，范围只写了 JS/TS。",
+   "requiredFix": "二选一：\n- 在 MM-06 补列 Python 一类块头（`if/elif/while token:`、`class Token:`，以及 TS/Rust 多行参数 `token:\\n    string,`），给出代表例和 RU-6 三仓语料实测项。由于相对 HEAD 是整块多遮，应改为需确认（新增 Q 项）。\n- 或者对分支 1 加键所在行的语境限定：同一行键前出现 `if/elif/while/class/def/with/for/except` 等语句关键字时不走分支 1，改走分支 2。这是对键的语境限定，不看值形态，不违反 D9。同时补 K 系列锚点。"
+  },
+  {
+   "gap": "不变量表述：INV-04 通道、INV-03 声明例外、FP-08 例外（附录 D #15）",
+   "status": "fixed",
+   "evidence": "- INV-04（设计:962）列出了五条通道：\n  - (a) releases.ts；\n  - (b) 规则参数，含 DB-03；\n  - (c) “引擎本来就不产出”，含 DB-04/05/06/08/10/17/18、DA-02/03/04；\n  - (d) `enabled.disabled` 开关；\n  - (e) D8 声明。\n  并写明“边界测试只守得住 (a)(e)，(b)(c)(d) 由历史门禁与批准表守”。\n- INV-03 改为“在相同的生产者声明下”比较，单列 code.search `codeSearchGutter` 显式例外。\n- §4.8 表下与 Q-18（:1798）都把 engine-error、newline-mismatch、input-too-large 三条整篇骨架路径列为 FP-08 例外；§1.3 原则 7 一致。\n- 附带核对：DF-05 的转义换行在 HEAD 推导口径里由 `structurePositions` 豁免（legacyRegressionOracle.ts:88-99 的 structuralExemptions），不进 m，所以它不构成 INV-04 之外的第六条通道。",
+   "requiredFix": "无"
+  },
+  {
+   "gap": "残余漏遮与 backlog 清单、Set-Cookie 判据（附录 D #16）",
+   "status": "fixed",
+   "evidence": "- §8.7（设计:1355-1375）的 BL-01 至 BL-15 逐项覆盖原缺口列出的全部写法：\n  - BL-05 TOML `\"\"\"`/`'''`；BL-06 properties 空白分隔；BL-07 HTTPie；BL-08 kubectl 引号未闭合续行；\n  - BL-09 terminal env 紧贴引号与 `/` 前导；BL-10 见证闸门的 PGP 多词头值、U+2028/NEL/零宽空格/` | ` 分隔、无换行 PKCS#1；\n  - BL-11 无数字段 xoxa/xoxr；BL-12 裸键 `=>`；BL-13 `-word`；BL-14 SAS 片段开头 `sig=`。\n- 对照 U5 §3.4（U5-requirements.md:127-154），其余条目已在 §3.4.3 与 §3.6 的 L05-L08、L13-L16、netrc default 中修补。\n- Set-Cookie 的判据写进了 `hdr.cookie`（设计:460）：“DSP-07 的只遮第一对按 cookie 计，不按行计；G 的折叠维度以此为判据”，并有锚点 RU-2 F7。\n- RU-11 R4 要求 backlog 文件逐项登记。",
+   "requiredFix": "无"
+  },
+  {
+   "gap": "超线性排查形态覆盖（附录 D #17）",
+   "status": "fixed",
+   "evidence": "- §6.4 D 族补了以下形态：\n  - SAS 三种：`'?sig=a&'.repeat(k)` 无 sv、`'sv=2020&'.repeat(k)+'sig='`、`'%26sig='.repeat(k)`；\n  - 底线主导形态 `'x://'+':@'.repeat(n)`；\n  - 近似头名：`'Authorizatio: x\\n'`、`'X-Authorization-Foo: '`；\n  - 每行一个未闭合 `${`。\n- B 族补了 `'tokens='`、`'token=|'`、`'token:x<'`、`'https://h/cb?'+'token_type=bearer&'`，与 sweep-partial.json 中“tokens= × N；token=| × N；token:x< × N；…token_type=bearer& × N”逐一对应。\n- `splitNameTokens` 有三档线性锚点，并与原正则逐例等价核对（2,013 例加 10,000 例）。sweep verifies 原文“在约 2013 个样本上与原版逐一比对”可对上，对应 RU-5 S7。\n- `citedRanges`/`#addCodeSnippet` 与 `stats()` 在 RU-10 T3 用探针核实，成立就修，不成立就把探针结果写进回填并结项。\n- 原缺口点名的项全部到位，遗漏的形态见 newIssues。",
+   "requiredFix": "无（K5 对“含 sweep 确切形态”的表述过满，另见 newIssues）"
+  },
+  {
+   "gap": "误伤棘轮归因（附录 D #18）",
+   "status": "fixed",
+   "evidence": "- §9.12（设计:1641-1653）明确恢复已批准设计测试要求 5。要求原文见 redaction-design-2026-10-19.md:500，原话可对上。\n- 三个方向都有：old→new 取推导时仓外算出的 v3 逐行指纹（§9.2 第 6 步），HEAD→new，上一版→new。\n- 另报告 ZE-1、行号栏、标注等放行谓词还原的行数，对应 run20-args.json RED-P5 的验收“误伤棘轮报告 ZE-1 还原的行数”。\n- 新增改写行必须能归因，否则阻塞 RU-6，对应锚点 W7。\n- 正文承认上一版是降级。",
+   "requiredFix": "无"
+  },
+  {
+   "gap": "拆包顺序与文件事实（附录 D #19，含 §10.1 文件与行数核对）",
+   "status": "fixed",
+   "evidence": "- 移动已改到 RU-6：见 §2.2 过渡期守护（设计:165）、§10.1（:1669）、§11 的 RU-5（只原地改 `splitNameTokens`）与 RU-6、Q-21。\n- 引擎通过 `ctx.sourceClass` 接收来源类别（§2.4:312-318），门面负责分类，所以 RU-1 至 RU-5 不需要 sourceClass.ts，守护不需要例外。\n- 在 HEAD a2edf10 上执行 `git grep evidenceFileClass`，导入方恰为 EvidenceCapture.ts:27、EvidenceLedgerStore.ts:64、sourcePolicy.ts:53、test/evidence-file-class.test.ts:18；evidence.ts:423 与 EvidenceLedgerStore.ts:470 只是注释。\n- §10.1 的行数与 `wc -l` 完全一致：Redaction.ts 92、frozenBaselines 639、trackedReplay 1226、hiddenSpans 1243、legacyFloor 1527、detectors 2774、render 835、sourcePolicy 1753、witnessGate 630。\n- 其余锚点抽查也吻合：\n  - evidence.ts:383 的标记正则、EvidenceLedgerStore.ts:230 的 `…[evidence truncated at entry cap]`、strip.ts:69；\n  - processEvents.ts:90/431/563、PcvNodeEvidenceRecorder.ts:2569 的 isSecretLikeKey；\n  - EvidenceCapture.ts:545、observations.ts:44/52、layer-contract.json:80；\n  - contract-surface.test.ts:1547 的 415。\n- §10.1 列出的文件在 HEAD 上全部存在。",
+   "requiredFix": "无（修订新写入的 LoopContext 落点与 PCV `:2352` 锚点两处事实错误见 newIssues）"
+  },
+  {
+   "gap": "权威标注（附录 D #20）",
+   "status": "partial",
+   "evidence": "已修部分：\n- §0.1（设计:22）改为逐字引用 checkpoint-2026-10-12.md:140 的“按推荐先堵泄漏，误伤也要处理；先做完整代码扫描与全局分析、深入设计方案，确认后再实施”；\n- G4（:74）引用“误伤也要处理”，全文已无“误伤也需要处理”；\n- G2（:72）把“回归样本作为测试数据保存”标为总控解读（Q-01）。\n仍有问题：\n- G2 的目标栏写“台账规则备注、推导记录、差异批准记录”，权威栏只有【用户决定】10-23。\n- 用户原话只有“历史信息作为备注和文件保存”。\n- decisions.md:328 把“‘文件’包括工作区台账中的历史规则备注”记为【总控解读】。\n- “推导记录”“差异批准记录”既不在用户原话里，也不在已记录的总控解读里。",
+   "requiredFix": "G2 权威栏只把“历史信息作为备注和文件保存”标为【用户决定】10-23；把“台账规则备注、推导记录、差异批准记录、回归样本”整体标为【总控解读，待确认 Q-01】，或者把目标栏改写为只复述原话。"
+  },
+  {
+   "gap": "RED-P4f 遗留第 2 条与 FP-03 接线（附录 D #21）",
+   "status": "partial",
+   "evidence": "已修部分：\n- §4.4（设计:871）恢复为“按层级写成 (2^d−1) 个反斜杠加 n，`\\u000a` 也一样，只暴露换行个数”，与 workflows/run22-args.json“2）…改为规范化重出 \\n，只暴露换行个数”一致；有 RU-1 E10 锚点；DF-05 标为“D3；RED-P4f 遗留第 2 条【总控裁定】”。\n- 缓存键改为 `sha256(text) ‖ declarationEpoch`（:764、:1119），结果透明。\nFP-03 的落点仍不对：\n- §3.8.3（:758）写落点为“`PcvNodeEvidenceRecorder.ts` sourceRefs 收集路径（`:2352` 附近）里对项目文件索引解析成功的分支”。\n- HEAD 上 :2352 位于 `collectSourceRefs` 内（`if (isSecretLikeKey(key)) { continue; }`），只做递归收集，没有任何索引解析。\n- 真正的解析在 `normalizeSourceRefsForEvidence`（:1941），成功分支是 :1957 的 `if (normalized.status === 'active' && normalized.normalizedRef)`。调用链为 buildPcvNodeEvidenceSummary:765 → normalizePcvEvidenceSourceRefs:2009。\n- 按 :761 的规则“如果核实发现收集路径没有解析步骤，rel.source-ref 不进表”，在 :2352 核实会得出错误的否定结论，导致 DF-04 被误关。\n- migration-plan.md:507 沿用了同一锚点。\n另外，新缓存键在生产中基本失效，见 newIssues 第 1 条。",
+   "requiredFix": "- 把落点改为 `normalizeSourceRefsForEvidence` 的 :1957 成功分支。\n- 明确声明的字面是 `${normalized.normalizedRef}${parsed.lineSuffix}`，即进入 summary 的规范化引用。\n- 写明回调怎样到达该函数（经 `createPcvNodeEvidence(ctx: LoopContext)` 建索引时一并挂上）。\n- 同步改 migration-plan.md:507。\n- 缓存问题按 newIssues 第 1 条修。"
+  }
+ ],
+ "newIssues": [
+  {
+   "area": "FP-03 接线 / §6.6 热路径缓存",
+   "severity": "major",
+   "issue": "修订把缓存键改成 `sha256(text) ‖ declarationEpoch`，每次登记或淘汰都让 epoch 加一（设计:764）。生产中几乎每轮都有证据采集，都会登记一条新标注，所以每轮都让整份历史的缓存全部失效。processEvents 热路径的缓存因此在主要的生产形态下基本无效。门禁 C1 只在“声明集合保持稳定”的前提下断言 ≤1.1 倍，测不出这个问题。",
+   "evidence": "- observations.ts:44、:52：每次 `captureEvidenceFromEnvelope` 有条目就追加标注。按 §3.8.3 第 2 步，这里随即调用 `declareEvidenceAnnotation`。\n- processEvents.ts:106 的 projectLlmInputEvent 经 formatDeveloperVisibleMessage（:424-431）在每次 LLM 调用时把全部历史重新脱敏。sweep-partial.json 的 evidence 组 suspects 第 4 条记有“每轮对全部历史逐条重新脱敏”。\n- 设计:1123 的 C1 写明“声明集合在模拟中保持稳定；另有一例在每轮登记一条新标注，断言输出正确、缓存按 epoch 失效”，没有对后一种情形断言开销。\n- migration-plan.md:518 的 A12-2 同样只断言失效与输出正确。\n- 已批准 D13（redaction-design-2026-10-19.md:582）把“实例级缓存压低开销”作为阶段 4 的手段。",
+   "suggestedFix": "让缓存与声明无关：\n- 缓存引擎在 D8 放行之前的结果（硬软极大段与报告），每次调用时用当次声明集合做线性的 D8 后处理再渲染；\n- 或者键只包含与本文本相关的声明，例如末行是否命中登记集合及其摘要、文本叶子是否等于某条已声明引用。\nC1 增加“每轮登记一条新标注”的变体，同样断言累计处理字符 ≤ 去重量的 1.1 倍。"
+  },
+  {
+   "area": "FP-03 接线（sourceRef 声明落点）",
+   "severity": "minor",
+   "issue": "修订给出的落点行号指错了函数：:2352 是不做解析的原始收集。按设计自带的核实分支执行，会得出“没有解析步骤”的错误结论，把 DF-04 关掉。另外，“片段与已声明引用逐字相等”的作用范围没有定义；登记集合挂在实例级 LRU 上，会对该 runtime 的任何 `redact(text)` 生效，超出已批准 D8“PCV sourceRefs 的行号后缀是否做字段级豁免”的字段级范围。",
+   "evidence": "- PcvNodeEvidenceRecorder.ts:2335-2360 是 `collectSourceRefs` 的递归收集，并在 :2352 跳过敏感键；解析位于 :1941-1971，成功分支在 :1957。\n- 设计:758、:761；migration-plan.md:507。\n- redaction-design-2026-10-19.md:577 的 D8 写的是“字段级豁免”。\n- 设计 §3.8.2 中 `rel.source-ref` 的谓词是“片段与调用方声明的 resolvedSourceRefs 某条逐字相等”。",
+   "suggestedFix": "- 锚点改为 :1957 成功分支，声明字面为规范化引用加行号后缀。\n- 把 `rel.source-ref` 限定为“sanitizeDeveloperData 处理 sourceRefs 类字段的字符串叶子整体等于已声明引用”，不对任意文本中的子串生效。\n- 泄漏面分析按字段级重写。"
+  },
+  {
+   "area": "拆包与文件事实（declareEvidenceAnnotation 的类型落点）",
+   "severity": "minor",
+   "issue": "设计说 `ctx.loopCtx.declareEvidenceAnnotation` 是“ToolPipelineContext 上新增的可选回调字段（toolPipeline/contracts.ts）”。但 observations 中 `ctx.loopCtx` 的类型是 `LoopContext`（ToolExecContext.loopCtx），ToolPipelineContext.loopCtx 是从 LoopContext 里 Pick 出来的 ToolLoopPort。所以这个字段必须加在 src/agent/runtime/LoopContext.ts，并加进 ToolLoopPort 的 Pick 列表。§10.1 和迁移计划 RU-12 的文件清单都没有 LoopContext.ts，在按文件加锁的编排下实施者会被卡住。PCV 侧的 `declareResolvedSourceRef` 同样要经 `createPcvNodeEvidence(ctx: LoopContext)` 注入。",
+   "evidence": "- contracts.ts:24-51：ToolLoopPort 是 Pick<LoopContext,…>，ToolExecContext 中 `loopCtx: LoopContext`。\n- observations.ts:35 的 `after(call, _result, ctx: ToolExecContext, meta)`。\n- 设计:749、:1177（B11）、:1675；migration-plan.md:504 的文件清单与 :506。\n- PcvNodeEvidenceRecorder.ts:366 的 `createPcvNodeEvidence(ctx: LoopContext)`。",
+   "suggestedFix": "把落点改写为“LoopContext 新增可选字段并加入 ToolLoopPort 的 Pick 列表”；§10.1 与 RU-12 的文件清单加入 src/agent/runtime/LoopContext.ts；PCV 回调经 createPcvNodeEvidence 的 ctx 传入。"
+  },
+  {
+   "area": "拆包顺序（设计与迁移计划的包编号）",
+   "severity": "minor",
+   "issue": "设计用 RU-D0、RU-0 至 RU-11，迁移计划用 RU-01 至 RU-15，两者编号含义冲突，又没有映射表。设计中多处“RU-10”指证据尾项，迁移计划的 RU-10 却是差异报告，证据尾项在迁移计划里是 RU-14。按设计锚点派发时容易把 T3 探针放进错误的包。",
+   "evidence": "- 设计 §6.4“两个未核实项，RU-10 先用步数与规模增长探针核实”，§6.7 表、Q-19、附录 D #17“RU-10 T3”、§11 的 RU-10。\n- migration-plan.md:23 写“出差异报告（RU-10）”，§2.1 依赖图中 RU-14 是证据尾项。\n- migration-plan.md:46 只说明锚点字母沿用设计，没有包号映射。",
+   "suggestedFix": "在迁移计划 §0 或 §2 增加“设计包号 → 计划包号”对照表（例如设计 RU-10 → 计划 RU-14，设计 RU-6 → 计划 RU-10 加 RU-11）；或者把设计第 11 节与正文中的包号统一改成计划编号。"
+  },
+  {
+   "area": "超线性形态覆盖（K5 表述与旧性能用例迁移）",
+   "severity": "minor",
+   "issue": "K5 写“第 6.4 节 B 族全部形态（含 sweep 确切形态）”，但 sweep detectors 组列出的部分形态不在 §6.4。同时 §9.11 删除 redaction-floor-performance.test.ts，理由是“由新性能门禁取代”，却没有把其中约 31 个具名对抗形态逐一迁入 §6.4，部分已证实过的病态形态会丢失回归覆盖。",
+   "evidence": "- sweep-partial.json detectors 组列出的形态 `'token:!'`、`'token:|'` 重复、`'https://h/usage?'+'prompt_tokens=12&completion_tokens=34&total_tokens=46&'.repeat(k)`、`'curl https://h/x?access_key=$AK0&secret_key=$SK0&…'`，在设计全文 grep 无命中。\n- test/redaction-floor-performance.test.ts 的具名形态中，以下几项在 §6.4 没有对应：'base64 JSON array'、'base64url JSON array'、'JWT-like segments with trailing-comma JSON'、'Digest values opened by varying backslash-quote runs'、'Cookie values opened by varying backslash-quote runs'、'truncated prefixed tokens, one per line'、'truncated prefixed tokens with an ellipsis'、'nested URL brace groups sharing one tail'、'log lines with 40-pair Cookie headers'。\n- 设计:1637 的删除行。",
+   "suggestedFix": "- 在 §6.4 补入上述 sweep 形态。\n- 为 redaction-floor-performance.test.ts、redaction-source-policy-performance.test.ts 的每个具名形态写迁移表：迁到哪个族的哪条生成式，或注明为何已被等价覆盖。\n- K5、F4、P2 的锚点引用这张表。"
+  }
+ ]
+}

@@ -1,0 +1,36 @@
+{
+  "verdicts": [
+    {
+      "findingId": "U08-F03",
+      "verdict": "confirmed",
+      "reasoning": "已核实：src、../Alembic/lib、../Alembic/bin 中都没有 setRouter 调用，AgentRuntimeBuilder.ts:99 与 AgentRuntime.ts:210 的 getRouter?.() 兜底恒为 null（宿主另外注入 toolRouter=ToolRouterAdapter）。InternalToolHandlerStore 只在 UnifiedToolCatalog 上实现，没有读取方。宿主 AgentModule.ts:73-80 只 new UnifiedToolCatalog() 并 register Dashboard/Skill manifest（id 为 dashboard 操作 id 与 skill_search/skill_load 等），注释也自称“只保留 manifest store”。toolRegistry 在宿主中只传给 agentService；Agent 内唯一读取是 duplicateCache.ts:51-56 的 getManifest(toolId)，运行时 toolId（code/graph/...）与这些 manifest id 不重合，所以恒为 null。宿主 ai.ts 的 getManifest 读的是 capabilityCatalog（RuntimeCapabilityCatalog），不是这个对象。getInternalTool 把 owner 写死为 'core' 也属实。是死代码和维护负担，不影响结果，低严重度。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "依赖待决事项②（公开面收窄：UnifiedToolCatalog 及其方法在 451 个冻结绑定内）和①（重复调用缓存去留：duplicateCache 判定只读工具依赖 getManifest）。决定前不改代码。决定后再二选一：收窄为纯 manifest 存储（删除 router/handler/definition/InternalToolHandlerStore 路径，同时删除 AgentRuntime/AgentRuntimeBuilder 中恒为 null 的 getRouter 兜底）；或让 duplicateCache 改读 RuntimeCapabilityCatalog/TOOL_REGISTRY 的风险声明。",
+      "behaviorChange": "public-api"
+    },
+    {
+      "findingId": "U08-F04",
+      "verdict": "confirmed",
+      "reasoning": "已核实：readSchemas（schemaQuery.ts:59-76）只校验每条的 name 类型与 parameters 是否为对象，不检查重名；projectQueryResult 171-185 按 Object.hasOwn(allowedTools, name) 过滤，同名的每条都会保留，narrowSchemas 也不去重，结果原样交给 provider。当前生产宿主的 capabilityCatalog 是 RuntimeCapabilityCatalog（AgentRuntime.ts:2219 取 'capabilityCatalog'），键唯一，所以现在不会触发；但这是外部宿主输入进入核心流程前的校验缺口，违反仓库校验规则，修复成本低，并且与现有 fail-closed 语义一致。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "在 readSchemas 中用 Set 记录已出现的 name，重名时抛 new Error(`${error}: duplicate tool schema '${name}'`)，新端口和旧端口路径共用。不改公开签名。补测试：新端口 querySchemas 和旧端口 toToolSchemas/toMixedSchemas 返回重名 schema 时都被拒绝；唯一名称时行为不变。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U08-F05",
+      "verdict": "confirmed",
+      "reasoning": "已核实：CapabilityCatalog.list 在 61 行通过 lifecycle 相等检查后，67 行仍以 manifest.lifecycle !== 'disabled' 结尾，所以 list({ lifecycle: 'disabled' }) 恒为 []，与 CapabilityListFilter.lifecycle 接受 CapabilityLifecycle（含 'disabled'）的类型承诺矛盾。目前唯一调用方是 querySchemas 内部的 this.list()，宿主和 src 都没有带过滤器调用 list，所以只是潜在契约漂移，维持低严重度。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "建议的改法：末行改为 `return filter.lifecycle !== undefined || manifest.lifecycle !== 'disabled';`，querySchemas 的无参调用仍排除 disabled，签名不变，但会改变公开方法 list 在显式过滤 disabled 时的返回值。如果待决事项②决定收窄或删除 list，就随收窄一起处理，不必单独修。补 surface/lifecycle/ids 及组合的过滤测试。",
+      "behaviorChange": "public-api"
+    },
+    {
+      "findingId": "U08-F06",
+      "verdict": "confirmed",
+      "reasoning": "已核实：src/tools/runtime/router.ts 不引用任何 catalog；GovernanceEngine 在 AlembicAgent/src、Alembic/lib、AlembicCore/src 中只出现在这条注释里；toToolSchemasForModel 是新增方法，父类没有，不是覆盖；markExpanded/markExpandedAll 在 src 和宿主中都没有调用方，并且生产中的 schema 查询走 container 的 'capabilityCatalog'（RuntimeCapabilityCatalog），不走 UnifiedToolCatalog，所以“使用后按轮展开”和 token 节省比例在生产中都不成立；“Types inlined from deleted ToolDefinition.ts”是历史残留。这是纯注释漂移，会误导维护者。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "只改注释，用简体中文写当前事实：生产中作为宿主 Dashboard/Skill manifest 存储（toolRegistry 单例）；definition/handler/router/InternalToolHandlerStore 是兼容公开面，生产中无消费方；lazy 展开状态是实例级的，只有当本实例被当作 schema 查询端口时才生效，生产 schema 来自 RuntimeCapabilityCatalog。删除 ToolRouter/GovernanceEngine 兼容的说法和未经验证的 token 比例，把 toToolSchemasForModel 的注释改为“包装 querySchemas”，删掉 ToolDefinition.ts 的历史注释。如果后续按 F03 收窄该类，就与收窄合并处理。",
+      "behaviorChange": "none"
+    }
+  ]
+}

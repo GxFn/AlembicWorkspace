@@ -1,0 +1,223 @@
+{
+  "baselineCommit": "0ed814946795e3084e71afad32aae7fd193be353",
+  "status": "completed-R02",
+  "scope": "R02 Agent AI full region, direct existing main; neighboring repositories read-only",
+  "files": [
+    {
+      "path": "src/ai/contracts.ts",
+      "reviewedFullFile": true,
+      "role": "AI base DTOs and host callback data",
+      "conclusion": "UnifiedMessage and Transport now share FunctionCallResult; TokenUsagePayload is defined once; continuation adds an optional projectionHash with explicit legacy handling.",
+      "sha256": "4ee74f029994066eb065bc548881414940c6ea54faa904b198925f00e91bacae",
+      "validation": [
+        "gateway-protocol-baseline.log",
+        "continuation-binding-green.log",
+        "gateway-contract-independent-review.json",
+        "full-check.log (pending completion)"
+      ]
+    },
+    {
+      "path": "src/ai/gateway/LLMGateway.ts",
+      "reviewedFullFile": true,
+      "role": "Model resolution, guarded request dispatch, reliability and public response projection",
+      "conclusion": "Use registry-owned bare IDs before the established unknown-name heuristic; use canonical guard outputs; isolate usage observers; retain whitelist/nullability projection and one retry owner.",
+      "sha256": "e91b0b19c38682e14c98afabc49bfa51960b6fd1a6f83382b7639640f8c524be",
+      "validation": [
+        "gateway-protocol-baseline.log",
+        "continuation-binding-green.log",
+        "gateway-contract-independent-review.json",
+        "full-check.log (pending completion)"
+      ]
+    },
+    {
+      "path": "src/ai/gateway/index.ts",
+      "reviewedFullFile": true,
+      "role": "Existing public Gateway class/type exports",
+      "conclusion": "Retain public entrypoints; the barrel exports real classes and contracts, not a duplicate implementation.",
+      "sha256": "a7d1736d038fc65f737d5c019811c9422f86419700e652f04eda6269f033de18",
+      "validation": [
+        "gateway-protocol-baseline.log",
+        "continuation-binding-green.log",
+        "gateway-contract-independent-review.json",
+        "full-check.log (pending completion)"
+      ]
+    },
+    {
+      "path": "src/ai/index.ts",
+      "reviewedFullFile": true,
+      "role": "AI package facade composition",
+      "conclusion": "Retain the existing Provider/Gateway/registry/Transport surface. No SDK-internal context, hash or raw HTTP-error helper is added to the public runtime exports.",
+      "sha256": "6e9da2e470f6c27dcb5008ff1174d49778593c1dd1fd8c85642c7a8dd22e8e23",
+      "validation": [
+        "gateway-protocol-baseline.log",
+        "continuation-binding-green.log",
+        "gateway-contract-independent-review.json",
+        "full-check.log (pending completion)"
+      ]
+    },
+    {
+      "path": "src/ai/transport/sdkProtocol.ts",
+      "reviewedFullFile": true,
+      "role": "SDK request/result projection, argument/schema and usage validation",
+      "conclusion": "Keep protocol-specific text/usage semantics. Build the visible response once and bind continuation from validated text/tool calls rather than reparsing them.",
+      "sha256": "c3543b1bce8f810035b401401b62b09f158108593706a8b0bf55cf210b84bc98",
+      "validation": [
+        "gateway-protocol-baseline.log",
+        "continuation-binding-green.log",
+        "gateway-contract-independent-review.json",
+        "full-check.log (pending completion)"
+      ]
+    },
+    {
+      "path": "src/ai/transport/sdkContinuation.ts",
+      "reviewedFullFile": true,
+      "role": "Capture and replay native reasoning/content metadata",
+      "conclusion": "Require complete nonoverlapping text coverage. Validate new message/native-attachment fingerprints; legacy receipts remain explicit unverified compatibility; identity and kind checks still precede replay.",
+      "sha256": "d13ec78cba9c0045b37c21f8e82188b851fa7bc01acf694ea51dea7d4528241f",
+      "validation": [
+        "gateway-protocol-baseline.log",
+        "continuation-binding-green.log",
+        "gateway-contract-independent-review.json",
+        "full-check.log (pending completion)"
+      ]
+    },
+    {
+      "path": "src/ai/transport/sdkContext.ts",
+      "reviewedFullFile": true,
+      "role": "Internal SDK invocation identity and canonical replay fingerprint leaf",
+      "conclusion": "Own SdkCallContext, sdkConnection and sdkProjectionHash so continuation no longer type-imports its protocol caller; actual JSON normalization precedes stable key ordering.",
+      "sha256": "48232cc00698514d7a439085e711a80da7e54a0a89eb67580af9afafc6a4fdf0",
+      "validation": [
+        "gateway-protocol-baseline.log",
+        "continuation-binding-green.log",
+        "gateway-contract-independent-review.json",
+        "full-check.log (pending completion)"
+      ]
+    }
+  ],
+  "sourceCounts": {
+    "AIAtStart": 44,
+    "newSdkContext": 1,
+    "retiredInternalFiles": 2,
+    "AICurrent": 43,
+    "totalSourceBefore": 273,
+    "totalSourceCurrent": 272
+  },
+  "findings": [
+    {
+      "id": "R02-GW-01",
+      "status": "fixed",
+      "issue": "Usage observer rejection could escape or be silent despite completed model work",
+      "red": "gateway-usage-red.log",
+      "green": "gateway-continuation-green.log"
+    },
+    {
+      "id": "R02-GW-02",
+      "status": "fixed",
+      "issue": "Guard supplied a valid replacement effort but Gateway discarded it as filtered",
+      "red": "guard-projection-red.log",
+      "green": "sdk-context-guard-green.log"
+    },
+    {
+      "id": "R02-GW-03",
+      "status": "fixed",
+      "issue": "Registered bare Ollama model IDs were routed to OpenAI by the heuristic",
+      "red": "gateway-model-routing-red.log",
+      "green": "dto-routing-green.log"
+    },
+    {
+      "id": "R02-REPLAY-01",
+      "status": "fixed",
+      "issue": "A continuation could omit appended/current text or reuse an old signature after an equal-length text/argument/native metadata change",
+      "red": [
+        "continuation-red.log",
+        "continuation-binding-red.log"
+      ],
+      "green": "continuation-binding-green.log",
+      "independent": "gateway-contract-independent-review.json"
+    },
+    {
+      "id": "R02-EMBED-COMPAT-01",
+      "status": "fixed",
+      "issue": "The explicit legacy OpenAI embedding path advertised no batch limit despite the pinned SDK rejecting more than 2048 values",
+      "red": "openai-batch-red.log",
+      "green": "openai-batch-green.log",
+      "boundary": "No change to independent production Qwen embedding or LLM discovery/switching."
+    },
+    {
+      "id": "R02-CACHE-LIFECYCLE",
+      "status": "fixed",
+      "issue": "The initial proxy fix added a module-global counter and a Promise API missing from the actual host TS library target",
+      "red": [
+        "before-cache-lifecycle-full-check.log",
+        "before-host-lib-full-check.log"
+      ],
+      "green": [
+        "proxy-lifecycle-green.log",
+        "proxy-consumer-green.log"
+      ],
+      "independent": "proxy-final-lifecycle-review.json",
+      "fix": "Use the existing lazy managed Map identity, remove its now-obsolete empty-Map exception, and use the standard Promise constructor."
+    }
+  ],
+  "delegatedReports": [
+    "provider-management-review.json",
+    "transport-review.json",
+    "model-policy-review.json",
+    "usage-retirement-review.json"
+  ],
+  "compatibilityNotes": [
+    "TransportFunctionCall remains importable; Transport usage required/null and Provider usage optional remain structurally compatible.",
+    "TokenUsagePayload existing Manager export is a re-export from base contracts; no management reverse dependency.",
+    "Schema failure remains null, incomplete tool history remains explicit text conversion, and explicit toolChoice none remains an execution boundary.",
+    "Old native continuation without a fingerprint is compatibility-only with a legacy_projection_unverified diagnostic; it cannot prove that equal-length original text was unchanged.",
+    "Generic SDK HTTP400 without an unambiguous restriction fact is not guessed into a provider switch."
+  ],
+  "selfReview": {
+    "scope": "Real provider chains, fixed independent embedding, public exports, errors and partial/batch behavior preserved; only confirmed in-scope issues fixed.",
+    "quality": "RED/GREEN through real SDK plus fake HTTP; independent typed DTO/replay and proxy-lifecycle reviews. Full check controls final completion."
+  },
+  "knowledgeAssist": {
+    "prime": "degraded stale checkpoint; only locally confirmed general rules used",
+    "workStart": "server output validation failed with unrecognized data field; no workRef returned",
+    "guardClaim": "No knowledge lifecycle or Guard success claimed; source/test/independent evidence is authoritative."
+  },
+  "commits": [
+    {
+      "hash": "d1646f0cd0d4c44159f8c08e3fd9f11b7296ee90",
+      "subject": "refactor(ai): remove unused usage helpers and document contracts"
+    },
+    {
+      "hash": "53a43231ef940b9aa20d052b540b7f1b6037d30a",
+      "subject": "fix(ai): preserve proxy leases and safe HTTP failure metadata"
+    },
+    {
+      "hash": "297e783a04d106c5f50f861b208938ce4ca490d0",
+      "subject": "fix(ai): validate inputs and preserve provider failure semantics"
+    },
+    {
+      "hash": "a91f8b871e774d8c72d9bd640f39c83ac5d6f86c",
+      "subject": "refactor(ai): unify SDK contracts and bind native replay integrity"
+    }
+  ],
+  "verification": {
+    "command": "npm run check",
+    "exitCode": 0,
+    "testFiles": 72,
+    "passedTests": 1449,
+    "baselineTests": 1373,
+    "newRegressionCases": 81,
+    "removedUnusedHelperCases": 5,
+    "netTestIncrease": 76,
+    "lintWarnings": 17,
+    "publicExports": 15,
+    "publicBindings": 451,
+    "strictConsumer": "passed",
+    "sideEffectExemptions": 1,
+    "node": "22.23.2",
+    "logSha256": "5d81b8453bf400eaa5a07dd45e316256c2f75aed94749036f7dae01cdc595bed"
+  },
+  "finalHead": "d1646f0cd0d4c44159f8c08e3fd9f11b7296ee90",
+  "agentWorktreeClean": true,
+  "nextRegion": "R03 tool kernel/catalog contracts and schema query ownership"
+}

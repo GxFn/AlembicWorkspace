@@ -1,0 +1,17 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import pathGuard from '__CORE_ROOT__/src/shared/PathGuard.ts';
+import { WriteZone } from '__CORE_ROOT__/src/infrastructure/io/WriteZone.ts';
+const root=fs.mkdtempSync(path.join(os.tmpdir(),'alembiccore-review-path-'));
+try {
+ const project=path.join(root,'project'),outside=path.join(root,'outside');
+ fs.mkdirSync(project);fs.mkdirSync(outside);
+ fs.symlinkSync(outside,path.join(project,'.asd'),'dir');
+ pathGuard.configure({projectRoot:project,knowledgeBaseDir:'Alembic'});
+ const zone=new WriteZone({projectRoot:project,dataRoot:project,knowledgeBaseDir:'Alembic',ghost:false});
+ const target=zone.runtime('review-probe.txt');
+ const permitted=pathGuard.isProjectWriteSafe(target.absolute);
+ zone.writeFile(target,'review only');
+ console.log(JSON.stringify({case:'symlinked-runtime-directory',guardPermitted:permitted,wroteOutside:fs.existsSync(path.join(outside,'review-probe.txt'))}));
+} finally {pathGuard._reset();fs.rmSync(root,{recursive:true,force:true});}

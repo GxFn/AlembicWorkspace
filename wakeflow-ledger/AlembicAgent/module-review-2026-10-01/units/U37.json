@@ -1,0 +1,261 @@
+{
+  "unitId": "U37",
+  "moduleSummary": "U37 只包含 src/agent/memory/ActiveContext.ts（1437 行），它是单次 Agent 运行的会话工作记忆：scratchpad 关键发现、ReAct 轮次/动作/观察、滑动窗口压缩与 Observation Ledger、计划提取与进度端口、蒸馏（distill）以及严格链上下文投影。核心问题是生产路径（toolPipeline traceRecord）传入的是 ToolResultEnvelope，而压缩策略按裸业务结果编写，导致 distill().toolCallSummary 与部分 ledger 行变成 envelope 元数据噪声（callId/startedAt/durationMs JSON 或“类 ?”），这些内容会进入 SessionStore、宿主 DimensionResultConsumer/SkillConsumer 的“探索记录”补强文本和 L4 压缩包。其次是计划提取的授权标记不会过期、且拒绝提示词明确允许的 1 步计划。其余为死代码/公开面冗余（兼容 API、lightweight、fromJSON、严格上下文绑定无生产写入方）、静默降级缺日志和重复的 envelope 守卫。",
+  "files": [
+    {
+      "path": "src/agent/memory/ActiveContext.ts",
+      "lines": 1437,
+      "readCompletely": true,
+      "responsibility": "拥有单个维度/会话 scope 内的工作记忆状态：scratchpad 关键发现（note_finding 写入）、ReAct 轮次记录（thought/actions/observations/reflection）、工具观察滑动窗口与压缩后的 Observation Ledger、从 LLM 文本提取的计划及其历史、蒸馏报告和严格链 Core 证据投影的绑定。它不拥有计划进度匹配（PlanTracker）、反思/nudge 生成（NudgeGenerator）、scope 生命周期（MemoryCoordinator）、证据台账校验（memory handler）或持久化（SessionStore）。",
+      "interface": [
+        {
+          "name": "ActiveContext (class, named + default export)",
+          "kind": "class",
+          "contract": "constructor({maxRecentRounds=3, lightweight=false})；maxRecentRounds 非非负整数时同步抛 RangeError（MemoryCoordinator 借此在替换 scope 前拒绝非法配置）。实例非线程安全的可变状态容器，无取消/超时语义。公开面冻结在 config/agent-public-api-signatures.json（根与 memory 子路径各一个 class 绑定）。"
+        },
+        {
+          "name": "startRound(iteration) / endRound()",
+          "kind": "method",
+          "contract": "开启新轮次（若上一轮未关闭则先自动关闭）；endRound 幂等，只在有当前轮时写入 rounds。由 AgentRuntime.#performReactLoop 调用。"
+        },
+        {
+          "name": "setThought(text) / setReflection(text) / setRoundSummary(summary)",
+          "kind": "method",
+          "contract": "仅在有当前轮且 text 非空时写入当前轮；无当前轮静默忽略。roundSummary 写入后无任何读取方。"
+        },
+        {
+          "name": "recordToolCall(toolName, args, result, isNew)",
+          "kind": "method",
+          "contract": "生产主入口（toolPipeline/observations.ts traceRecord，传 meta.envelope || result）。向当前轮写入 action（含 ok 与 code.read 的 successfulReadPaths）与 observation 元数据；非 lightweight 时进入滑动窗口，超出 maxRecentRounds 的最旧观察被压缩进 #compressedObservations。无当前轮时只写滑动窗口。对不可 JSON 序列化的 result 会在 buildObservationMeta 中抛错。"
+        },
+        {
+          "name": "addAction / addObservation / observe",
+          "kind": "method",
+          "contract": "旧 RT/WM 兼容入口；src 与宿主均无生产调用方（observe 仅测试使用）。observe 复制了 recordToolCall 的滑动窗口逻辑但不记录 args。"
+        },
+        {
+          "name": "noteKeyFinding(finding, evidence='', importance=5, round=0, evidenceRefs?)",
+          "kind": "method",
+          "contract": "写入 scratchpad；evidence 归一为字符串，importance 夹到 [1,10]，evidenceRefs 防御性拷贝；日志失败经 observeSafely 吞掉不影响写入。由 MemoryCoordinator.noteFinding 调用（handler 已先做引用校验与 importance 归一）。"
+        },
+        {
+          "name": "extractAndSetPlan(text, iteration) / expectPlan() / setPlan / updatePlan",
+          "kind": "method",
+          "contract": "extractAndSetPlan 从前 2000 字符提取至少 2 行的编号/项目列表（多数为问句则拒绝）；已有计划时仅在 expectPlan 授权后覆盖，覆盖时旧计划进 history；返回是否写入。expectPlan 由 PlanTracker 在发出计划/重规划 nudge 时调用。setPlan/updatePlan 公开但无生产调用方。"
+        },
+        {
+          "name": "getPlan() / getPlanStepsMutable() / getPlanHistory() / getCurrentRoundActions() / getCurrentIteration()",
+          "kind": "method",
+          "contract": "getPlan/getPlanHistory/getCurrentRoundActions 返回克隆快照；getPlanStepsMutable 有意返回内部可变引用供 PlanTracker 标记 done；getCurrentIteration 在无当前轮或 iteration 为 0 时返回 null（仅测试使用）。"
+        },
+        {
+          "name": "buildContext(tokenBudget=Infinity)",
+          "kind": "method",
+          "contract": "lightweight 返回 ''；否则按 importance 降序在预算内输出 scratchpad（超额条目计数并记 info 日志），剩余预算 >100 时输出按类别去重/限额的 Observation Ledger（仅含已压缩观察，不含最近 N 条原始观察）。由 MemoryCoordinator 动态记忆段消费。"
+        },
+        {
+          "name": "distill(): DistilledContext",
+          "kind": "method",
+          "contract": "输出 keyFindings、toolCallSummary（已压缩 + 尚在窗口内的观察各取 summary 前 150 字符）、stats、plan、totalObservations、compressedCount 以及可选 strictAnalysisContext。消费方：MemoryCoordinator.completeDimension→SessionStore、analysisArtifact、l4MemoryPackage（上下文压缩）、宿主 DimensionResultConsumer。"
+        },
+        {
+          "name": "bindStrictAnalysisContext(context)",
+          "kind": "method",
+          "contract": "schemaVersion 必须为 1 且重算 contextHash 必须一致，否则抛 Error('STRICT_CONTEXT_SCHEMA_UNSUPPORTED'|'STRICT_CONTEXT_HASH_MISMATCH')。生产代码无调用方，仅 fromJSON 与测试使用。"
+        },
+        {
+          "name": "getThoughts() / getRecentSummary(n=3) / getStats() / getHighPriorityFindings(min=7)",
+          "kind": "method",
+          "contract": "只读统计投影；getRecentSummary 无已关闭轮次时返回 null（NudgeGenerator 消费），getStats 被 PlanTracker/NudgeGenerator/distill 消费；getThoughts、getHighPriorityFindings 无生产调用方。"
+        },
+        {
+          "name": "scratchpadSize / totalObservations (getter)",
+          "kind": "getter",
+          "contract": "scratchpad 条数；滑动窗口累计观察数（lightweight 下恒为 0，与 getStats().totalObservations 的轮次观察数语义不同）。"
+        },
+        {
+          "name": "toJSON() / static fromJSON(json)",
+          "kind": "method",
+          "contract": "toJSON 输出轮次、scratchpad、计划等快照（compressedObservations/planHistory 只给计数）；fromJSON 只恢复 rounds/scratchpad/totalObservations/plan/strictAnalysisContext，丢弃滑动窗口、压缩观察、计划历史和构造选项，且不校验 rounds 结构。无生产调用方。"
+        },
+        {
+          "name": "clear()",
+          "kind": "method",
+          "contract": "清空全部子区（不重置 #expectingPlan）；由 MemoryCoordinator.completeDimension/dispose 在蒸馏后调用。"
+        },
+        {
+          "name": "static buildObservationMeta(toolName, args, result, isNew)",
+          "kind": "method",
+          "contract": "生成 gotNewInfo/resultType/keyFacts/resultSize/toolCall 元数据；仅 gotNewInfo 被 getRecentSummary 读取，其余字段无消费方；每次调用对完整 result 做 JSON.stringify 仅为 resultSize。"
+        }
+      ],
+      "consumers": [
+        "src/agent/memory/MemoryCoordinator.ts（createDimensionScope 创建、buildContext 动态记忆段、noteFinding 写 scratchpad、completeDimension distill→SessionStore 后 clear）",
+        "src/agent/runtime/AgentRuntime.ts（startRound/endRound/setThought/extractAndSetPlan/setRoundSummary；L4 provider 传 ctx.trace 给 l4MemoryPackage）",
+        "src/agent/runtime/toolPipeline/observations.ts（traceRecord 中间件 recordToolCall，传入 meta.envelope || result）",
+        "src/agent/context/exploration/PlanTracker.ts（expectPlan/getPlan/getPlanStepsMutable/getCurrentRoundActions/getStats）",
+        "src/agent/context/exploration/NudgeGenerator.ts（getRecentSummary/getStats/getPlan/setReflection）",
+        "src/agent/context/l4MemoryPackage.ts（distill().toolCallSummary/totalObservations 进入上下文压缩包）",
+        "src/agent/evaluation/analysisArtifact.ts + gateEvaluators.ts（distill keyFindings/strictAnalysisContext 构建质量门工件）",
+        "src/agent/runtime/LoopContext.ts / SystemRunContext.ts / service/SystemRunContextFactory.ts（类型与 trace 注入）",
+        "src/agent/memory/index.ts（memory 子路径再导出）",
+        "../Alembic/lib/recipe-pipeline/generate/execution/DimensionRuntimeBuilder.ts（getActiveContext 注入 SystemRunContext）",
+        "../Alembic/lib/recipe-pipeline/generate/execution/consumers/DimensionResultConsumer.ts（distill 结果写 SessionStore，并在 analysisText 过短时用 toolCallSummary 合成“探索记录”）",
+        "../Alembic/lib/recipe-pipeline/generate/skill-delivery/SkillConsumer.ts（经 SessionStore 读取 toolCallSummary 合成“探索记录”）"
+      ],
+      "dependencies": [
+        "@alembic/core/logging（Logger）",
+        "#shared/observers.js（observeSafely）",
+        "#shared/tokenUtils.js（estimateTokens）",
+        "#tools/kernel/index.js（ToolResultEnvelope 类型）",
+        "../production/StrictProductionPipeline.js（createStrictAnalysisContextProjectionV1）",
+        "../utils/toolOutcomes.js（readToolObservation/successfulReadPaths）",
+        "./MemoryFlushContract.js（DistilledContext 类型）"
+      ],
+      "failureHandling": "纯内存同步状态，无取消/超时语义。构造参数非法抛 RangeError；严格上下文绑定校验失败抛 Error。压缩策略异常被无日志的 catch {} 吞掉并降级为 defaultCompress；JSON 解析失败同样静默降级。日志写入通过 observeSafely 隔离，不影响状态写入。无当前轮时轮次级记录静默丢弃。预算不足时 scratchpad 省略有 info 日志，但 ledger 整段跳过（remaining<=100）或逐条截断无日志。",
+      "testCoverage": "test/ActiveContext.test.ts（41 条全部通过：保留配置校验、ledger 结构化渲染与去调试字段、scratchpad 优先、note_finding 契约、CJK 预算、distill 带出窗口内观察、快照所有权、evidenceRefs）；test/strict-production-chain.test.ts（bind/fromJSON/distill strictAnalysisContext）；test/agent-lifecycle.test.ts（轮次关闭后 getCurrentIteration 为 null）；test/ContextWindow.test.ts（distill→L4 包）；test/ExplorationStrategies.test.ts（PlanTracker 使用真实实例 setPlan/getPlanStepsMutable）。缺口：extractAndSetPlan/expectPlan 授权与过期完全无测试；distill 的 toolCallSummary 只测了裸结果输入（数量断言），未测生产形态的 envelope 输入内容；graph/knowledge 等工具在 envelope 下的摘要无测试；fromJSON 往返一致性无测试。",
+      "layerFit": "位于 agent 层 memory 目录合适，只依赖 shared/tools-kernel 类型和 agent 内部模块，符合 agent → tools/shared 契约。但文件承担了工具结果解析（与 utils/toolOutcomes、evidence/EvidenceCollector 重复）、旧 RT/WM 兼容 API 和严格链投影绑定三类附加职责；严格投影只靠测试驱动，归属依赖待决事项④/⑤。",
+      "verdict": "needs-fix"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U37-F1",
+      "file": "src/agent/memory/ActiveContext.ts",
+      "line": 991,
+      "severity": "high",
+      "category": "correctness",
+      "title": "压缩策略按裸结果编写，生产传入 envelope 导致 toolCallSummary/ledger 变成元数据噪声",
+      "evidence": "observations.ts:105 `ctx.loopCtx.trace?.recordToolCall(call.name, call.args, meta.envelope || result, meta.isNew);` 生产总是传 ToolResultEnvelope；ActiveContext.ts:992-999 `const strategy = (TOOL_COMPRESS_STRATEGIES ...)[observation.toolName]; ... summary = strategy ? strategy(observation.result) : defaultCompress(observation.result);` 直接把 envelope 交给策略。code 策略（44-102）找 r.matches/r.files/r.content/r.entries 均不在 envelope 顶层，落入 `return defaultCompress(result);`（137 行 `JSON.stringify(result)`）；graph 策略（118 行）`[`类 ${(r.className as string) || (r.protocolName as string) || '?'}`]`。distill 673-676 取 `summary.substring(0, 150)`。",
+      "failureScenario": "本地探针（scratchpad u37probe）以生产形态 envelope 调用 recordToolCall 后 distill().toolCallSummary 为：`[code] {\"ok\":true,\"toolId\":\"code\",\"callId\":\"call-abc-123\",\"startedAt\":\"2026-10-01T00:00:00.000Z\",\"durationMs\":12,\"status\":\"success\",\"text\":\"1 matches (showin`、`[graph] 类 ?`、`[knowledge] {\"ok\":true,\"toolId\":\"knowledge\",\"callId\":...`；ledger 的 other-tool 证据行为 `Observed knowledge.search: ok: true; toolId: knowledge; status: success; text: found 2; trust: source: internal`。这些行被 MemoryCoordinator.completeDimension 写入 SessionStore、被宿主 DimensionResultConsumer.ts:551-555 与 SkillConsumer.ts:297-300 拼入持久化 analysisText 的“探索记录”，并经 l4MemoryPackage.normalizeToolSummary 进入上下文压缩后的提示，真实探索信息全部丢失，取而代之的是 callId/时间戳/耗时。",
+      "suggestedFix": "在 #compressObservation 中先拆 envelope：`const env = isToolResultEnvelope(r) ? r : null; const payload = env ? (env.structuredContent ?? env.text) : r;` 把 payload 交给策略/defaultCompress，并在 env.ok===false 时前缀 `[${env.status}]`；code 搜索的结构化/文本两种形态都要覆盖（text 取首行 `N matches`）。补一条以 envelope 输入断言 toolCallSummary 不含 callId/startedAt 且包含匹配/文件信息的测试。不改变公开导出；宿主可见变化是 SessionStore 中 toolCallSummary 与补强 analysisText 的内容变为真实摘要（属修复）。",
+      "confidence": "high",
+      "scope": "cross-layer"
+    },
+    {
+      "id": "U37-F2",
+      "file": "src/agent/memory/ActiveContext.ts",
+      "line": 523,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "expectPlan 授权永不过期，后续反思回答可覆盖计划",
+      "evidence": "523-527 `if (this.#plan && !this.#expectingPlan) { return false; } this.#expectingPlan = false;` 只有在成功提取出列表后才消费授权；540-542 `expectPlan() { this.#expectingPlan = true; }`；clear()（844-854）也不重置 #expectingPlan。AgentRuntime.ts:595 只有 `llmResult.text` 非空才调用 extractAndSetPlan。",
+      "failureScenario": "PlanTracker 发出重规划 nudge（PlanTracker.ts:176/218 调用 expectPlan），模型下一轮只返回工具调用或无列表的散文，授权保持 true；若干轮后 NudgeGenerator 发出“请评估: 1. 最重要的发现是什么？…”的反思 nudge，模型回答 `1. 最重要的发现是 X 使用 Y 模式\\n2. 尚未覆盖 Z 模块\\n3. 下一步阅读 W` ——陈述句不触发问句过滤，被当作计划覆盖原计划并进入 history，PlanTracker 随后以这些反思条目计算 deviation/consecutiveOffPlan，触发错误的重规划或偏差 nudge。这正是 507-509 行注释声称要防御的污染。",
+      "suggestedFix": "让授权只对下一次带文本的响应有效：在 extractAndSetPlan 入口记录 `const authorized = this.#expectingPlan; this.#expectingPlan = false;`（或记录 expectPlan 的 iteration，超过 1 轮即失效），并在 clear() 中重置；同时补 extractAndSetPlan/expectPlan 的单元测试（授权、未授权、授权过期三种情况）。不改变公开面，属于 Agent 内部计划追踪行为修正。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U37-F3",
+      "file": "src/agent/memory/ActiveContext.ts",
+      "line": 1296,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "计划提取拒绝提示词允许的 1 步计划和空行分隔的列表",
+      "evidence": "1296-1298 `if (planLines.length < 2) { return null; }`；1289-1293 `} else if (inList && line.trim() === '') { break; } else if (inList) { break; }`。而 PlanTracker 的 bootstrap 提示为“请先给出不超过 3 步的维度探索计划”（PlanTracker.ts:374）与“请用 1-3 条更新计划”（PlanTracker.ts:181）。",
+      "failureScenario": "bootstrap 维度（pipelineType 默认 'bootstrap'）模型按提示只给出 `1. 读取 FooService 并提交候选` 一步计划，或输出 Markdown 松散列表 `1. 读取 A\\n\\n2. 搜索 B`（第一项后空行即 break），extractAndSetPlan 返回 false；首轮无计划时 PlanTracker.checkPlanning 后续 `getPlan()` 为 null，整个维度不再有重规划与进度追踪；重规划场景下则叠加 F2，使授权悬挂。",
+      "suggestedFix": "允许 1 条有效步骤（或在 expectPlan 授权时允许 1 条），列表内部空行后若下一非空行仍是列表项则继续收集；配套测试覆盖 1 步计划、空行分隔列表、问句列表拒绝。不改变公开面。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U37-F4",
+      "file": "src/agent/memory/ActiveContext.ts",
+      "line": 998,
+      "severity": "low",
+      "category": "observability",
+      "title": "压缩降级与 ledger 截断/跳过均无日志",
+      "evidence": "996-1000 `try { summary = strategy ? ... } catch { summary = defaultCompress(observation.result); }` 既未绑定 err: unknown 也未记录降级；644 `if (this.#compressedObservations.length > 0 && remaining > 100) {` 整段跳过无日志；1041-1043 `if (estimateTokens(candidate) > tokenBudget) { break; }` 逐类截断无计数。对比 632-640 scratchpad 省略会记 info 日志。",
+      "failureScenario": "scratchpad 占满预算或剩余 ≤100 token 时，模型提示中的 Observation Ledger 整段消失；某工具结构变化使策略抛错时摘要退化为截断 JSON。两者都不会留下日志或诊断事件，排查“为何模型重复读同一文件/看不到失败记录”时无从定位，违反仓库“fallback/降级/跳过必须有可定位日志”规则。",
+      "suggestedFix": "catch 改为 `catch (err: unknown)` 并经 observeSafely 记录 toolName 与错误消息；ledger 跳过与截断时记录保留/省略条数（与 scratchpad 同级 info 日志）。不改变公开面与宿主行为。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U37-F5",
+      "file": "src/agent/memory/ActiveContext.ts",
+      "line": 413,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "旧 RT/WM 兼容入口与 lightweight 模式无生产调用方，注释与行为不符",
+      "evidence": "413-436 `addAction`/`addObservation`/`observe`（observe 复制了 402-408 的滑动窗口逻辑）；545-552 `setPlan`/`updatePlan`、571 `getPlanHistory`、584 `getCurrentIteration`、708 `getThoughts`、778 `getHighPriorityFindings` 在 src 与 ../Alembic/lib、bin 中均无生产调用（仅测试）。lightweight：MemoryCoordinator.ts:541-543 是唯一构造点，SystemRunContextFactory.ts:43 与宿主 DimensionRuntimeBuilder.ts:213 都不传 lightweight；296 行注释“禁用 WM 压缩/Scratchpad”与 noteKeyFinding（467-498）在 lightweight 下仍写 scratchpad 不符；文件头 9-15 行仍称“提供所有 ReasoningTrace 和 WorkingMemory 的公共方法”，这两个模块已不存在。",
+      "failureScenario": "下一个调用方依据注释启用 lightweight 期望不收集发现，却在 distill().keyFindings 中拿到 scratchpad 数据；通过 observe 写入的观察不带 args，ledger 的 code.read/search 分支无法提取路径与模式，与 recordToolCall 产出的 ledger 不一致。冗余入口也扩大了冻结公开面中 ActiveContext 类型的表面。",
+      "suggestedFix": "依赖待决事项②（公开面收窄）：若决定收窄，删除 addAction/addObservation/observe/setPlan/updatePlan/getPlanHistory/getThoughts/getHighPriorityFindings 及 lightweight 选项并同步测试与文件头注释；若保留，至少让 observe 复用 recordToolCall 的窗口逻辑、修正 lightweight 注释。运行时绑定名不变（仍是 ActiveContext class），但类方法签名属于公开类型面变更。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U37-F6",
+      "file": "src/agent/memory/ActiveContext.ts",
+      "line": 818,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "fromJSON 声称断点续传，但有损且不校验输入",
+      "evidence": "814-816 注释“从 JSON 恢复 ActiveContext (断点续传)”；818-841 只恢复 rounds/scratchpad/totalObservations/plan/strictAnalysisContext，`const ctx = new ActiveContext();` 丢弃 maxRecentRounds/lightweight，#recentObservations/#compressedObservations/#planHistory 均不恢复；821 `ctx.#rounds = structuredClone(json.rounds);` 不做结构校验。toJSON（795/808）对压缩观察和计划历史只输出计数。",
+      "failureScenario": "恢复后的实例 distill() 报告 totalObservations=N 但 toolCallSummary=[]、compressedCount=0，buildContext 不再有 Observation Ledger；畸形 rounds（如 actions 非数组）在 getStats/getRecentSummary 中直接抛 TypeError。当前无生产调用方（仅 test/strict-production-chain.test.ts 与 ActiveContext.test.ts），属于下一个调用方会踩的契约漂移。",
+      "suggestedFix": "依赖待决事项②：无调用方则删除 fromJSON/toJSON 中的恢复语义（或降级为仅测试辅助）；若保留，则让 toJSON 输出完整压缩观察/计划历史/选项，fromJSON 对输入做 schema 校验并补往返一致性测试。属于公开类型面变更。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U37-F7",
+      "file": "src/agent/memory/ActiveContext.ts",
+      "line": 688,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "严格分析上下文绑定没有生产写入方",
+      "evidence": "688-698 `bindStrictAnalysisContext(...)` 在 src 与宿主中仅被 838 行 fromJSON 调用；fromJSON 本身无生产调用方。analysisArtifact.ts:357-360 `if (opts.strictColdStart && !strictAnalysisContext) { throw new Error('STRICT_ANALYSIS_CONTEXT_REQUIRED'); }`，而唯一调用方 gateEvaluators.ts:133-136 从不传 strictColdStart。",
+      "failureScenario": "distill() 的 strictAnalysisContext 分支（681-683）和 toJSON 分支在生产中永远为空；若有人为某条严格链启用 strictColdStart，会因 ActiveContext 没有任何生产路径绑定投影而必然抛 STRICT_ANALYSIS_CONTEXT_REQUIRED。目前该能力只由 test/strict-production-chain.test.ts 驱动。",
+      "suggestedFix": "依赖待决事项④（旧 insight 链与 strict 链收敛）与⑤（严格契约库归属）：若严格链由宿主 StrictColdStartOrchestrator 独立承担，则删除 ActiveContext 中的严格投影字段与绑定方法；若要在 Agent 内接线，需要明确由哪个运行时入口在维度开始时调用 bindStrictAnalysisContext。不要在本单元擅自接线。",
+      "confidence": "high",
+      "scope": "cross-repo"
+    },
+    {
+      "id": "U37-F8",
+      "file": "src/agent/memory/ActiveContext.ts",
+      "line": 867,
+      "severity": "low",
+      "category": "performance",
+      "title": "观察元数据大多无人消费，却对每次完整结果做 JSON.stringify",
+      "evidence": "880-881 `const resultStr = typeof result === 'string' ? result : JSON.stringify(result || ''); meta.resultSize = resultStr.length;`；891-892 `typeof result === 'string' ? ... : '?'` 在生产 envelope 输入下 matchCount 恒为 '?'；962 `meta.resultType = envelope.status;` 覆盖 search/file_content 分类。rg 显示 keyFacts/resultSize/toolCall/roundSummary 在 src 中无读取方，仅 gotNewInfo 被 getRecentSummary 使用。",
+      "failureScenario": "每次 code.read 批量读取都把包含全部文件内容的 envelope 序列化一次，只为一个没人读的 resultSize；keyFacts 中 `? matches found` 的错误事实也会进入 toJSON 快照。成本随读取体积线性增长，且结果不可序列化时会让 traceRecord 中间件抛错。",
+      "suggestedFix": "只保留被消费的 gotNewInfo（及确有需要的 toolCall 回执），删除 resultSize/keyFacts/roundSummary 或改为惰性计算；若保留 keyFacts，search 分支应读取 envelope.text。不影响公开导出名，静态方法 buildObservationMeta 的返回形状属于公开类型面，需随事项②一起决定。",
+      "confidence": "medium",
+      "scope": "public-api"
+    },
+    {
+      "id": "U37-F9",
+      "file": "src/agent/memory/ActiveContext.ts",
+      "line": 1312,
+      "severity": "low",
+      "category": "duplication",
+      "title": "本地 envelope 守卫弱于 kernel 导出的 isToolResultEnvelope",
+      "evidence": "1312-1320 仅检查 toolId/callId/status 为字符串；src/tools/kernel/presenter.ts:13 已导出严格守卫（校验 ok 布尔、startedAt/text、durationMs、status 枚举），MessageAdapter.ts:16 与 toolReceipt.ts:5 均从 '#tools/kernel/index.js' 导入该守卫。",
+      "failureScenario": "业务结果对象恰好含 toolId/callId/status 字符串字段（例如某工具返回其它调用的回执列表项）时会被误判为 envelope：recordToolCall 378 行把它当 envelope 传给 readToolObservation，buildObservationMeta 用其 status 覆盖 resultType，ledger 用 envelope.text（undefined）生成失败文本，造成观察分类与成功判定错误。",
+      "suggestedFix": "删除本地实现，改为 `import { isToolResultEnvelope } from '#tools/kernel/index.js';`（agent → tools 允许）。不改变公开面。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U37-F10",
+      "file": "src/agent/memory/ActiveContext.ts",
+      "line": 1106,
+      "severity": "low",
+      "category": "correctness",
+      "title": "批量读取中部分失败的文件不进入 failureSet，'Attempted read' 分支不可达",
+      "evidence": "1106-1116 `const paths = successfulReadPaths(observedCall); ... `${ok ? 'Read' : 'Attempted read'} ${filePath}``；toolOutcomes.ts:191 `if (!observation.ok || ...) { return []; }`，因此 ok=false 时 paths 必为空，'Attempted read' 永不出现；ok=true 的批量读取中单个文件失败（files[i].ok=false）被 successfulReadPaths 过滤后既不进 readSet 也不进 failureSet。",
+      "failureScenario": "模型批量读取 [a.ts, missing.ts]，envelope ok=true 而 missing.ts 条目失败；Observation Ledger 只记录 a.ts，missing.ts 的失败与重试提示完全缺失，模型在窗口滑出后可能反复请求同一缺失文件。",
+      "suggestedFix": "对 code.read 额外遍历 payload.files/batchResults 中失败条目，生成 failureSet 与 nextHints 项；删除不可达的 'Attempted read' 文案。不改变公开面。",
+      "confidence": "medium",
+      "scope": "local"
+    }
+  ],
+  "crossFileNotes": [
+    "工具结果解析分散在三处：ActiveContext 的 TOOL_COMPRESS_STRATEGIES/extractSearches、src/agent/utils/toolOutcomes.ts 的 readToolObservation/successfulReadPaths、src/agent/evidence/EvidenceCollector.ts 的 processToolCall。只有后两者先拆 envelope（structuredContent ?? result），ActiveContext 的压缩策略没有，这正是 U37-F1 的根因；建议压缩策略统一以 readToolObservation(...).result 作为输入。",
+    "distill().toolCallSummary 是跨仓契约：Agent 的 l4MemoryPackage、SessionStore，以及宿主 DimensionResultConsumer.ts:551 与 SkillConsumer.ts:297 都把它当人类可读摘要直接拼进文本。修复 F1 后宿主无需改动，但应在 MemoryFlushContract.ts 注明“每项为人类可读摘要，不得含 envelope 元数据”。",
+    "两个 totalObservations 语义不同：getStats().totalObservations 统计轮次内观察（PlanTracker 使用），distill().totalObservations/getter 统计滑动窗口观察（l4MemoryPackage 使用），两者在 distill 同一对象内并存（stats.totalObservations 与顶层 totalObservations），无当前轮时调用 recordToolCall 会使二者不一致，建议重命名其一。",
+    "计划状态的所有权分裂：ActiveContext 拥有计划文本解析与 expectPlan 授权，PlanTracker 拥有授权时机与进度，NudgeGenerator 的反思 nudge 又会诱导编号列表输出。F2/F3 的修复需要与 PlanTracker（发出 1-3 步提示）和 NudgeGenerator（反思问题列表）的单元一起核对。",
+    "NudgeGenerator.ts:395 把发给模型的反思提示文本写入 setReflection，ActiveContext 的 reflectionCount 实际统计的是“发出的反思 nudge 数”而非模型反思数；PlanTracker.getQualityMetrics 的 reflectionRatio 因此语义漂移，属于 NudgeGenerator 所在单元的问题。",
+    "严格投影（bindStrictAnalysisContext、DistilledContext.strictAnalysisContext、analysisArtifact 的 strictColdStart 分支）在 Agent 内形成一条只由测试驱动的支链，与待决事项④/⑤直接相关，应在 strict 链收敛决定时整体处理。"
+  ]
+}

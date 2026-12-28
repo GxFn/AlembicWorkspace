@@ -1,0 +1,131 @@
+{
+  "schemaVersion": 1,
+  "baseline": "4ac13c84d15ed362e470c4d59372f26c0d481853",
+  "outcome": "review-input-passed",
+  "scope": {
+    "readOnly": true,
+    "noProductEdits": true,
+    "noFormalTestEdits": true,
+    "noBuild": true,
+    "noFullcheck": true,
+    "noCommit": true,
+    "noNeighborWrites": true,
+    "noRealProvider": true
+  },
+  "files": [
+    {
+      "path": "src/agent/runtime/AgentRuntime.ts",
+      "validationInputSha256": "3413e6b8767576fe247a89b9ccc048dd9a3cdca908de214d4b16bd23379b256f",
+      "observedAfterSha256": "3413e6b8767576fe247a89b9ccc048dd9a3cdca908de214d4b16bd23379b256f"
+    },
+    {
+      "path": "src/agent/runtime/toolPipeline/engine.ts",
+      "validationInputSha256": "772714f25e29415c2d858fb9181e40f2243f3de31f12ea011df4e0c8a0a68ebc",
+      "observedAfterSha256": "772714f25e29415c2d858fb9181e40f2243f3de31f12ea011df4e0c8a0a68ebc"
+    },
+    {
+      "path": "src/agent/runtime/toolReceipt.ts",
+      "validationInputSha256": "38fbee90d8023f77adbc07988358ead5ad26bf479fe2c577145057bec66770a2",
+      "observedAfterSha256": "38fbee90d8023f77adbc07988358ead5ad26bf479fe2c577145057bec66770a2"
+    },
+    {
+      "path": "src/agent/runtime/processEvents.ts",
+      "validationInputSha256": "31ea5c8490c68e8d26644237577d94e7908d44934157540a071eab8f49559b8e",
+      "observedAfterSha256": "31ea5c8490c68e8d26644237577d94e7908d44934157540a071eab8f49559b8e"
+    },
+    {
+      "path": "src/agent/service/AgentService.ts",
+      "validationInputSha256": "936b5359d37c129f05ddcd32a94d0706369a20b4e888442cb2b9073a7574362b",
+      "observedAfterSha256": "936b5359d37c129f05ddcd32a94d0706369a20b4e888442cb2b9073a7574362b"
+    },
+    {
+      "path": "src/agent/runtime/AgentExecutionTimeoutError.ts",
+      "validationInputSha256": "a7bb350261f875f92e4f0b53cb32d260cc51b0547b218f967d878748b245f5cb",
+      "observedAfterSha256": "a7bb350261f875f92e4f0b53cb32d260cc51b0547b218f967d878748b245f5cb"
+    },
+    {
+      "path": "src/agent/strategies/pipeline/attempt.ts",
+      "validationInputSha256": "20e3692a08b8c35321cebab94ffea529b325f0a3ea412bbb320f4a9c1301c8fe",
+      "observedAfterSha256": "20e3692a08b8c35321cebab94ffea529b325f0a3ea412bbb320f4a9c1301c8fe"
+    },
+    {
+      "path": "src/agent/strategies/PipelineStrategy.ts",
+      "validationInputSha256": "06bb84ef8790953cf3a5f3fe859696298b152ac521f03ed528d0639452ac8202",
+      "observedAfterSha256": "06bb84ef8790953cf3a5f3fe859696298b152ac521f03ed528d0639452ac8202"
+    }
+  ],
+  "inputHashesStableBeforeAfter": true,
+  "changedDuringCheck": [],
+  "findingResolution": {
+    "id": "R11-ROUND-1",
+    "status": "resolved-and-independently-verified",
+    "proof": "The original three actual Service/Runtime/default-after probes now pass for memory, tracker and trace failures; returned envelope/business result and LLM usage retained while Service returns original error.",
+    "failureMeaning": "This fixes receipt loss, not postprocessing success. No failed after consumer is replayed, no successful tool-end/round completion is manufactured, and PCV remains on the normal complete path."
+  },
+  "ownershipReview": {
+    "channel": "Module-private WeakMap<Error,WeakMap<context,receipt>> in toolPipeline/engine.ts.",
+    "requirements": [
+      "Error must be the same object recorded by this engine",
+      "Exact context identity required",
+      "Exact call identity required",
+      "Successful take deletes that context entry; mismatched lookup does not consume it",
+      "Runtime allocates independent pipelineContext per call",
+      "No Error.partialResult/receipt property is consulted"
+    ],
+    "scope": "Only after or final efficiency failures are recorded; before/executor rejection has no registered completed result in this catch boundary."
+  },
+  "normalPathReview": [
+    "createToolReceipt preserves tool/args/result/envelope/duration fields and object identities.",
+    "Normal history append remains after successful pipeline after/efficiency completion and before onToolCall.",
+    "PCV result and immediate deltas remain in the normal path, before progress/message append.",
+    "Result limiting/read-view invalidation and budget char accounting remain before dedup display substitution.",
+    "Tool start/end projection is pure; Hook/Progress/Bus/message append and round-tail ordering remain Runtime-owned.",
+    "Capability.onAfterStep and tracker/trace round closure are not replayed after postprocessing failure."
+  ],
+  "validation": {
+    "command": "PATH=\"$PWD/tmp/npm-cache/_npx/52027bd8fc0022aa/node_modules/.bin:$PATH\" node node_modules/vitest/vitest.mjs run --config tmp/agent-tool-round-review-2026-09-26/tool-round-cross.vitest.config.ts --reporter verbose",
+    "testFiles": 2,
+    "passed": 14,
+    "failed": 0,
+    "exitCode": 0,
+    "durationSeconds": 4.84,
+    "log": "tool-round-cross.log",
+    "logSha256": "bcbfb241e9f6c6835b95316852fbcc3f5a0510d25034c5d5a4388ada104324ca",
+    "config": "explicitly replaces include with the two ignored probe files; no all-suite run"
+  },
+  "crossCases": [
+    "3 original default after failures through actual AgentService/Runtime/SingleStrategy/default pipeline",
+    "success/usable partial/error/blocked/timeout host envelopes retain exact envelope and result references",
+    "Original Error identity escapes Runtime unchanged and authorized failure snapshot can be read",
+    "Real PipelineStrategy stage failure reaches Service with receipt; no later stage or model request",
+    "Same Error concurrently reused by two Runtime owners does not mix receipts",
+    "Postprocessing diagnostics.warn and its fallback logger both fail without replacing original error or losing receipt",
+    "Pre-execution policy Error containing forged partialResult/receipt yields no host execution or fabricated history",
+    "Async after rejection preserves original Error; later after not run; mismatched context/call/new Error do not consume, matching take succeeds once"
+  ],
+  "negativeAssertions": [
+    "Only first tool executed even when model announced a second call",
+    "No later provider call",
+    "onToolCall success notification not invoked for failed postprocessing",
+    "Capability.onAfterStep not invoked",
+    "No tool_end progress or TOOL_CALL_END success bus event",
+    "No AGENT_COMPLETED event"
+  ],
+  "formalTestReview": {
+    "file": "test/runtime-efficiency.test.ts",
+    "casesRead": [
+      "reused errors isolated by invocation/call and consumed once",
+      "before hook error properties never adopted as receipts",
+      "efficiency recorder failure retains actual envelope"
+    ],
+    "execution": "Reviewed source; root owns execution of these newly added formal cases. Not counted in this independent14."
+  },
+  "boundaries": [
+    "Args/result mutation remains a trusted notification compatibility observation; no clone/freeze was introduced.",
+    "Stage proof is actual PipelineStrategy -> outer Runtime authorized failure snapshot -> AgentService receipt consumption; it does not assert that an interrupted inner attempt completed normally.",
+    "No new broad stderr/diagnostic exception policy, Core authority or automatic replay/recovery feature introduced."
+  ],
+  "remainingFindings": [],
+  "buildCoordination": "Both dynamic probe files finished and test process exited; parent immediately notified that build can start.",
+  "completion": "Assigned failure-receipt cross review complete with no unresolved P1/P2."
+}

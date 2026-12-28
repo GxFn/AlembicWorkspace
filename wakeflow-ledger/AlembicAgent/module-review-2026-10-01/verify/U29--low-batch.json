@@ -1,0 +1,60 @@
+{
+  "verdicts": [
+    {
+      "findingId": "U29-F4",
+      "verdict": "confirmed",
+      "reasoning": "runtimeBridge.recordExecutedEnvelope(:161) 在宿主正常执行时总会设置 meta.envelope，observationRecord 因此传 cacheHit=true，MemoryCoordinator.recordObservation(:392) 不写缓存；无信封路径只有门拦截/宿主抛错，结果带 error，被 SessionStore.cacheToolResult(:676) 拒收。src/tools 中无 getCachedResult/cacheToolResult 读取方。该中间件在默认管道（ToolExecutionPipeline.ts:73）中实际为空操作，注释与 HookSystem.ts:305 的说明均与事实不符。属死代码，不影响宿主可见行为。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "从 createToolPipeline 默认装配移除 observationRecord，并同步 ToolExecutionPipeline.ts:59 顺序注释与 HookSystem.ts:305 的中间件列表；observationRecord 公开导出、MemoryCoordinator.recordObservation 与 SessionStore 工具缓存的去留依赖决定②（公开面收窄）与决定①（缓存去留），在决定前不删导出。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U29-F5",
+      "verdict": "confirmed",
+      "reasoning": "observations.ts:127-130 用 `meta.envelope?.text || result.error`，而 AgentRuntime.ts:1650-1653 只在 `envelope && !envelope.ok` 时取信封文本；信封 ok=true 但业务 payload 失败时两者输出不同。progressEmitter 缺 resultSize/processEvent，eventBusPublisher 用字面量事件名且缺 processEvent。两者不在默认管道，仅 runtime 子路径导出与 runtime-efficiency.test.ts 使用，宿主无引用。属重复且已漂移的公开实现。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "依赖决定②：若收窄公开面，删除 progressEmitter/eventBusPublisher 导出及 runtime-efficiency.test.ts:178/209 相关用例（runtime 子路径两个绑定，需更新 agent-public-api-signatures.json）；若保留，改为与 Runtime 同源的错误选择（envelope && !envelope.ok ? envelope.text : result.error）并引用 AgentEvents.TOOL_CALL_START/END 常量。",
+      "behaviorChange": "public-api"
+    },
+    {
+      "findingId": "U29-F6",
+      "verdict": "confirmed",
+      "reasoning": "processEvents.ts:467-472 的 seen 只增不删，是“已访问”而非“祖先栈”语义，任何 DAG 共享引用的第二次出现都会被替换为 '[Circular]'。createAgentProcessEvent 把 pcvNodeEvidence 与调用方 metadata 合并后整体清洗，共享子对象在调用方构造中可能出现。当前未找到必然触发的生产路径，故影响限于开发者事件元数据的偶发失真。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "改为祖先栈语义：处理完数组/对象子节点后 seen.delete(value)；补一条共享引用（DAG）保留内容、一条真循环输出 '[Circular]' 的单测。不改公开面。",
+      "behaviorChange": "visible"
+    },
+    {
+      "findingId": "U29-F7",
+      "verdict": "confirmed",
+      "reasoning": "AgentRuntime.ts:1802 以 semanticKind='evidence-grounding-nudge' 发射证据门阻断事件，formatSemanticNudgeTitle(:304-331) 无该分支，落到 'Agent 反思 Nudge'；formatSemanticNudgeSummary(:333-354) 也无 planning/convergence/evidence-grounding 分支，回退英文通用句。属可观测性展示错误，不影响执行。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "为 evidence-grounding-nudge 增加中文标题与摘要（说明 analyze 阶段无证据结论被阻断），为 planning-nudge（区分 replan）与 convergence-nudge 补摘要分支；补对应投影单测。仅改过程事件展示文本。",
+      "behaviorChange": "visible"
+    },
+    {
+      "findingId": "U29-F8",
+      "verdict": "confirmed",
+      "reasoning": "duplicateCache.ts:106 与 accessGates.ts:31 使用无绑定 catch，processEvents.ts:454 虽绑定 err 但直接 void 丢弃，均违反 catch(err: unknown)+可定位诊断规则。accessGates 的失败由调用方 toolArgumentBoundsGate 记录 TOOL_ARGS_INVALID，可观测性已覆盖，只剩形式违规；duplicateCache 的克隆失败无任何诊断，且 after 钩子（:183-184）在 evidenceCapture 之前运行，克隆失败时缓存条目与 meta.envelope 共享引用，evidenceCapture(:38) 就地改写 envelope.text 会污染缓存。信封通常为可克隆的 JSON 数据，触发概率低。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "cloneCacheValue 改为 catch (err: unknown) 并返回失败标记：存储时克隆失败则不入缓存并记 diagnostics.warn（如 TOOL_CACHE_CLONE_FAILED）；accessGates 补 err 绑定（诊断已由调用方记录）；stringifyDeveloperData 退化时在文本中注明序列化失败原因或记一次 debug 诊断。不改公开面。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U29-F9",
+      "verdict": "confirmed",
+      "reasoning": "engine.ts:64-67 把任何非 blocked 的 before 结果记为 cacheHit；默认管道中唯一走此分支的 deterministicDuplicateGuard 已自行设置 cacheHit(:163)，其余内置门均返回 blocked。不过 runtime-efficiency.test.ts:345 `cacheHit: !blocked` 明确固化了现有语义（来自 230c635 拆分时的特征测试），说明这是被测试锁定的公开 ToolExecutionPipeline 行为，修改需同步测试并视为对自定义中间件消费者的语义变化。当前无生产影响，属潜在契约漂移。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "删除 engine 中的 metadata.cacheHit = true，由短路中间件自行声明；更新 runtime-efficiency.test.ts:345 的断言为非 blocked 短路不隐式置 cacheHit，并在 BeforeVerdict 注释中写明非 blocked result 仅表示“跳过执行器”。默认管道行为不变；ToolExecutionPipeline 公开语义变化，宜与决定②一并处理。",
+      "behaviorChange": "public-api"
+    },
+    {
+      "findingId": "U29-F10",
+      "verdict": "confirmed",
+      "reasoning": "test/ 中无 'is not available in the current stage'、'(missing)'、'tool_call_only'、'[Circular]' 的任何断言；runtime-efficiency.test.ts:392 与 ExplorationStrategies.test.ts:772 虽配置 allowedToolActions，但不经 allowlistGate 的 action 拒绝分支断言。action 级门属权限边界，缺少回归保护。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "在 runtime-efficiency.test.ts 增加：allowedToolActions={code:['read']} 时 code.write 被拒、schema required 含 action 而缺失被拒（'(missing)'）、memory.note_finding 授权时直呼 note_finding 放行；为 projectLlmOutput 增加 tool_call_only/empty 用例；为 sanitizeDeveloperData 增加 token 指标白名单与循环/共享引用用例（与 F6 修复同批）。",
+      "behaviorChange": "none"
+    }
+  ]
+}

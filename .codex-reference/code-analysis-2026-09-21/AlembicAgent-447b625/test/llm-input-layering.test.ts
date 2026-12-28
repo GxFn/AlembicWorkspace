@@ -1,0 +1,1199 @@
+import { describe, expect, it, vi } from 'vitest';
+import { ExplorationTracker } from '../src/agent/context/ExplorationTracker.js';
+import { STRATEGY_PRODUCER } from '../src/agent/context/exploration/ExplorationStrategies.js';
+import { MemoryCoordinator } from '../src/agent/memory/MemoryCoordinator.js';
+import { SessionStore } from '../src/agent/memory/SessionStore.js';
+import { INSIGHT_PRESET } from '../src/agent/profiles/presets/insightPreset.js';
+import { ANALYST_SYSTEM_PROMPT, buildAnalystPrompt } from '../src/agent/prompts/insightAnalyst.js';
+import {
+  buildProducerPromptV2,
+  PRODUCER_SYSTEM_PROMPT,
+} from '../src/agent/prompts/insightProducer.js';
+import { SCAN_TASK_CONFIGS } from '../src/agent/prompts/scanPrompts.js';
+import {
+  AgentRuntime,
+  buildLlmInputAssembly,
+  createMessageAdapter,
+  LoopContext,
+  measureLlmInputAssembly,
+  measurePromptText,
+  type ProgressEvent,
+  SystemPromptBuilder,
+} from '../src/agent/runtime/index.js';
+import { RuntimeCapabilityCatalog } from '../src/tools/runtime/index.js';
+import { generateLightweightSchemas } from '../src/tools/runtime/registry.js';
+import { Conversation } from '../src/tools/runtime/toolsets/Conversation.js';
+
+function createRuntime({
+  chatWithTools,
+  onProgress,
+  capabilityCatalog,
+  toolSchemas = [],
+}: {
+  capabilityCatalog?: unknown;
+  chatWithTools: ReturnType<typeof vi.fn>;
+  onProgress?: (event: ProgressEvent) => void;
+  toolSchemas?: Array<Record<string, unknown>>;
+}) {
+  return new AgentRuntime({
+    aiProvider: { name: 'unit-test', model: 'unit', chatWithTools } as never,
+    toolRegistry: { getManifest: () => null } as never,
+    toolRouter: { execute: vi.fn() } as never,
+    container: {
+      get: (name: string) => {
+        if (name !== 'capabilityCatalog') {
+          return undefined;
+        }
+        if (capabilityCatalog) {
+          return capabilityCatalog;
+        }
+        return {
+          toToolSchemas: (ids?: readonly string[] | null) =>
+            toolSchemas.filter((schema) => ids?.includes(String(schema.name))),
+        };
+      },
+    } as never,
+    capabilities: [],
+    strategy: { name: 'unused', execute: vi.fn() } as never,
+    onProgress,
+  });
+}
+
+function createTracker({
+  phase,
+  pipelineType = 'analyst',
+  toolChoice = 'none',
+  phaseContext = null,
+}: {
+  phase: string;
+  pipelineType?: string;
+  toolChoice?: string;
+  phaseContext?: string | null;
+}) {
+  return {
+    phase,
+    pipelineType,
+    isGracefulExit: false,
+    isHardExit: false,
+    iteration: 0,
+    totalSubmits: 0,
+    tick: vi.fn(),
+    shouldExit: vi.fn(() => false),
+    getNudge: vi.fn(() => null),
+    getPhaseContext: vi.fn(() => phaseContext),
+    getToolChoice: vi.fn(() => toolChoice),
+    getMetrics: vi.fn(() => ({
+      evidenceToolCallCount: 0,
+      iteration: 0,
+      memoryFindingCount: 0,
+      phase,
+      phaseRounds: 0,
+      submitCount: 0,
+      totalToolCalls: 0,
+    })),
+    getPlanProgress: vi.fn(() => ({ coveredSteps: 0, totalSteps: 0 })),
+    recordToolCall: vi.fn(() => ({ isNew: true })),
+    endRound: vi.fn(() => null),
+    onTextResponse: vi.fn(() => ({
+      isFinalAnswer: true,
+      needsDigestNudge: false,
+      shouldContinue: false,
+      nudge: null,
+    })),
+  };
+}
+
+function getLlmInput(progress: ProgressEvent[]) {
+  return progress.map((event) => event.processEvent).find((event) => event?.kind === 'llm.input');
+}
+
+describe('LLM input layering', () => {
+  it('counts provider payload once while retaining section measurements', () => {
+    const systemPrompt = 'x'.repeat(400);
+    const measurement = measureLlmInputAssembly({
+      systemPrompt,
+      messages: [],
+      providerMessages: [],
+      tools: [],
+      sections: [{ id: 'identity', title: 'Identity', content: systemPrompt }],
+      stageProfile: 'analyze',
+      inputLayerMessage: null,
+    } as never);
+    expect(measurement.estimatedTokens).toBe(measurePromptText(systemPrompt).estimatedTokens);
+    expect(measurement.charCount).toBe(systemPrompt.length);
+    expect(measurement.sectionMeasurements).toHaveLength(1);
+  });
+  it('compacts repeated analyze input blocks without provider calls', () => {
+    const repeatedFact =
+      'Shared project fact: Sources/App/Feature.swift owns the feature boundary and should be cited exactly once in the analyze context.';
+    const uncompactedBaseline = measurePromptText(`${repeatedFact}\n\n${repeatedFact}`);
+    const messages = createMessageAdapter(null);
+    messages.appendUserMessage('Analyze architecture for the design-patterns dimension.');
+    const ctx = new LoopContext({
+      allowedToolIds: ['code'],
+      baseSystemPrompt: 'Analyst identity prompt',
+      budget: { maxIterations: 1 },
+      capabilities: [],
+      context: {
+        deterministicEvidenceRefs: ['Sources/App/Feature.swift:12'],
+        dimensionId: 'design-patterns',
+        pipelinePhase: 'analyze',
+        targetName: 'Demo',
+      },
+      messages,
+      prompt: `${repeatedFact}\n\nUse the cited source to verify the finding.`,
+      source: 'system',
+      toolSchemas: [{ name: 'code', description: 'Read source files' }],
+      tracker: createTracker({ phase: 'SCAN', pipelineType: 'analyst' }) as never,
+    });
+
+    const assembly = buildLlmInputAssembly({
+      ctx,
+      dynamicContext: `${repeatedFact}\n\nObservation ledger: Sources/App/Feature.swift was read.`,
+      effectiveToolChoice: 'auto',
+      messages: messages.toMessages(),
+      modelRef: 'unit-model',
+      requestedToolChoice: 'auto',
+      systemPrompt: 'Analyst identity prompt',
+      tools: [{ name: 'code', description: 'Read source files' }],
+    });
+    const measurement = measureLlmInputAssembly(assembly);
+    const dynamicContextSection = assembly.sections.find(
+      (section) => section.id === 'dynamicContext'
+    );
+
+    expect(measurement.stageProfile).toBe('analyze');
+    expect(measurement.estimatedTokens).toBeGreaterThan(0);
+    expect(measurement.providerHistoryEstimatedTokens).toBeGreaterThan(0);
+    expect(measurement.inputLayerEstimatedTokens).toBeGreaterThan(0);
+    expect(measurement.providerMessageEstimatedTokens).toBeGreaterThan(0);
+    expect(measurement.providerMessageEstimatedTokens).toBeGreaterThan(
+      measurement.providerHistoryEstimatedTokens
+    );
+    expect(measurement.systemPromptEstimatedTokens).toBeGreaterThan(0);
+    expect(measurement.toolSchemaEstimatedTokens).toBeGreaterThan(0);
+    expect(measurement.sectionMeasurements.map((section) => section.id)).toEqual([
+      'identity',
+      'stagePolicy',
+      'toolContract',
+      'taskContext',
+      'evidenceContext',
+      'dynamicContext',
+    ]);
+    expect(uncompactedBaseline.duplicateBlockRatio).toBeGreaterThan(0);
+    expect(measurement.duplicateBlockRatio).toBeLessThan(uncompactedBaseline.duplicateBlockRatio);
+    expect(dynamicContextSection?.content).not.toContain(repeatedFact);
+    expect(assembly.metadata.inputCompaction).toMatchObject({
+      dedupedSectionIds: ['dynamicContext'],
+    });
+  });
+
+  it('compacts Producer v2 repeated blocks as a deterministic source-unit candidate', () => {
+    const repeatedEvidence =
+      'Sources/App/Feature.swift:12 shows FeatureCoordinator owns navigation state for the design-patterns dimension.';
+    const uncompactedBaseline = measurePromptText(
+      `${repeatedEvidence}\n\n${repeatedEvidence}\n\n${repeatedEvidence}`
+    );
+    const prompt = buildProducerPromptV2(
+      {
+        analysisText: `${repeatedEvidence}\n\n${repeatedEvidence}`,
+        evidenceMap: new Map([
+          [
+            'Sources/App/Feature.swift',
+            {
+              codeSnippets: [
+                {
+                  content: 'final class FeatureCoordinator {}',
+                  endLine: 12,
+                  startLine: 12,
+                },
+              ],
+              filePath: 'Sources/App/Feature.swift',
+              summary: repeatedEvidence,
+            },
+          ],
+        ]),
+        findings: [{ evidence: repeatedEvidence, finding: repeatedEvidence, importance: 9 }],
+        negativeSignals: [],
+        referencedFiles: ['Sources/App/Feature.swift'],
+      },
+      { id: 'design-patterns', label: 'Design Patterns' },
+      { name: 'Demo' }
+    );
+    const measurement = measurePromptText(prompt);
+
+    expect(measurement.charCount).toBe(prompt.length);
+    expect(measurement.estimatedTokens).toBeGreaterThan(0);
+    expect(uncompactedBaseline.duplicateBlockRatio).toBeGreaterThan(0);
+    expect(measurement.duplicateBlockRatio).toBeLessThan(uncompactedBaseline.duplicateBlockRatio);
+    expect(prompt.match(new RegExp(repeatedEvidence, 'g'))?.length).toBe(1);
+  });
+
+  it('uses copy-ready bounded Producer evidence packets (refs + short verbatim snippet, no full replay section)', () => {
+    const prompt = buildProducerPromptV2(
+      {
+        analysisText: 'FeatureCoordinator owns navigation state and must be submitted.',
+        evidenceMap: new Map([
+          [
+            'Sources/App/Feature.swift',
+            {
+              codeSnippets: [
+                {
+                  content: 'final class FeatureCoordinator {}',
+                  endLine: 12,
+                  startLine: 12,
+                },
+              ],
+              filePath: 'Sources/App/Feature.swift',
+              summary: 'FeatureCoordinator owns navigation state.',
+            },
+          ],
+        ]),
+        findings: [
+          {
+            evidence: 'Sources/App/Feature.swift:12',
+            finding: 'FeatureCoordinator owns navigation state.',
+            importance: 9,
+          },
+        ],
+        negativeSignals: [],
+        referencedFiles: ['Sources/App/Feature.swift'],
+      },
+      { id: 'design-patterns', label: 'Design Patterns' },
+      { name: 'Demo' }
+    );
+
+    expect(prompt).toContain('Analyst evidence refs (bounded)');
+    // 2026-07-02 冷启动修复：ref 渲染为门禁可逐字复制的 path:起-止（旧 `path [L12-12]` 让 DeepSeek
+    // 复制时丢行号，SOURCE_REF_LINE_MISSING 是真机 16 条候选全拒的首因）。
+    expect(prompt).toContain('Sources/App/Feature.swift:12-12');
+    expect(prompt).not.toContain('[L12-12]');
+    // 短片段随 ref 有界注入（每条 ≤220 字符、总预算 1600），供 coreCode 逐字复制过 snippet-match；
+    // 这不是旧「Analyst 已读取的代码」整段重放 —— 该区块保持死亡，refs-first 的预算不变量仍然成立。
+    expect(prompt).toContain('可复制 coreCode(来源 Sources/App/Feature.swift:12-12)');
+    expect(prompt).toContain('final class FeatureCoordinator {}');
+    expect(prompt).not.toContain('Analyst 已读取的代码');
+  });
+
+  it('uses a compact Producer analysis digest instead of replaying full analysis text', () => {
+    const repeatedBody =
+      'This long narrative paragraph is useful for Analyst reasoning but should not be replayed wholesale into Producer context. ';
+    const prompt = buildProducerPromptV2(
+      {
+        analysisText: [
+          '# Pattern analysis',
+          'Sources/App/Feature.swift:12 owns the FeatureCoordinator boundary.',
+          repeatedBody.repeat(40),
+          'Sources/App/Other.swift:22 contains a supporting adapter.',
+        ].join('\n'),
+        evidenceMap: new Map(),
+        findings: [
+          {
+            evidence: 'Sources/App/Feature.swift:12',
+            finding: 'FeatureCoordinator owns navigation state.',
+            importance: 9,
+          },
+        ],
+        negativeSignals: [],
+        referencedFiles: ['Sources/App/Feature.swift'],
+      },
+      { id: 'design-patterns', label: 'Design Patterns' },
+      { name: 'Demo' }
+    );
+
+    expect(prompt).toContain('## Analyst 分析摘要 (已压缩)');
+    expect(prompt).toContain('Sources/App/Feature.swift:12');
+    expect(prompt).toContain('FeatureCoordinator owns navigation state');
+    expect(prompt).not.toContain(repeatedBody.repeat(8));
+  });
+
+  it('states that Producer obligations come only from structured Analyst findings', () => {
+    const prompt = buildProducerPromptV2(
+      {
+        analysisText: [
+          '# Pattern analysis',
+          '## Markdown-only Pattern',
+          'This heading is explanatory background and must not become an extra obligation.',
+        ].join('\n'),
+        evidenceMap: new Map(),
+        findings: [
+          {
+            evidence: 'Sources/App/Feature.swift:12',
+            finding: 'FeatureCoordinator owns navigation state.',
+            importance: 9,
+          },
+        ],
+        negativeSignals: [],
+        referencedFiles: ['Sources/App/Feature.swift'],
+      },
+      { id: 'design-patterns', label: 'Design Patterns' },
+      { name: 'Demo' }
+    );
+
+    expect(prompt).toContain('结构化发现是唯一候选义务');
+    expect(prompt).toContain('不要从摘要里新增候选主题');
+  });
+
+  it('surfaces submit required fields in Producer prompts', () => {
+    const prompt = buildProducerPromptV2(
+      {
+        analysisText: 'FeatureCoordinator owns navigation state.',
+        evidenceMap: new Map(),
+        findings: [
+          {
+            evidence: 'Sources/App/Feature.swift:12',
+            finding: 'FeatureCoordinator owns navigation state.',
+            importance: 9,
+          },
+        ],
+        negativeSignals: [],
+        referencedFiles: ['Sources/App/Feature.swift'],
+      },
+      { id: 'design-patterns', label: 'Design Patterns' },
+      { name: 'Demo' }
+    );
+
+    expect(PRODUCER_SYSTEM_PROMPT).toContain('提供中文 description');
+    expect(PRODUCER_SYSTEM_PROMPT).toContain('params.title、params.description');
+    expect(PRODUCER_SYSTEM_PROMPT).toContain('reasoning.sources 非空');
+    // P1.4b：字段清单改由 Core spec 的 describeSubmitToolFields 渲染（spec-sourced），并明确
+    // 区分必填与可选字段；门禁规则文本由 renderGuidance('in-process') 提供。
+    expect(prompt).toContain('knowledge.submit 必填字段');
+    expect(prompt).toContain('knowledge.submit 可选字段');
+    expect(prompt).toContain('- title:');
+    expect(prompt).toContain('description 中文简述');
+    expect(prompt).toContain('content.markdown');
+    expect(prompt).toContain('reasoning.sources');
+    expect(prompt).toContain('- coreCode:');
+    expect(prompt.indexOf('knowledge.submit 可选字段')).toBeLessThan(prompt.indexOf('- coreCode:'));
+    expect(prompt).not.toContain('coreCode（代码骨架）均为必填');
+    expect(prompt).not.toContain('omit coreCode/profile');
+    expect(prompt).toContain('Documentation may ground retrieval-profile facts');
+    expect(prompt).toContain('Documentation is never eligible for coreCode');
+    expect(PRODUCER_SYSTEM_PROMPT).not.toContain('绝不可作为候选证据来源');
+  });
+
+  it('surfaces action-specific knowledge.submit required params in lightweight schemas', () => {
+    const schemas = generateLightweightSchemas({ knowledge: ['submit'] });
+    const knowledge = schemas.find((schema) => schema.name === 'knowledge');
+    const properties = knowledge?.parameters.properties as
+      | Record<
+          string,
+          { description?: string; required?: string[]; properties?: Record<string, unknown> }
+        >
+      | undefined;
+    const submitParams = properties?.params;
+
+    expect(knowledge?.description).not.toContain('detail');
+    expect(submitParams?.required).toEqual([
+      'title',
+      'description',
+      'content',
+      'kind',
+      'trigger',
+      'whenClause',
+      'doClause',
+      'reasoning',
+    ]);
+    expect(submitParams?.properties).toHaveProperty('title');
+    expect(submitParams?.properties).toHaveProperty('description');
+    expect(submitParams?.properties).toHaveProperty('content');
+    expect(submitParams?.properties).toHaveProperty('reasoning');
+    expect(submitParams?.properties).toHaveProperty('retrievalProfile');
+  });
+
+  it('keeps cold-start, incremental scan, and conversation producers on one retrieval-profile contract', () => {
+    const coldStart = buildProducerPromptV2(
+      {
+        analysisText: 'FeatureCoordinator owns navigation state.',
+        evidenceMap: new Map(),
+        findings: [
+          {
+            evidence: 'Sources/App/Feature.swift:12',
+            finding: 'FeatureCoordinator owns navigation state.',
+            importance: 9,
+          },
+        ],
+        negativeSignals: [],
+        referencedFiles: ['Sources/App/Feature.swift'],
+      },
+      { id: 'design-patterns', label: 'Design Patterns' },
+      { name: 'Demo' }
+    );
+    const incremental = `${SCAN_TASK_CONFIGS.extract.producePrompt}\n${SCAN_TASK_CONFIGS.summarize.producePrompt}`;
+    const conversation = new Conversation().buildContext({}) ?? '';
+
+    for (const prompt of [coldStart, incremental, conversation]) {
+      expect(prompt).toContain('params.retrievalProfile');
+      expect(prompt).toContain('summary.technicalEnglish');
+      expect(prompt).toContain('frozen queries');
+      expect(prompt).toContain('expected IDs');
+      expect(prompt).toContain('global synonyms');
+      expect(prompt).toContain('provider/vector');
+      expect(prompt).toContain('non-whole-file bounded range');
+    }
+  });
+
+  it('keeps Analyst final Markdown aligned to recorded note_finding facts', () => {
+    expect(ANALYST_SYSTEM_PROMPT).toContain('Producer 只消费 note_finding 结构化发现');
+    expect(ANALYST_SYSTEM_PROMPT).toContain('最终 Markdown 只能总结已记录的 note_finding');
+    expect(ANALYST_SYSTEM_PROMPT).toContain('不得新增未结构化记录的模式家族');
+  });
+
+  it('guides Analyst terminal grounding through read-only exec evidence only', async () => {
+    const retiredShellTool = ['terminal', 'shell'].join('_');
+    const retiredPtyTool = ['terminal', 'pty'].join('_');
+    const retiredRunTool = ['terminal', 'run'].join('_');
+
+    expect(ANALYST_SYSTEM_PROMPT).toContain('terminal({ action: "exec" })');
+    expect(ANALYST_SYSTEM_PROMPT).toContain('git log/blame/diff/status');
+    expect(ANALYST_SYSTEM_PROMPT).toContain('npm test/vitest run');
+    expect(ANALYST_SYSTEM_PROMPT).toContain('tsc --noEmit');
+    expect(ANALYST_SYSTEM_PROMPT).toContain('grep/rg/find');
+    expect(ANALYST_SYSTEM_PROMPT).toContain('不安装依赖');
+    expect(ANALYST_SYSTEM_PROMPT).toContain('不访问网络');
+    expect(ANALYST_SYSTEM_PROMPT).toContain('不写/删项目文件');
+    expect(ANALYST_SYSTEM_PROMPT).not.toContain(retiredShellTool);
+    expect(ANALYST_SYSTEM_PROMPT).not.toContain(retiredPtyTool);
+    expect(ANALYST_SYSTEM_PROMPT).not.toContain(retiredRunTool);
+
+    const prompt = await buildAnalystPrompt(
+      { id: 'architecture', label: 'Architecture' },
+      { name: 'FixtureProject', lang: 'typescript', fileCount: 2 },
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      { terminalCapability: { enabled: true, toolset: 'terminal-exec' } }
+    );
+
+    expect(prompt).toContain('terminal({ action: "exec" })');
+    expect(prompt).toContain('git log/blame/diff/status');
+    expect(prompt).toContain('PcvNodeEvidence');
+    expect(prompt).toContain('禁止 install、网络操作、写项目文件、删除');
+    expect(prompt).not.toContain(retiredShellTool);
+    expect(prompt).not.toContain(retiredPtyTool);
+    expect(prompt).not.toContain(retiredRunTool);
+  });
+
+  it('adds producer sourceRef grounding guidance from verified analysis refs', () => {
+    const prompt = buildProducerPromptV2(
+      {
+        analysisText: 'Verified behavior comes from Sources/App/Feature.swift:12.',
+        evidenceMap: new Map([
+          [
+            'Sources/App/Feature.swift',
+            {
+              codeSnippets: [
+                {
+                  content: 'struct Feature {}',
+                  endLine: 12,
+                  startLine: 12,
+                },
+              ],
+              filePath: 'Sources/App/Feature.swift',
+              summary: 'Feature source file',
+            },
+          ],
+        ]),
+        findings: [{ finding: 'Feature boundary', importance: 8 }],
+        negativeSignals: [],
+        referencedFiles: ['Sources/App/Feature.swift'],
+      },
+      { id: 'architecture', label: 'Architecture' },
+      { name: 'Demo' }
+    );
+
+    expect(prompt).not.toContain('SourceRef strict contract');
+    expect(prompt).not.toContain('canonicalSourceRefIndex');
+    expect(prompt).toContain('Sources/App/Feature.swift');
+    expect(prompt).not.toContain('会被 reject');
+  });
+
+  it('projects explicit input sections into both provider messages and developer-visible llm.input', async () => {
+    const progress: ProgressEvent[] = [];
+    const capture: { messages?: Array<{ role: string; content?: string }> } = {};
+    const chatWithTools = vi.fn(async (_prompt: string, opts?: Record<string, unknown>) => {
+      capture.messages = opts?.messages as Array<{ role: string; content?: string }>;
+      return { text: 'done', functionCalls: [], usage: { inputTokens: 1, outputTokens: 1 } };
+    });
+    const runtime = createRuntime({
+      chatWithTools,
+      onProgress: (event) => progress.push(event),
+    });
+    const tracker = createTracker({
+      phase: 'SCAN',
+      phaseContext: 'SCAN briefing: produce a small plan before tools.',
+    });
+
+    const result = await runtime.reactLoop('analyze with apiKey=visibleInputSecret12345', {
+      source: 'system',
+      context: { pipelinePhase: 'analyze', dimensionId: 'architecture' },
+      systemPromptOverride: 'Analyst identity prompt',
+      tracker: tracker as never,
+      budgetOverride: { maxIterations: 1, timeoutMs: 1000 },
+    });
+
+    const llmInput = getLlmInput(progress);
+    const inputText = llmInput?.content?.text || '';
+    const providerLayer = capture.messages?.at(-1)?.content || '';
+
+    expect(providerLayer).toContain('# LLM input runtime layer');
+    expect(providerLayer).toContain('## Stage policy');
+    expect(providerLayer).toContain('Final text must summarize recorded note_finding items only');
+    expect(providerLayer).toContain('do not introduce Markdown-only candidate themes');
+    expect(providerLayer).toContain('## Tool contract');
+    expect(providerLayer).toContain('## Task context');
+    expect(providerLayer).toContain('promptRef: initial-user-message');
+    expect(providerLayer).not.toContain('prompt:\nanalyze with apiKey=');
+    expect(providerLayer).toContain('## Evidence context');
+    expect(providerLayer).toContain('## Dynamic context');
+    expect(inputText).toContain('## Identity (static)');
+    expect(inputText).toContain('## Stage policy');
+    expect(inputText).toContain('## Tool contract');
+    expect(inputText).toContain('## Task context');
+    expect(inputText).toContain('## Evidence context');
+    expect(inputText).toContain('## Dynamic context');
+    expect(inputText).toContain('analyze with apiKey=');
+    expect(inputText).not.toContain('visibleInputSecret12345');
+    expect(llmInput?.metadata).toMatchObject({
+      inputSizeEstimate: {
+        inputLayer: expect.any(Number),
+        providerHistory: expect.any(Number),
+        providerMessages: expect.any(Number),
+        systemPrompt: expect.any(Number),
+        toolSchemas: expect.any(Number),
+      },
+      inputLayerAppended: true,
+      inputStageProfile: 'analyze',
+      inputProjection: {
+        level: 0,
+      },
+      pcvNodeEvidence: {
+        inputAssemblyRef: expect.stringMatching(/^llm-input:/),
+        stageIdentity: { stageProfile: 'analyze' },
+      },
+    });
+    expect(JSON.stringify(llmInput?.metadata?.pcvNodeEvidence)).not.toContain(
+      'visibleInputSecret12345'
+    );
+    expect(result.pcvNodeEvidence).toMatchObject({
+      inputAssembly: {
+        ref: expect.stringMatching(/^llm-input:/),
+        stageProfile: 'analyze',
+      },
+      stageIdentity: { pipelinePhase: 'analyze', stageProfile: 'analyze' },
+    });
+  });
+
+  it('uses canonical stage node identity in llm input process metadata', async () => {
+    const progress: ProgressEvent[] = [];
+    const chatWithTools = vi.fn(async () => ({
+      text: 'done',
+      functionCalls: [],
+      usage: { inputTokens: 1, outputTokens: 1 },
+    }));
+    const runtime = createRuntime({
+      chatWithTools,
+      onProgress: (event) => progress.push(event),
+    });
+    const tracker = createTracker({ phase: 'SCAN' });
+
+    const result = await runtime.reactLoop('analyze canonical node identity', {
+      source: 'system',
+      context: {
+        dimensionId: 'architecture',
+        pcvStageNodeMap: {
+          analyze: {
+            chainNodeId: 'pcvm:cold-start:n9',
+            pcvNodeId: 'pcvm:n9:analyze',
+          },
+        },
+        pipelinePhase: 'analyze',
+      },
+      systemPromptOverride: 'Analyst identity prompt',
+      tracker: tracker as never,
+      budgetOverride: { maxIterations: 1, timeoutMs: 1000 },
+    });
+
+    const llmInput = getLlmInput(progress);
+
+    expect(llmInput?.metadata).toMatchObject({
+      pcvNodeEvidence: {
+        chainNodeId: 'pcvm:cold-start:n9',
+        inputAssemblyRef: expect.stringMatching(/^llm-input:/),
+        nodeId: 'pcvm:n9:analyze',
+      },
+    });
+    expect(result.pcvNodeEvidence).toMatchObject({
+      chainNodeId: 'pcvm:cold-start:n9',
+      inputAssembly: { ref: expect.stringMatching(/^llm-input:/) },
+      nodeId: 'pcvm:n9:analyze',
+      stageIdentity: { pipelinePhase: 'analyze', stageProfile: 'analyze' },
+    });
+  });
+
+  it('injects observation ledger dynamic context without raw tool envelope fields', async () => {
+    const progress: ProgressEvent[] = [];
+    const capture: { messages?: Array<{ role: string; content?: string }> } = {};
+    const chatWithTools = vi.fn(async (_prompt: string, opts?: Record<string, unknown>) => {
+      capture.messages = opts?.messages as Array<{ role: string; content?: string }>;
+      return { text: 'done', functionCalls: [], usage: { inputTokens: 1, outputTokens: 1 } };
+    });
+    const runtime = createRuntime({
+      chatWithTools,
+      onProgress: (event) => progress.push(event),
+    });
+    const memoryCoordinator = new MemoryCoordinator();
+    const activeContext = memoryCoordinator.createDimensionScope('architecture:analyst', {
+      maxRecentRounds: 1,
+    });
+    activeContext.recordToolCall(
+      'code',
+      { action: 'read', path: 'src/agent/memory/ActiveContext.ts' },
+      {
+        ok: true,
+        toolId: 'code',
+        callId: 'raw-call-id',
+        startedAt: '2026-05-25T00:00:00.000Z',
+        durationMs: 12,
+        status: 'success',
+        text: '{"callId":"raw-call-id","startedAt":"2026-05-25","durationMs":12}',
+        structuredContent: {
+          path: 'src/agent/memory/ActiveContext.ts',
+          content: 'class ActiveContext {}',
+        },
+        diagnostics: {
+          degraded: false,
+          fallbackUsed: false,
+          warnings: [],
+          timedOutStages: [],
+          blockedTools: [],
+          truncatedToolCalls: 0,
+          emptyResponses: 0,
+          aiErrorCount: 0,
+          gateFailures: [],
+        },
+        trust: {
+          source: 'internal',
+          sanitized: true,
+          containsUntrustedText: false,
+          containsSecrets: false,
+        },
+      },
+      true
+    );
+    activeContext.recordToolCall(
+      'code',
+      { action: 'search', pattern: 'ActiveContext', glob: 'src/**' },
+      {
+        ok: true,
+        toolId: 'code',
+        callId: 'raw-search-call-id',
+        startedAt: '2026-05-25T00:00:01.000Z',
+        durationMs: 8,
+        status: 'success',
+        text: '1 matches (showing 1)\n\nsrc/agent/memory/ActiveContext.ts:1: ActiveContext',
+        diagnostics: {
+          degraded: false,
+          fallbackUsed: false,
+          warnings: [],
+          timedOutStages: [],
+          blockedTools: [],
+          truncatedToolCalls: 0,
+          emptyResponses: 0,
+          aiErrorCount: 0,
+          gateFailures: [],
+        },
+        trust: {
+          source: 'internal',
+          sanitized: true,
+          containsUntrustedText: false,
+          containsSecrets: false,
+        },
+      },
+      true
+    );
+    const tracker = createTracker({ phase: 'SCAN' });
+
+    await runtime.reactLoop('analyze active context ledger', {
+      source: 'system',
+      context: {
+        pipelinePhase: 'analyze',
+        dimensionId: 'architecture',
+        dimensionScopeId: 'architecture:analyst',
+      },
+      memoryCoordinator,
+      trace: activeContext as never,
+      systemPromptOverride: 'Analyst identity prompt',
+      tracker: tracker as never,
+      budgetOverride: { maxIterations: 1, timeoutMs: 1000 },
+    });
+
+    const providerLayer = capture.messages?.at(-1)?.content || '';
+    const llmInput = getLlmInput(progress);
+
+    expect(providerLayer).toContain('## Dynamic context');
+    expect(providerLayer).toContain('## Observation Ledger');
+    expect(providerLayer).toContain('### readSet');
+    expect(providerLayer).toContain('src/agent/memory/ActiveContext.ts');
+    expect(providerLayer).not.toContain('之前的探索摘要');
+    expect(providerLayer).not.toContain('callId');
+    expect(providerLayer).not.toContain('startedAt');
+    expect(providerLayer).not.toContain('durationMs');
+    expect(llmInput?.metadata).toMatchObject({
+      inputLayerAppended: true,
+      inputStageProfile: 'analyze',
+      pcvNodeEvidence: {
+        inputAssemblyRef: expect.stringMatching(/^llm-input:/),
+        ledgerRefs: ['active-context:architecture:analyst'],
+      },
+    });
+  });
+
+  it('keeps RECORD limited to note_finding and existing evidence retrieval', async () => {
+    const progress: ProgressEvent[] = [];
+    const capture: {
+      toolSchemas?: Array<Record<string, unknown>>;
+      messages?: Array<{ content?: string }>;
+    } = {};
+    const chatWithTools = vi.fn(async (_prompt: string, opts?: Record<string, unknown>) => {
+      capture.toolSchemas = opts?.toolSchemas as Array<Record<string, unknown>>;
+      capture.messages = opts?.messages as Array<{ content?: string }>;
+      return { text: 'done', functionCalls: [], usage: { inputTokens: 1, outputTokens: 1 } };
+    });
+    const runtime = createRuntime({
+      chatWithTools,
+      onProgress: (event) => progress.push(event),
+      toolSchemas: [
+        { name: 'memory', description: 'Memory', parameters: { type: 'object' } },
+        { name: 'code', description: 'Code', parameters: { type: 'object' } },
+        { name: 'graph', description: 'Graph', parameters: { type: 'object' } },
+        { name: 'evidence', description: 'Existing evidence', parameters: { type: 'object' } },
+      ],
+    });
+    const tracker = createTracker({ phase: 'RECORD', toolChoice: 'required' });
+
+    await runtime.reactLoop('record confirmed findings', {
+      source: 'system',
+      additionalToolsOverride: ['memory', 'code', 'graph', 'evidence'],
+      context: { pipelinePhase: 'analyze' },
+      systemPromptOverride: 'Record identity prompt',
+      tracker: tracker as never,
+      budgetOverride: { maxIterations: 1, timeoutMs: 1000 },
+    });
+
+    const providerLayer = capture.messages?.at(-1)?.content || '';
+    const llmInput = getLlmInput(progress);
+    const inputText = llmInput?.content?.text || '';
+
+    expect(capture.toolSchemas?.map((schema) => schema.name)).toEqual(['note_finding', 'evidence']);
+    expect(providerLayer).toContain('stageProfile: record');
+    expect(providerLayer).toContain('Record-only phase');
+    expect(providerLayer).not.toContain('code({ action');
+    expect(providerLayer).not.toContain('graph({ action');
+    expect(inputText).toContain('## Stage policy');
+    // E4：RECORD 相放行只读 evidence.get/search（查已采证据不是探索）
+    expect(inputText).toContain('Only note_finding and read-only evidence.get/search are valid');
+    expect(llmInput?.metadata).toMatchObject({ inputStageProfile: 'record' });
+  });
+
+  it('gives Producer its own profile and budget instead of Analyst exploration policy', async () => {
+    const progress: ProgressEvent[] = [];
+    const capture: {
+      messageBatches: Array<Array<{ content?: string }>>;
+      systemPrompt?: string;
+      toolSchemas?: Array<Record<string, unknown>>;
+    } = {
+      messageBatches: [],
+    };
+    const chatWithTools = vi.fn(async (_prompt: string, opts?: Record<string, unknown>) => {
+      capture.systemPrompt = opts?.systemPrompt as string;
+      capture.messageBatches.push((opts?.messages as Array<{ content?: string }>) || []);
+      capture.toolSchemas = opts?.toolSchemas as Array<Record<string, unknown>>;
+      return { text: 'done', functionCalls: [], usage: { inputTokens: 1, outputTokens: 1 } };
+    });
+    const runtime = createRuntime({
+      chatWithTools,
+      onProgress: (event) => progress.push(event),
+      toolSchemas: [
+        { name: 'code', description: 'Code', parameters: { type: 'object' } },
+        { name: 'knowledge', description: 'Knowledge', parameters: { type: 'object' } },
+        { name: 'terminal', description: 'Terminal', parameters: { type: 'object' } },
+      ],
+    });
+    const tracker = ExplorationTracker.resolve(
+      { source: 'system', strategy: 'producer' },
+      { maxIterations: 3, pipelineType: 'producer' }
+    );
+
+    await runtime.reactLoop('produce knowledge candidates', {
+      source: 'system',
+      additionalToolsOverride: ['code', 'knowledge'],
+      context: {
+        pcvStageNodeMap: {
+          produce: {
+            chainNodeId: 'pcvm:cold-start:n11',
+            pcvNodeId: 'pcvm:n11:produce',
+          },
+        },
+        pipelinePhase: 'produce',
+      },
+      systemPromptOverride: PRODUCER_SYSTEM_PROMPT,
+      tracker: tracker as never,
+      budgetOverride: { maxIterations: 3, timeoutMs: 1000 },
+    });
+
+    const llmInput = getLlmInput(progress);
+    const providerLayer = capture.messageBatches[0]?.at(-1)?.content || '';
+
+    expect(capture.systemPrompt).toContain('## Producer 轮次预算');
+    expect(capture.systemPrompt).not.toContain('探索阶段');
+    expect(capture.systemPrompt).not.toContain('结构化查询');
+    expect(providerLayer).toContain('stageProfile: produce');
+    expect(providerLayer).toContain('Producer phase');
+    expect(providerLayer).toContain('Structured findings are the only candidate obligations');
+    expect(providerLayer).toContain('do not mine final Markdown for new themes');
+    expect(providerLayer).toContain('Final text: submit counts and blockers only');
+    expect(providerLayer).toContain('do not restate submitted candidate content');
+    expect(providerLayer).not.toContain('sourceRefPolicy: strict');
+    expect(providerLayer).not.toContain('canonicalSourceRefIndex');
+    expect(providerLayer).not.toContain('graph({ action');
+    expect(capture.toolSchemas?.map((schema) => schema.name)).toEqual(['code', 'knowledge']);
+    expect(llmInput?.metadata).toMatchObject({
+      inputStageProfile: 'produce',
+      inputProjection: {
+        level: 0,
+      },
+      pcvNodeEvidence: {
+        chainNodeId: 'pcvm:cold-start:n11',
+        nodeId: 'pcvm:n11:produce',
+      },
+    });
+  });
+
+  it('projects Producer capability actions instead of broad tool actions', async () => {
+    const capture: {
+      toolSchemas?: Array<Record<string, unknown>>;
+    } = {};
+    const chatWithTools = vi.fn(async (_prompt: string, opts?: Record<string, unknown>) => {
+      capture.toolSchemas = opts?.toolSchemas as Array<Record<string, unknown>>;
+      return { text: 'done', functionCalls: [], usage: { inputTokens: 1, outputTokens: 1 } };
+    });
+    const runtime = createRuntime({
+      capabilityCatalog: new RuntimeCapabilityCatalog(),
+      chatWithTools,
+    });
+    const tracker = ExplorationTracker.resolve(
+      { source: 'system', strategy: 'producer' },
+      { maxIterations: 1, pipelineType: 'producer' }
+    );
+
+    await runtime.reactLoop('produce knowledge candidates', {
+      source: 'system',
+      capabilityOverride: ['knowledge_production'],
+      context: { pipelinePhase: 'produce' },
+      systemPromptOverride: PRODUCER_SYSTEM_PROMPT,
+      tracker: tracker as never,
+      budgetOverride: { maxIterations: 1, timeoutMs: 1000 },
+    });
+
+    const byName = new Map(capture.toolSchemas?.map((schema) => [schema.name, schema]) || []);
+    const knowledgeParams = byName.get('knowledge')?.parameters as {
+      properties?: {
+        action?: { enum?: string[] };
+        params?: { required?: string[]; properties?: Record<string, unknown> };
+      };
+    };
+    const metaParams = byName.get('meta')?.parameters as {
+      properties?: { action?: { enum?: string[] } };
+    };
+    const memoryParams = byName.get('memory')?.parameters as {
+      properties?: { action?: { enum?: string[] } };
+    };
+
+    expect(capture.toolSchemas?.map((schema) => schema.name)).not.toContain('note_finding');
+    expect(capture.toolSchemas?.map((schema) => schema.name)).not.toContain('code');
+    expect(byName.get('knowledge')?.description).not.toContain('detail');
+    expect(byName.get('meta')?.description).not.toContain('tools');
+    expect(byName.get('meta')?.description).not.toContain('planning');
+    expect(knowledgeParams.properties?.action?.enum).toEqual(['submit']);
+    expect(knowledgeParams.properties?.params?.required).toEqual([
+      'title',
+      'description',
+      'content',
+      'kind',
+      'trigger',
+      'whenClause',
+      'doClause',
+      'reasoning',
+    ]);
+    expect(knowledgeParams.properties?.params?.properties).toHaveProperty('description');
+    expect(knowledgeParams.properties?.params?.properties).toHaveProperty('content');
+    expect(knowledgeParams.properties?.params?.properties).toHaveProperty('reasoning');
+    expect(metaParams.properties?.action?.enum).toEqual(['review']);
+    expect(memoryParams.properties?.action?.enum).toEqual(['recall']);
+  });
+
+  it('injects the Producer submit ledger as final-summary source of truth', async () => {
+    const capture: {
+      messageBatches: Array<Array<{ content?: string }>>;
+    } = {
+      messageBatches: [],
+    };
+    const chatWithTools = vi.fn(async (_prompt: string, opts?: Record<string, unknown>) => {
+      capture.messageBatches.push((opts?.messages as Array<{ content?: string }>) || []);
+      return { text: 'done', functionCalls: [], usage: { inputTokens: 1, outputTokens: 1 } };
+    });
+    const runtime = createRuntime({
+      chatWithTools,
+      toolSchemas: [
+        { name: 'knowledge', description: 'Knowledge', parameters: { type: 'object' } },
+      ],
+    });
+    const tracker = createTracker({
+      phase: 'SUMMARIZE',
+      pipelineType: 'producer',
+      toolChoice: 'none',
+    });
+
+    await runtime.reactLoop('summarize production', {
+      source: 'system',
+      context: { pipelinePhase: 'produce' },
+      sharedState: {
+        _producerSubmitLedger: {
+          createdCount: 1,
+          entries: [
+            {
+              payloadStored: true,
+              requiredFieldsComplete: true,
+              sourceCount: 2,
+              status: 'created',
+              title: 'Feature coordinator ownership',
+              trigger: 'FeatureCoordinator',
+            },
+          ],
+          targetSubmits: 1,
+        },
+      },
+      systemPromptOverride: PRODUCER_SYSTEM_PROMPT,
+      tracker: tracker as never,
+      budgetOverride: { maxIterations: 1, timeoutMs: 1000 },
+    });
+
+    const providerLayer = capture.messageBatches[0]?.at(-1)?.content || '';
+    expect(providerLayer).toContain('producerSubmitLedger');
+    expect(providerLayer).toContain('"requiredFieldsComplete":true');
+    expect(providerLayer).toContain('"payloadStored":true');
+    expect(providerLayer).toContain('do not infer missing fields from compacted provider history');
+  });
+
+  it('summarizes Producer submit history instead of replaying compacted tool payloads', () => {
+    const messages = createMessageAdapter(null);
+    messages.appendUserMessage('produce knowledge candidates');
+    messages.appendAssistantWithToolCalls(null, [
+      {
+        id: 'call-missing',
+        name: 'knowledge',
+        args: {
+          action: 'submit',
+          params: {
+            kind: 'pattern',
+            title: 'RouteMiddleware 洋葱中间件模型',
+            trigger: '@route-middleware-onion',
+          },
+          payloadSummary: {
+            contentOmittedForProviderHistory: true,
+            requiredFieldsComplete: false,
+            sourceCount: 0,
+          },
+          providerHistoryCompacted: true,
+        },
+      },
+    ]);
+    messages.appendToolResult(
+      'call-missing',
+      'knowledge',
+      'Missing required param "description" for knowledge.submit'
+    );
+    messages.appendAssistantWithToolCalls(null, [
+      {
+        id: 'call-created',
+        name: 'knowledge',
+        args: {
+          action: 'submit',
+          params: {
+            kind: 'pattern',
+            title: 'RouteMiddleware 洋葱中间件模型',
+            trigger: '@route-middleware-onion',
+          },
+          payloadSummary: {
+            contentOmittedForProviderHistory: true,
+            requiredFieldsComplete: true,
+            sourceCount: 2,
+          },
+          providerHistoryCompacted: true,
+        },
+      },
+    ]);
+    messages.appendToolResult(
+      'call-created',
+      'knowledge',
+      '{"status":"created","id":"candidate-1","title":"RouteMiddleware 洋葱中间件模型"}'
+    );
+
+    const tracker = createTracker({
+      phase: 'PRODUCE',
+      pipelineType: 'producer',
+      toolChoice: 'auto',
+    });
+    const ctx = new LoopContext({
+      allowedToolIds: ['knowledge'],
+      baseSystemPrompt: PRODUCER_SYSTEM_PROMPT,
+      budget: { maxIterations: 6 },
+      capabilities: [],
+      context: { dimensionId: 'design-patterns', pipelinePhase: 'produce' },
+      messages,
+      prompt: 'produce knowledge candidates',
+      toolSchemas: [{ name: 'knowledge', parameters: { type: 'object' } }],
+      tracker: tracker as never,
+    });
+
+    const assembly = buildLlmInputAssembly({
+      ctx,
+      dynamicContext: null,
+      effectiveToolChoice: 'auto',
+      messages: messages.toProjectedMessages() as never,
+      modelRef: 'unit',
+      requestedToolChoice: 'auto',
+      systemPrompt: PRODUCER_SYSTEM_PROMPT,
+      tools: [{ name: 'knowledge', parameters: { type: 'object' } }],
+    });
+
+    const providerHistory = JSON.stringify(assembly.messages);
+    expect(providerHistory).toContain('Producer submit history');
+    expect(providerHistory).toContain('not a valid knowledge.submit payload');
+    expect(providerHistory).toContain('Missing required param');
+    expect(providerHistory).not.toContain('providerHistoryCompacted');
+    expect(assembly.messages.some((message) => message.role === 'tool')).toBe(false);
+  });
+
+  it('renders producer budget directly from SystemPromptBuilder without Analyst search phases', () => {
+    const prompt = SystemPromptBuilder.injectBudget('Producer identity', {
+      source: 'system',
+      tracker: { phase: 'PRODUCE', pipelineType: 'producer' },
+      budget: { maxIterations: 5 },
+    });
+
+    expect(prompt).toContain('## Producer 轮次预算');
+    expect(prompt).toContain('总轮次: **5 轮**');
+    expect(prompt).not.toContain('探索阶段');
+    expect(prompt).not.toContain('结构化查询');
+  });
+
+  it('resolves producer trackers as producer pipeline type by default', () => {
+    const tracker = new ExplorationTracker(STRATEGY_PRODUCER, { maxIterations: 2 });
+
+    expect(tracker.pipelineType).toBe('producer');
+    expect(tracker.phase).toBe('PRODUCE');
+  });
+});
+describe('bounded Analyst memory assembly', () => {
+  it.each([
+    'aborted',
+    'timeout',
+  ])('propagates %s through the actual Analyst preset prompt boundary', async (status) => {
+    vi.useFakeTimers();
+    try {
+      const controller = new AbortController();
+      const warn = vi.fn();
+      const recall = vi.fn(() => new Promise<string>(() => {}));
+      const build = INSIGHT_PRESET.strategy.stages[0].promptBuilder;
+      if (!build) {
+        throw new Error('Analyst prompt builder missing');
+      }
+      const pending = build({
+        dimConfig: { id: 'transaction', label: 'Transaction' },
+        projectInfo: { name: 'fixture', lang: 'typescript', fileCount: 3 },
+        semanticMemory: { toPromptSection: recall },
+        abortSignal: controller.signal,
+        memoryReadTimeoutMs: 20,
+        diagnostics: { warn },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      if (status === 'aborted') {
+        controller.abort();
+      } else {
+        await vi.advanceTimersByTimeAsync(21);
+      }
+      expect(await pending).toContain('分析项目 fixture');
+      expect(recall).toHaveBeenCalledTimes(1);
+      expect(recall.mock.calls[0][0]).toMatchObject({
+        abortSignal: expect.objectContaining({ aborted: true }),
+        tokenBudget: 600,
+      });
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({ code: `memory_persistent_${status}` })
+      );
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('budgets real session and persistent memory without duplicating reflections', async () => {
+    const session = new SessionStore({ cleanupIntervalMs: 0 });
+    session.addTierReflection(0, {
+      tierIndex: 0,
+      completedDimensions: ['before'],
+      topFindings: [],
+      crossDimensionPatterns: ['UNIQUE_REFLECTION'],
+      suggestionsForNextTier: [],
+    });
+    let received: Record<string, unknown> = {};
+    const semantic = {
+      toPromptSection: async (options: Record<string, unknown>) => {
+        received = options;
+        return 'OVERSIZED_MEMORY '.repeat(3000);
+      },
+    };
+    try {
+      const prompt = await buildAnalystPrompt(
+        { id: 'next', label: 'transactions' },
+        { name: 'fixture', lang: 'typescript', fileCount: 3 },
+        null,
+        session,
+        semantic,
+        null
+      );
+      expect(prompt.split('UNIQUE_REFLECTION')).toHaveLength(2);
+      expect(received).toMatchObject({ query: 'transactions  typescript', tokenBudget: 600 });
+      expect(prompt.split('OVERSIZED_MEMORY').length).toBeLessThan(160);
+    } finally {
+      session.dispose();
+    }
+  });
+  it('preserves the analysis task when session memory cannot be read', async () => {
+    const broken = {
+      buildContextForDimension() {
+        throw new Error('broken session');
+      },
+      getRelevantReflections() {
+        return '';
+      },
+    };
+    await expect(
+      buildAnalystPrompt(
+        { id: 'next', label: 'transactions' },
+        { name: 'fixture', lang: 'typescript', fileCount: 3 },
+        null,
+        broken,
+        null,
+        null
+      )
+    ).resolves.toContain('分析项目 fixture');
+  });
+});

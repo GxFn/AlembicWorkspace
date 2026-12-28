@@ -1,0 +1,478 @@
+{
+  "task": "R02 provider facade, configuration and management",
+  "date": "2026-09-21",
+  "baseAgentCommit": "0ed814946795e3084e71afad32aae7fd193be353",
+  "mainCommit": "b6b0ecede712c54dc4c2f69666b616502f64f13b",
+  "status": "review-complete-authorized-fixes-verified-frozen-awaiting-root-review",
+  "scope": {
+    "review": "All 1494 initial source lines of the six assigned files were read. Main consumers, concrete provider delegation and selected tests were inspected as bounded supporting evidence; this is not a full review of those supporting files or the whole AI tree.",
+    "implementation": "Parent subsequently authorized only AiProvider.ts, AiFactory.ts, test/provider-facades.test.ts and test/AiFactory.test.ts for the two reproduced defect groups.",
+    "ownedFiles": [
+      "src/ai/AiProvider.ts",
+      "src/ai/AiFactory.ts",
+      "test/provider-facades.test.ts",
+      "test/AiFactory.test.ts"
+    ],
+    "unchangedReviewedFiles": [
+      "src/ai/AiProviderManager.ts",
+      "src/ai/configuration.ts",
+      "src/ai/management/contracts.ts",
+      "src/ai/management/ProviderUsageTracker.ts"
+    ],
+    "noCommitReason": "Root owns final independent review and commit. No build, commit, adjacent source edits or Wakeflow state mutations were performed."
+  },
+  "files": [
+    {
+      "path": "src/ai/AiProvider.ts",
+      "reviewedEntirely": true,
+      "baseLineRange": [
+        1,
+        570
+      ],
+      "role": "Public provider facade and extension base: call shapes, cancellation forwarding, lazy per-provider gateway, legacy text/JSON fallback, usage callback, explicit embedding compatibility and language-profile helper.",
+      "verdict": "retain public facade; fix observer boundary; consider narrowly extracting the unrelated language-profile template implementation while keeping its wrapper",
+      "evidence": [
+        "src/ai/AiProvider.ts:29",
+        "src/ai/AiProvider.ts:91",
+        "src/ai/AiProvider.ts:193",
+        "src/ai/AiProvider.ts:273",
+        "src/ai/AiProvider.ts:399"
+      ],
+      "consumerEvidence": [
+        "src/agent/runtime/AgentRuntime.ts:1248",
+        "../Alembic/lib/service/semantic-review/StrictSemanticReviewRuntimeFactory.ts:2",
+        "../Alembic/test/unit/AiProviderExtractJSON.test.ts:12",
+        "src/ai/providers/OpenAiProvider.ts:44",
+        "src/ai/providers/ClaudeProvider.ts:43"
+      ],
+      "findings": [
+        "PM-01"
+      ],
+      "preserve": [
+        "Public contracts/errors reexports, extractJSON, summarize/probe optional cancellation and custom subclass compatibility.",
+        "Lazy SDK loading and the second gateway existence check after dynamic import so simultaneous first calls share one reliability/concurrency controller.",
+        "Abort propagation through native chat/tools/structured/embed; ordinary legacy embedding failure may return an empty vector, but cancellation must reject.",
+        "Provider callbacks receive known usage without changing the actual response or repeating a completed API call."
+      ],
+      "cleanupCandidates": [
+        "_detectLanguageProfile occupies the unrelated language/template tail. Bounded Agent/Main scans found its definition but no production invocation; public reachability prevents deletion on that evidence alone. Any extraction must preserve the method and avoid introducing AI -> Agent runtime imports.",
+        "Base structured-output comments still describe Claude as lacking native support, while ClaudeProvider now delegates to its native SDK transport. This is a documentation cleanup candidate, not an implementation change made in this patch.",
+        "The callback type declares TokenUsage plus source, while actual gateway events also carry provider/model and management TokenUsagePayload declares them. A future leaf usage-event DTO with compatible reexports can align declarations; do not make the facade depend upward on management."
+      ],
+      "tests": [
+        "test/provider-facades.test.ts",
+        "test/openai-sdk.test.ts",
+        "test/ai-configuration.test.ts",
+        "../Alembic/test/unit/AiProviderExtractJSON.test.ts"
+      ],
+      "reviewedBaseSha256": "80428c8999f9d64d73776079ddc73a0e05c898c1db8c2c0ee66305ebdadfe070",
+      "reviewedBaseLines": 570
+    },
+    {
+      "path": "src/ai/AiFactory.ts",
+      "reviewedEntirely": true,
+      "baseLineRange": [
+        1,
+        158
+      ],
+      "role": "Public class factory/auto-detection facade, opt-in provider restriction fallback and deprecated explicit SDK embedding factory. Pure configuration calculation stays in configuration.ts.",
+      "verdict": "retain public entrypoints and thin configuration wrappers; fix unsafe and metadata-blind fallback classification",
+      "evidence": [
+        "src/ai/AiFactory.ts:46",
+        "src/ai/AiFactory.ts:52",
+        "src/ai/AiFactory.ts:63",
+        "src/ai/AiFactory.ts:104",
+        "src/ai/AiFactory.ts:161"
+      ],
+      "consumerEvidence": [
+        "../Alembic/lib/injection/modules/AiModule.ts:40",
+        "../Alembic/lib/http/routes/ai.ts:318",
+        "../Alembic/lib/http/routes/ai.ts:383",
+        "../Alembic/lib/http/routes/ai.ts:958",
+        "../Alembic/bin/cli.ts:1697",
+        "../Alembic/bin/cli.ts:1788"
+      ],
+      "findings": [
+        "PM-02"
+      ],
+      "preserve": [
+        "Named and default public exports and provider class reexports remain compatible.",
+        "Auto-detection does not make network requests. getProviderWithFallback is separately opt-in, probes only the primary, and keeps it after transient/unclassified probe failure; returned identity is not a live readiness guarantee.",
+        "Fallback candidates use their own default model and exclude the canonical primary identity.",
+        "createEmbedProvider remains an explicitly deprecated SDK compatibility entry. Main no longer consumes it; absence of that consumer is not deletion authority."
+      ],
+      "cleanupCandidates": [
+        "Do not merge factory construction into the pure configuration leaf: that would recreate provider/configuration cycles.",
+        "Fallback has no operation options parameter today. Adding a cancellation option would be a compatible public extension but was not required to fix the two confirmed defects and was not introduced.",
+        "Fallback messages now avoid copying the raw rejected error body; known status and existing legacy wording are separate facts."
+      ],
+      "tests": [
+        "test/AiFactory.test.ts",
+        "test/ai-configuration.test.ts",
+        "../Alembic/test/unit/AgentPublicSurfaceSmoke.test.ts"
+      ],
+      "reviewedBaseSha256": "6e9d2b526d6d2b767f26d72ae0b2216f79c2d3a5a215d138b33035f88b6b76b1",
+      "reviewedBaseLines": 158
+    },
+    {
+      "path": "src/ai/AiProviderManager.ts",
+      "reviewedEntirely": true,
+      "baseLineRange": [
+        1,
+        324
+      ],
+      "role": "Synchronous host routing lifecycle with DI synchronization, cache invalidation, route compensation, pending-invalid-async-hook protection and switch observers. It does not execute LLM calls.",
+      "verdict": "retain current separation and synchronous contract; no confirmed runtime defect found in the bounded review",
+      "evidence": [
+        "src/ai/AiProviderManager.ts:62",
+        "src/ai/AiProviderManager.ts:128",
+        "src/ai/AiProviderManager.ts:186",
+        "src/ai/AiProviderManager.ts:242",
+        "src/ai/AiProviderManager.ts:279"
+      ],
+      "consumerEvidence": [
+        "../Alembic/lib/injection/modules/AiModule.ts:109",
+        "../Alembic/lib/injection/modules/AiModule.ts:114",
+        "../Alembic/lib/injection/modules/AiModule.ts:119",
+        "../Alembic/lib/injection/ServiceContainer.ts:185",
+        "../Alembic/lib/injection/AiRuntimeStatus.ts:33"
+      ],
+      "findings": [],
+      "preserve": [
+        "Switch uses one snapshot of host hooks, prevents reentrant routing changes, publishes notifications only after commit, and gives each listener its own result snapshot.",
+        "Failure compensates route references but does not claim cache rollback. Failed/async compensation requires recovery; pending host hooks prevent a subsequent switch from being overwritten by late work.",
+        "Generation switches preserve an explicitly configured legacy embedding instance and never infer one from the LLM. Main's actual fixed embedding is external to this slot.",
+        "Old provider callbacks remain bound for in-flight requests; switching is not cancellation."
+      ],
+      "cleanupCandidates": [
+        "provider/name/model/info are distinct public read projections used by hosts; do not delete them solely to reduce the number of getters.",
+        "embedProvider/rawEmbedProvider/setEmbedProvider are legacy public compatibility, not Main's new Core EmbeddingPort injection. Their eventual retirement needs separate consumer and migration evidence.",
+        "ProviderInfo.supportsEmbedding reports a provider capability, not whether Main currently has a configured fixed embedding service. Keep those meanings separate."
+      ],
+      "tests": [
+        "test/ai-provider-manager.test.ts",
+        "../Alembic/test/unit/EmbeddingIsolation.test.ts",
+        "../Alembic/test/unit/AgentPublicSurfaceSmoke.test.ts"
+      ],
+      "reviewedBaseSha256": "e24a934b02db37764fc14a5c4b4642ecf1d58fcf236f74b75d975e51b60f1982",
+      "reviewedBaseLines": 324
+    },
+    {
+      "path": "src/ai/configuration.ts",
+      "reviewedEntirely": true,
+      "baseLineRange": [
+        1,
+        300
+      ],
+      "role": "Provider alias/catalog-driven discovery, connection normalization, facade defaults, scoped model resolution and environment declaration projection. No provider construction or requests.",
+      "verdict": "retain as shared leaf; avoid unifying intentionally different entrypoint precedence/defaults",
+      "evidence": [
+        "src/ai/configuration.ts:42",
+        "src/ai/configuration.ts:107",
+        "src/ai/configuration.ts:129",
+        "src/ai/configuration.ts:180",
+        "src/ai/configuration.ts:226",
+        "src/ai/configuration.ts:267",
+        "src/ai/configuration.ts:284"
+      ],
+      "consumerEvidence": [
+        "src/ai/AiFactory.ts:11",
+        "src/ai/providers/OpenAiProvider.ts:28",
+        "src/ai/providers/GoogleGeminiProvider.ts:31",
+        "../Alembic/lib/injection/modules/AiModule.ts:40",
+        "../Alembic/lib/http/routes/ai.ts:383"
+      ],
+      "findings": [],
+      "preserve": [
+        "Explicit key and endpoint are independent; an explicitly empty key stays disabled rather than inheriting ambient credentials.",
+        "A model explicitly scoped to a different provider does not contaminate another provider's default or fallback model.",
+        "Facade defaults remain five minutes, Claude zero retries and Ollama localhost; direct Gateway defaults are separately owned and should not silently become facade defaults.",
+        "Known malformed string fields and invalid concurrency are rejected before request execution without logging confidential values."
+      ],
+      "cleanupCandidates": [
+        "Legacy embedProviderOptions comment refers to Main receipts, but current Main owns fixed embedding construction in its own Core adapter. Clarify this as legacy SDK compatibility if cleaning comments later.",
+        "aiConfigInfo is a declaration/key-presence view, not runtime readiness. Main HTTP uses AiRuntimeStatus correctly; CLI status/health reads declarations and should not be used as evidence of successful provider probing.",
+        "Keep numeric reliability limit validation with the single reliability/configuration boundary being independently reviewed by root; this patch did not change retry/timeout policy."
+      ],
+      "tests": [
+        "test/ai-configuration.test.ts",
+        "test/provider-facades.test.ts",
+        "../Alembic/test/unit/EmbeddingConfigurationRoute.test.ts"
+      ],
+      "reviewedBaseSha256": "c2db71f7d377eeb12e54c1e9304c6029602f7e241cf72aaea459591b2776bbaa",
+      "reviewedBaseLines": 300
+    },
+    {
+      "path": "src/ai/management/contracts.ts",
+      "reviewedEntirely": true,
+      "baseLineRange": [
+        1,
+        48
+      ],
+      "role": "Narrow lifecycle and accounting ports over leaf TokenUsage. Manager needs identity/observer metadata, not the complete chat API or Core embedding implementation.",
+      "verdict": "retain narrow managed-provider/recorder ports and public type reexports; optionally align the usage event shape with the leaf DTO in a separate compatible change",
+      "evidence": [
+        "src/ai/management/contracts.ts:5",
+        "src/ai/management/contracts.ts:14",
+        "src/ai/management/contracts.ts:22",
+        "src/ai/AiProviderManager.ts:20"
+      ],
+      "consumerEvidence": [
+        "../Alembic/lib/injection/modules/AiModule.ts:15",
+        "../Alembic/lib/injection/ServiceContainer.ts:2",
+        "../Alembic/lib/injection/ServiceMap.ts:28"
+      ],
+      "findings": [],
+      "preserve": [
+        "ManagedAiProvider stays structurally assignable from native providers and host fixtures; requiring chat execution or Core EmbeddingPort methods would conflate independent boundaries.",
+        "TokenRecorder writes known input/output counts once; it has no idempotency key, so errors cannot justify automatic replay.",
+        "TokenUsagePayload retains optional request provider/model/source to attribute late responses independently of mutable instance fields."
+      ],
+      "tests": [
+        "test/ai-provider-manager.test.ts",
+        "public signature/strict-consumer verification",
+        "../Alembic/test/unit/AgentPublicSurfaceSmoke.test.ts"
+      ],
+      "reviewedBaseSha256": "89657357bd845d89c276f69d13a85904e27a1d65bca15130ad6664883f5a100b",
+      "reviewedBaseLines": 48
+    },
+    {
+      "path": "src/ai/management/ProviderUsageTracker.ts",
+      "reviewedEntirely": true,
+      "baseLineRange": [
+        1,
+        94
+      ],
+      "role": "Owns managed callback wrapping, validated accounting, old observer forwarding and rollback of an uncommitted binding; no routing, provider calls or DI.",
+      "verdict": "retain independent tracker; no confirmed defect found; reuse the shared observation primitive without merging accounting into Gateway",
+      "evidence": [
+        "src/ai/management/ProviderUsageTracker.ts:19",
+        "src/ai/management/ProviderUsageTracker.ts:27",
+        "src/ai/management/ProviderUsageTracker.ts:43",
+        "src/ai/management/ProviderUsageTracker.ts:64",
+        "src/ai/management/ProviderUsageTracker.ts:79"
+      ],
+      "consumerEvidence": [
+        "src/ai/AiProviderManager.ts:39",
+        "src/ai/AiProviderManager.ts:50",
+        "src/ai/AiProviderManager.ts:147",
+        "../Alembic/lib/injection/modules/AiModule.ts:122"
+      ],
+      "findings": [],
+      "preserve": [
+        "Weak ownership markers prevent double wrapping when a provider is reused or a host decorates an existing hook.",
+        "Identity/counts are captured before external observers can mutate payloads. Request metadata takes precedence over the provider's identity captured at binding.",
+        "Accounting rejects non-safe-integer/negative input and output counts; observer failure is isolated and a possibly completed storage write is never retried.",
+        "A host replacement of the single callback slot is respected. Rollback only undoes the write still owned by this binding; it cannot blindly reinstall a prior callback over a host decorator."
+      ],
+      "tests": [
+        "test/ai-provider-manager.test.ts:18",
+        "test/ai-provider-manager.test.ts:37",
+        "test/ai-provider-manager.test.ts:60",
+        "test/ai-provider-manager.test.ts:251"
+      ],
+      "reviewedBaseSha256": "1244d2f9c411b6e7b597dcf482432a3588483630062a149582d6026873c72c6d",
+      "reviewedBaseLines": 94
+    }
+  ],
+  "configurationPrecedence": [
+    {
+      "entry": "createProvider(options)",
+      "precedence": "Truthy explicit provider -> ALEMBIC_AI_PROVIDER -> google; alias normalization. Direct auto is not auto-detection; autoDetectProvider is the separate entry."
+    },
+    {
+      "entry": "autoDetectProvider()",
+      "precedence": "Explicit non-auto provider with its key (or local provider) -> otherwise configured-key order google/openai/claude/deepseek -> null. Missing selected key uses fallback provider's own default model."
+    },
+    {
+      "entry": "concrete provider model",
+      "precedence": "Explicit model -> global AI model only when unscoped/auto or scoped to this provider -> provider default."
+    },
+    {
+      "entry": "API key",
+      "precedence": "Explicit non-null string including empty -> provider-specific environment -> Ollama dummy key or empty. Empty explicit key is not inherited."
+    },
+    {
+      "entry": "endpoint",
+      "precedence": "Explicit nonempty baseUrl -> provider-specific environment -> catalog default; Google/Ollama bare roots normalize; facade Ollama keeps localhost default."
+    },
+    {
+      "entry": "legacy SDK embedding",
+      "precedence": "Explicit embedModel -> provider-compatible EMBED model -> legacy per-provider default. createEmbedProvider additionally binds EMBED model to both facade model and transport embedModel."
+    },
+    {
+      "entry": "Main fixed embedding",
+      "precedence": "Main ALEMBIC_EMBED_* -> workspace vector.localEmbedding -> pinned Qwen defaults, through Core EmbeddingPort. It does not read generation credentials/models and is not rebuilt during LLM hot switch."
+    }
+  ],
+  "mainActualCallChains": [
+    {
+      "purpose": "startup generation model",
+      "chain": [
+        "lib/injection/modules/AiModule.ts:28 initialize",
+        "AiFactory.autoDetectProvider",
+        "AiModule.ts:109 new AiProviderManager",
+        "AiModule.ts:114 DI binding",
+        "AiModule.ts:122 lazy tokenUsageStore recorder"
+      ]
+    },
+    {
+      "purpose": "generation hot switch",
+      "chain": [
+        "lib/http/routes/ai.ts:383 createProvider",
+        "lib/injection/ServiceContainer.ts:185 existing manager",
+        "AiProviderManager.switchProvider",
+        "AiModule.ts:130 clearAiDependentSingletons"
+      ],
+      "constraint": "Clear generation-dependent singletons only; do not rebuild fixed retrieval resources."
+    },
+    {
+      "purpose": "independent embedding",
+      "chain": [
+        "AiModule.ts:64 initializeEmbedding once",
+        "lib/injection/EmbeddingProvider.ts:175 createEmbeddingProvider",
+        "Core OllamaEmbedProvider / typed EmbeddingPort",
+        "lib/injection/modules/KnowledgeRetrievalModule.ts:24",
+        "lib/injection/modules/VectorModule.ts:37"
+      ],
+      "constraint": "Works with no configured LLM. Public Main tests exercise query/document format, pinned dimensions, first LLM activation and stable embedding object identity."
+    },
+    {
+      "purpose": "declaration versus live host status",
+      "chain": [
+        "bin/cli.ts:1697 and 1788 getAiConfigInfo",
+        "lib/injection/AiRuntimeStatus.ts:33 getAiRuntimeStatus",
+        "lib/http/routes/ai.ts:355 getAiRuntimeStatus"
+      ],
+      "constraint": "The declaration helper and runtime readiness helper are different contracts; neither performs live network probing."
+    }
+  ],
+  "findings": [
+    {
+      "id": "PM-01",
+      "severity": "P2",
+      "status": "fixed",
+      "path": "src/ai/AiProvider.ts",
+      "line": 91,
+      "issue": "Direct provider use accepted async usage callbacks but caught only synchronous throws. The successful model call returned its result while the rejected observer Promise escaped as an unhandled rejection.",
+      "red": "provider-source-probe.log shows direct real OpenAiProvider.chat returning fixture-ok with unhandled=[fixture-direct-observer-failure]; the same source provider managed by AiProviderManager records once without an unhandled rejection. provider-observer-red.log has 2 failing actual chatWithTools cases.",
+      "fix": "Reuse #shared/observers.observeSafely in the facade callback boundary; capture the existing callback and preserve its this binding, usage payload and response. Emit usage_observer_failed without raw exception content. Do not replay HTTP or accounting.",
+      "green": "provider-observer-green.log 2/2; provider-source-probe-green.log direct and managed unhandled=[] with unchanged successful results and fixture request count.",
+      "regression": "test/provider-facades.test.ts:17"
+    },
+    {
+      "id": "PM-02",
+      "severity": "P2",
+      "status": "fixed",
+      "path": "src/ai/AiFactory.ts",
+      "line": 63,
+      "issue": "Fallback classification dereferenced unknown errors unsafely, let generic blocked text override transient failures, and ignored retained numeric HTTP metadata after SDK error-body sanitization.",
+      "red": "provider-fallback-red.log: 15 failed / 11 passed. Actual getProviderWithFallback -> Google provider -> Gateway -> native SDK -> fixture HTTP403 preserved status:403/code:LLM_API_ERROR but wrongly returned google. Actual factory entry with probe rejection null/undefined/non-string message threw replacement TypeError. Structured/transient matrix demonstrated wrong provider-fallback decisions.",
+      "fix": "Safely read string messages and valid numeric statuses; reuse shared error classification to veto cancellation/retryable failures plus HTTP408, then honor retained HTTP403. Legacy rate-limit/429 wording cannot be overridden by blocked, while explicit permanent quota/block behavior remains. Logging states the selected path without copying raw rejected bodies.",
+      "green": "provider-fallback-green.log 26/26, followed by final suite containing 28 Factory cases including actual SDK403/429/503 probes with exactly one fixture HTTP call each.",
+      "regression": [
+        "test/AiFactory.test.ts:54",
+        "test/AiFactory.test.ts:98",
+        "test/AiFactory.test.ts:181"
+      ],
+      "boundary": "The factory does not reconstruct provider semantics discarded upstream. Generic HTTP400 without a preserved restriction code/message stays unclassified; restoration of additional safe vendor error metadata belongs to the transport owner."
+    }
+  ],
+  "validation": [
+    {
+      "kind": "read-only-source-probe",
+      "command": "node22 tmp/agent-ai-review-2026-09-21/provider-source-probe.mjs",
+      "result": "exit0; in-memory TypeScript loading, 2 fixture fetches, no real network or keys",
+      "log": "provider-source-probe.log"
+    },
+    {
+      "kind": "baseline",
+      "command": "node22 node_modules/vitest/vitest.mjs run test/provider-facades.test.ts test/AiFactory.test.ts",
+      "result": "exit0; 2 files / 33 tests",
+      "log": "provider-baseline.log"
+    },
+    {
+      "kind": "observer-red",
+      "command": "node22 node_modules/vitest/vitest.mjs run test/provider-facades.test.ts -t 'direct .* usage observer'",
+      "result": "exit1; 2 failed / 25 skipped",
+      "log": "provider-observer-red.log"
+    },
+    {
+      "kind": "observer-green",
+      "command": "same observer-red entrypoint",
+      "result": "exit0; 2 passed / 25 skipped",
+      "log": "provider-observer-green.log"
+    },
+    {
+      "kind": "fallback-red",
+      "command": "node22 node_modules/vitest/vitest.mjs run test/AiFactory.test.ts",
+      "result": "exit1; 15 failed / 11 passed",
+      "log": "provider-fallback-red.log"
+    },
+    {
+      "kind": "fallback-green",
+      "command": "same fallback-red entrypoint",
+      "result": "exit0; 26 passed before adding two SDK transient-status preservation controls",
+      "log": "provider-fallback-green.log"
+    },
+    {
+      "kind": "final-tests",
+      "command": "node22 node_modules/vitest/vitest.mjs run test/AiFactory.test.ts test/provider-facades.test.ts test/ai-configuration.test.ts test/ai-provider-manager.test.ts",
+      "result": "exit0; 4 files / 119 tests",
+      "log": "provider-final-tests.log"
+    },
+    {
+      "kind": "source-probe-green",
+      "command": "same read-only-source-probe entrypoint",
+      "result": "exit0; no unhandled observer rejection; unknown error probe retains selected provider; no real network",
+      "log": "provider-source-probe-green.log"
+    },
+    {
+      "kind": "typecheck-initial",
+      "command": "node22 node_modules/typescript/bin/tsc -p tsconfig.json --noEmit",
+      "result": "exit2 solely at concurrently edited root-owned src/ai/gateway/LLMGateway.ts:380 TS7030; none in owned files; reported to root",
+      "log": "provider-types.log"
+    },
+    {
+      "kind": "lint",
+      "command": "node22 node_modules/@biomejs/biome/bin/biome check src/ai/AiProvider.ts src/ai/AiFactory.ts test/provider-facades.test.ts test/AiFactory.test.ts",
+      "result": "exit0; no warnings or fixes",
+      "log": "provider-lint.log"
+    },
+    {
+      "kind": "diff-check",
+      "command": "git diff --check -- src/ai/AiProvider.ts src/ai/AiFactory.ts test/provider-facades.test.ts test/AiFactory.test.ts",
+      "result": "exit0"
+    },
+    {
+      "kind": "typecheck-final",
+      "command": "node22 node_modules/typescript/bin/tsc -p tsconfig.json --noEmit",
+      "result": "exit0; root fixed its parallel Gateway closure; no diagnostics",
+      "log": "provider-types-final.log"
+    }
+  ],
+  "selfReview": {
+    "scope": "Six assigned files completely reviewed; four subsequently authorized files changed. No Main or other adjacent source changes, public entrypoint deletions, builds, commits or control-state mutations.",
+    "behavior": "Same real entrypoints were used before and after each fix. Provider results, known usage, HTTP count, canonical fallback identity and embedding isolation remain covered.",
+    "remainingAcceptance": "Root owns the independent combined review, subsequent compatible usage DTO consolidation, final repository-wide gates and commit."
+  },
+  "ownedFileSha256": {
+    "src/ai/AiProvider.ts": "8f128f22504c183e6b491b44ccf98344b518c87a3177f7a7046e9668c5369d74",
+    "src/ai/AiFactory.ts": "e42008443a74f16e3f222f098ddeba924f458cb7a380f2802c3a8810888a8d10",
+    "test/provider-facades.test.ts": "9e14cb15a1884933532650766ac2980f9af254c2d34f67cb8b1375e4f1156ca2",
+    "test/AiFactory.test.ts": "a6379b642f444d12388310ccfc39c69453d80c2e62d9d6138af03f7b1dadb421"
+  },
+  "evidenceSha256": {
+    "provider-source-probe.log": "dbc69e7a02630eb032d379f5cba84f77e76605aea95e368decbc6819bf1d55c8",
+    "provider-baseline.log": "2dac79ce6da3f12f1246bba3f2de5aeaf013dc54438b86c43a9b38661b7fbf63",
+    "provider-observer-red.log": "bec0e9259a32cefafb6ea92410ac3d9a5b6c0ca36b9ccca500ce188f73ac5810",
+    "provider-observer-green.log": "31678310579416406c8d398494eb08992ef7907239dd4238413759820eed0990",
+    "provider-fallback-red.log": "4a35999c9dc921753a41c95ae57d4d8943b4b04bfba29213e27b9eda0f07b08b",
+    "provider-fallback-green.log": "0f5c1fe351b8795aa645310b621b6474b08107cd04fedf8fedef2452bd3231b6",
+    "provider-final-tests.log": "6176b3bcaa6364b71009aefd6216a67e76d5d2225a3ff13aa4c6e08662a0659f",
+    "provider-source-probe-green.log": "49906e5157ecd4e076c4fdb6d7ef5a392941f9aeebea625c0c9712e6f5465f85",
+    "provider-types.log": "7ad8589c3bbbd9689cbae019801a8f53d2e2f197946858dbb897d61e6175c94a",
+    "provider-lint.log": "74f98f75b8a414bb0af52833db367665a806f7270c572be5b32742ea5319a0ae",
+    "provider-types-final.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  }
+}

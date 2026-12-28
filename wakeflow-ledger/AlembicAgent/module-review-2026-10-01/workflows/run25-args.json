@@ -1,0 +1,28 @@
+{
+  "packages": [
+    {
+      "key": "RED-P2b",
+      "layer": "L5-agent-execution",
+      "id": "P04",
+      "issueIds": [
+        "I26"
+      ],
+      "title": "脱敏阶段 2 补修：原文摘要 freshness 跨 reactLoop 生效（第四轮审计 RED-P2 确认项）",
+      "severity": "medium",
+      "category": "audit-followup",
+      "behaviorChange": "diagnostic",
+      "files": [
+        "src/agent/evidence/EvidenceLedgerStore.ts",
+        "src/agent/evidence/loopLedger.ts",
+        "src/agent/evidence/ProductionEvidenceLedgerAuthority.ts",
+        "src/agent/runtime/AgentRuntime.ts",
+        "test/evidence-ledger-readback.test.ts",
+        "test/agent-runtime-internal-cleanup.test.ts"
+      ],
+      "deps": [],
+      "decision": null,
+      "note": "【启动背景（2026-10-22）】本包原在 run20，因与 W 包共用 AgentRuntime.ts 推迟；W2a-07 提交后单独启动，与 run21 剩余 W2a 包、run24 脱敏链无共用文件。已落地的相关提交：RED-P4b4 e6ce049（T1 格式层）、RED-P4e2 bf72957（台账默认 redactor 改为带来源上下文，见 git show bf72957）；AgentRuntime.ts 已被 W1-03、W1-04、W1-06 与多个 W2a 包修改，先读当前 HEAD 再动手。公开出口与绑定数以 config/agent-public-api-signatures.json 当前值为准（W2a 收窄进行中，不再是 15/451），本包不得改变它们。\n设计文档：工作区台账 module-review-2026-10-01/redaction-design-2026-10-19.md。已落地：阶段 1 d0462bf、阶段 2 2729487、阶段 3 Agent 侧 b4ace47，阶段 4 的 4a–4e（见 git log 中“审阅包 RED-P4*。”的提交）。先 git log --oneline -40 并通读 src/agent/utils/redaction/ 各文件头注释与 Redaction.ts 门面，再动手。硬约束同阶段 4 各包：不变量 S（四个历史版本任一遮住的非换行字符新输出必须遮住）、检测只增不减、不换标记文字、redactDeveloperText 签名不变、不从 index 转出新符号、公开出口与绑定数不变、幂等与裸换行守恒、不用模块级可变状态；失败即关/降级/跳过路径都要可观测。复查口径同设计第 6 节“门禁与复查口径”。\n【主张（第四轮审计确认，原文在 tmp/ctl/audit4-merged.json key=RED-P2）】“P3 假 fresh 样本在同一进程内判 stale”在真实调用链里只对同一 reactLoop 实例成立：HMAC 摘要是 store 实例状态，而 AgentRuntime.#initLoop 每次 reactLoop 都无条件 openLoopEvidence 新建 store，跨循环的条目没有摘要，退回脱敏哈希比对，假 fresh 盲区仍在。\n【修法】HMAC 密钥与“原文摘要表”改由更长寿命的实例持有——AgentRuntime 实例（或它持有的 loop ledger opener）在构造时生成密钥并传给每次 openLoopEvidence 新建的 store，使同一 runtime 实例的多次 reactLoop 共享摘要；密钥仍不落盘、不是模块级状态；没有摘要的条目（seed、跨进程续跑）仍退回脱敏哈希比对并记诊断。协调子 runtime 各自持有自己的密钥即可。不改 storeConfigHash、不改公开导出。\n【RED 用例】同一 AgentRuntime 实例跑两次 reactLoop：第一轮入账的 code.read 条目，第二轮把文件中被脱敏遮住的部分改掉（def strip→def strap），evidence.get 必须判 stale（当前实现判 fresh）；跨实例仍按脱敏哈希比对，行为不变并记诊断。"
+    }
+  ],
+  "maxRunning": 1
+}

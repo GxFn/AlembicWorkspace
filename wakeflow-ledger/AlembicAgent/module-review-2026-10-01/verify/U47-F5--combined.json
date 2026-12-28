@@ -1,0 +1,12 @@
+{
+  "id": "U47-F5",
+  "verdict": "confirmed",
+  "reachable": "yes",
+  "adjustedSeverity": "medium",
+  "behaviorChange": "internal",
+  "realCallChain": "AgentStageFactoryRegistry -> buildScanPipelineStages (stageBuilders.ts) -> quality_gate 阶段 insightGateEvaluator (gateEvaluators.ts:133, 非 strict) -> buildAnalysisArtifact (analysisArtifact.ts:339) -> collectToolEvidence -> EvidenceCollector.processToolCall (catch L406-410 丢弃 err)；宿主注入 projectRoot 时 -> collector.groundFindingRefs (L452) -> #addCodeSnippet (L770-801 预算/每文件名额/单片段超预算直接 return)，readRange 返回 null 时 L476-479 continue；随后 analysisArtifact.ts:401 只输出 groundedSnippets=+N。",
+  "probe": "tmp/review-probes/U47-F5/diag.probe.test.ts（2/2 通过）：①graph 回执 protocols 为字符串 'NSObject' 使 .join 抛 TypeError，explorationLog[0].resultSummary 只含 '[evidence extraction failed]'，不含 TypeError/join 等原因；②预算耗尽(snippetBudget=5)、读端口返回 null 两种情形片段数都为 0，每文件名额满时 4 个锚点只落 3 个，build() 只有 evidenceMap/explorationLog/graphEvidence/negativeSignals 四个键，没有任何区分丢弃原因的诊断面。",
+  "reasoning": "尝试驳倒：①链路可达——非 strict 的 scan 管线 quality_gate 仍经 insightGateEvaluator 调用 buildAnalysisArtifact，processToolCall 的 catch 与 projectRoot 无关、任何畸形回执都能触发。②是否有意：groundFindingRefs 的 JSDoc 明说端口返回 null『静默跳过』、预算与名额『沿用既有约束』，说明不补证据是有意的；catch 也确实在探索日志打了 '[evidence extraction failed]' 前缀，并非完全无痕。但『不补』有意不等于『不记录原因』有意：catch 里 `void err` 显式丢弃异常类型与消息，预算/名额丢弃没有任何计数或日志；上一轮台账（R07, findings 为空）未记录对此的有意决定。③后果：analysisArtifact.ts:396-397 注释给出的根因分辨表把『anchored>0 且 grounded=0』判为『锚点路径解析失败』，而探针证明名额已满（同文件 read+search 已占 3 片段，常见）或预算耗尽同样产生 grounded=0，诊断会误导。这违反仓库规则『跳过/降级必须有可定位的日志或诊断事件』。严重度：不产生错误结果，只影响定位，且 extraction 失败有部分标记、链路属待决定④的旧 insight 链，故维持 medium 下沿（可观测性缺失使问题难以定位），不升级。",
+  "fixGuidance": "在 EvidenceCollector 内部维护私有诊断计数（extractionErrors:[{tool,action,message}]、droppedByBudget、droppedByFileCap、droppedOversize、anchorReaderMiss、anchorAlreadyCovered）；catch 中用 `err instanceof Error ? err.message : String(err)` 记录，并把简短原因拼入 resultSummary（如 '[evidence extraction failed: TypeError ...]'）；#addCodeSnippet 的各 return 分支分别计数。暴露面优先选不改公开类型的方案：新增非 build() 返回值的实例方法（如 diagnostics()），由 analysisArtifact 在现有 anchor grounding 日志行追加 budget/fileCap/readerMiss 计数并修正根因分辨注释。若改 build() 返回结构或给 domain 公开类型加字段，属于 public-api 增量，依赖决定②（公开面收窄）。旧 insight 链本身去留依赖决定④，修复应保持最小。",
+  "contractRisk": "若只新增私有计数与 analysisArtifact 日志，公开面（config/agent-public-api-signatures.json）不变，宿主行为不变；resultSummary 文案变化会进入探索日志与 Producer 提示，需确认 test/evidence-collector-fidelity.test.ts 等对前缀的断言。新增公开实例方法或 build() 字段会触发公开签名基线变更，需按决定②处理。"
+}

@@ -1,0 +1,216 @@
+{
+  "unitId": "U22",
+  "moduleSummary": "AgentRuntime.ts（2544 行）是 L5 执行层的唯一 ReAct 引擎：execute() 负责单次运行边界（策略委托、runOperation 期限/取消、Policy 前后校验、终态事件、失败快照、工具资源 run 作用域释放），reactLoop() 负责每个阶段循环（能力/工具契约收集、schema 投影、LLM 调用与错误恢复、工具回合、文本回合与 tracker 路由、强制摘要与终态标记）。取消/超时/已确认回执保留链路经过前几轮修复已较扎实，149 条相关用例通过。本轮确认的主要问题：①无 tracker 循环在 80% 轮次后强制 toolChoice='none'，但动态提示仍要求 note_finding 且 schema 仍暴露 note_finding——record_repair 微阶段（3 轮）第 3 轮必被丢弃并多一次强制摘要调用（已用探针复现）；②#callLLM 的 try 把本地确定性输入装配异常也归类为 provider 错误；③懒加载 schema 的全局 expanded 状态与“每循环只查一次 schema”冲突；④运行时级 additionalTools 绕过阶段“显式空=无工具”契约；其余为状态机静默、未发射的 agent:exit 钩子、与 ExitController 的重复判定、死钩子与注释漂移。",
+  "files": [
+    {
+      "path": "src/agent/runtime/AgentRuntime.ts",
+      "readCompletely": true,
+      "lines": 2544,
+      "responsibility": "拥有 Agent 单次运行边界（execute：策略委托、期限/取消终态、Policy 前后校验、AGENT_* 事件、失败快照绑定、工具资源 run 作用域）与 ReAct 循环（reactLoop：能力→工具动作契约、schema 投影与宿主可用性提示、每轮 toolChoice/动态上下文、LLM 调用+错误恢复+空响应重试、工具回合执行与回执入账、文本回合 tracker 路由、强制摘要与 aborted/timedOut 标记）。不拥有：工具执行细节（ToolExecutionPipeline/ToolRouter）、预算与压缩（BudgetController/ContextWindow）、退出判定（ExitController，部分被内联重复）、阶段编排（Strategy）、证据台账存储（evidence/loopLedger）、过程事件投影（processEvents）。",
+      "interface": [
+        {
+          "name": "AgentRuntime",
+          "kind": "class（命名导出 + default 导出，公开面冻结）",
+          "contract": "constructor(config: RuntimeConfig)：必须能解析 ToolRouter（config.toolRouter → toolRegistry.getRouter() → container.get('toolRouter')），否则抛 Error；同步发布 AGENT_CREATED，注册默认 hook 桥接。"
+        },
+        {
+          "name": "AgentRuntime#execute(message, opts)",
+          "kind": "async method",
+          "contract": "输入 AgentMessage 与运行选项（timeoutMs/abortSignal/diagnostics/groundingEnforcement 及透传给 Strategy 的其余字段）。Policy.validateBefore 拒绝时返回 '⚠️ reason' 结果（不抛）；策略在 runOperation(timeoutMs ?? budget.timeoutMs ?? 300000) 内执行；超时抛 AgentExecutionTimeoutError（partialResult=已确认回执快照）；策略异常原样（非 Error 包装）抛出并通过 bindRuntimeFailureSnapshot 绑定部分结果、发布 AGENT_FAILED；取消（父 signal 或 abort()）返回 reply='[run stopped: abort_signal] ...' 的结果并把 phases._pipelineOutcome.outcome 改为 aborted，不等待不合作策略的迟到结果；结束时释放工具 run 作用域，释放失败只记日志。"
+        },
+        {
+          "name": "AgentRuntime#reactLoop(prompt, opts: ReactLoopOpts)",
+          "kind": "async method（Strategy 调用）",
+          "contract": "在当前 execute 的工具资源 run 内（或自建 run）执行一次循环，返回 LoopContext.buildResult() 并附 aborted/timedOut 标记；run 已关闭时抛 Error（拒绝迟到循环）；工具后处理失败时保留已确认回执后重抛；provider 错误按 2-strike/熔断转入强制摘要；取消返回而不抛。"
+        },
+        {
+          "name": "AgentRuntime#abort(reason?)",
+          "kind": "method",
+          "contract": "中止当前 execute 的 AbortController，并发布一次 AGENT_ABORTED、转移状态到 aborted；无活动执行时也会转移状态并发布事件（见 U22-F5）。"
+        },
+        {
+          "name": "AgentRuntime#setFileCache / emitProgress / hookSystem / projectRoot / dataRoot / fileCache",
+          "kind": "method / getter",
+          "contract": "文件缓存注入（同步给 SystemPromptBuilder）；供 ToolExecutionPipeline 中间件调用的进度发射（观察者失败被隔离并记日志）；HookSystem 实例；根目录访问器。"
+        },
+        {
+          "name": "AgentRuntime 公开字段（id/presetName/state/bus/aiProvider/toolRegistry/toolRouter/container/capabilities/strategy/policies/persona/memoryConfig/onProgress/onToolCall/lang/logger/iterationCount/toolCallHistory/tokenUsage/startTime）",
+          "kind": "mutable public fields",
+          "contract": "每次 execute 重置 iterationCount/toolCallHistory/tokenUsage/startTime；tokenUsage 以引用方式被 BudgetController 跨阶段累计；state 不随 execute 重置。"
+        },
+        {
+          "name": "MAX_TOOL_CALLS_PER_ITER",
+          "kind": "const 再导出（来自 AgentRuntimeTypes）",
+          "contract": "每轮最多执行 8 个工具调用，其余截断并向模型追加提示。"
+        },
+        {
+          "name": "AgentDiagnostics … ToolMetadata 等类型",
+          "kind": "type 再导出（backward compatibility）",
+          "contract": "从 AgentRuntimeTypes 原样再导出，无运行时绑定。"
+        }
+      ],
+      "consumers": [
+        "src/agent/service/AgentRuntimeBuilder.ts（每次运行 new AgentRuntime，注入 capabilities/strategy/policies/toolRouter/container）",
+        "src/agent/service/AgentService.ts（唯一生产入口：runtime.execute(message, buildRuntimeOptions(input))，失败时 readRuntimeFailureSnapshot）",
+        "src/agent/strategies/SingleStrategy.ts、src/agent/strategies/FanOutStrategy.ts、src/agent/strategies/pipeline/attempt.ts（经 StrategyRuntime 调 runtime.reactLoop）",
+        "src/agent/runtime/toolPipeline/contracts.ts（type import：管道中间件访问 runtime.projectRoot/emitProgress 等）",
+        "src/agent/runtime/index.ts、src/agent/index.ts（公开再导出）",
+        "../Alembic/lib 与 ../Alembic/bin 不直接 import AgentRuntime；宿主经 AgentService 间接使用（lib/cli/AiScanService.ts 冷启动扫描、lib/recipe-pipeline/generate/runtime/GenerateTaskManager.ts 传 abortSignal 中断、lib/http/routes/ai.ts SSE 对话把 runtime 事件映射到前端）"
+      ],
+      "dependencies": [
+        "@alembic/core/logging（Logger）",
+        "#ai/registry/ModelQuirks.js（text-compat 调用来源判定）",
+        "#shared/observers.js、#shared/operation.js（observeSafely、runOperation）",
+        "#tools/catalog/schemaQuery.js、#tools/kernel/*（schema 查询、动作白名单快照、资源作用域类型）",
+        "../../tools/runtime/registry.js、toolsets/Capability*.js（submit schema 变体、深度槽、能力实例）",
+        "../evidence/loopLedger.js、../policies、../utils/Redaction.js、../utils/toolOutcomes.js",
+        "同目录：AgentEventBus、AgentExecutionTimeoutError、AgentState、AnalyzeGroundingGuard、BudgetController、DiagnosticsCollector、ExitController、finalAnswer、forcedSummary、HookSystem、LLMInputAssembly/Measurement、LLMResultType、LoopContext、llmInput、MessageAdapter、PcvNodeEvidenceRecorder、ProviderToolChoicePolicy、processEvents、SystemPromptBuilder、ToolExecutionPipeline、toolPipeline/engine、toolReceipt"
+      ],
+      "failureHandling": "执行边界：runOperation 先定终态再传播取消，超时抛带 partialResult 的 AgentExecutionTimeoutError，策略异常包装为 Error 后重抛并绑定失败快照；取消返回带停止文案的结果。循环内：每个模型调用前/后、工具执行前/hook 后检查 abortSignal，迟到的模型响应丢弃但计入 token；provider 错误首错 2s 可取消延迟重试、连续两次或熔断转强制摘要（非 system 源直接给用户错误文案）；空响应经 ExitController 重试；输入过大拒绝调用并抑制摘要；工具后处理失败保留已确认回执后重抛；观察者（onProgress/onToolCall/trace/hook）失败被 observeSafely 隔离并记日志；工具 run/view 作用域在 finally 释放，释放失败只告警。缺口：本地输入装配异常被当成 provider 错误（F2）；状态转移失败静默（F5）。",
+      "testCoverage": "test/AgentRuntime.test.ts（toolChoice none 违规上限、期限优先于轮次耗尽、强制摘要抑制矩阵、输入过大、过程事件投影、direct note_finding schema、PCV 证据、DeepSeek V4 guard、L4 硬停、取消后保留已确认证据）；test/agent-lifecycle.test.ts（执行边界取消/超时/状态观察者异常/清理失败、Pipeline attempt 生命周期）；test/tool-resource-scope.test.ts（run/view 作用域释放、迟到循环拒绝、读视图失效）；test/runtime-efficiency.test.ts（工具管道与回执所有权）；test/hook-system.test.ts、test/llm-input-layering.test.ts、test/tool-schema-projection.test.ts、test/pcv-observe-only-*.test.ts。本轮运行 AgentRuntime/agent-lifecycle/tool-resource-scope 三个文件 149 条全部通过。缺口：无 tracker 循环 80% 后强制 none 与 record_repair 末轮（F1）；#callLLM 本地装配异常分类（F2）；UnifiedToolCatalog 作为 capabilityCatalog 时的跨循环懒加载（F3）；运行时级 additionalTools 与阶段显式空工具（F4）；无活动执行时 abort() 与跨 execute 的状态残留（F5）；replyFn 挂起/抛错（F10）。",
+      "layerFit": "位于 src/agent/runtime，依赖 ai/tools/shared 符合分层契约（agent → ai, tools, shared）。职责偏重：文件同时承载执行边界、循环编排、toolChoice 策略、record/note_finding schema 拼装（buildDirectNoteFindingSchema 等）、过程事件元数据拼装、stderr 开发者输出；note_finding schema 构造与 record-only 工具面选择更适合放到工具目录/阶段策略模块，退出判定与 ExitController 存在重复（F7）。未发现越层导入或 Core 内部路径引用。",
+      "verdict": "needs-fix"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U22-F1",
+      "file": "src/agent/runtime/AgentRuntime.ts",
+      "line": 952,
+      "severity": "high",
+      "category": "correctness",
+      "title": "无 tracker 循环 80% 后强制 toolChoice='none' 却仍提示/暴露 note_finding，record_repair 末轮记录必被丢弃",
+      "evidence": "952: const forceSummaryAt = Math.max(2, Math.ceil(maxIterations * 0.8));\n953: const forceSummary = !tracker && ctx.iteration >= forceSummaryAt;\n960: toolChoice = ctx.toolSchemas.length > 0 ? (forceSummary ? 'none' : 'auto') : 'none';\n996: '[系统提示] 已进入最后阶段，请停止调用探索工具……只允许使用 note_finding({ finding, evidenceRefs, importance }) 补齐核心发现……'\n1023-1025: if (toolChoice !== 'none' && (recordRepairOnly || ...)) { ...record-only 工具面 }（none 时跳过，回落到 1040-1043 全量 base + note_finding）\n1316: (ctx.tracker?.isGracefulExit || (toolChoice === 'none' && !allowToolCallsUnderForcedNone)) && llmResult.functionCalls?.length ... → 'ignoring' + tool_choice_violation",
+      "failureScenario": "PipelineStrategy 的 record_repair 微阶段（PipelineStrategy.ts:836-850：maxIterations=3、disableTracker、recordRepairOnly、toolChoiceOverride='auto'，source=system）在生产质量门 record_repair 时触发。forceSummaryAt=max(2,ceil(2.4))=3，第 3 轮（也是最后一轮）toolChoice 被强制为 'none'，但同轮动态上下文告诉模型“只允许使用 note_finding 补齐”，schema 中仍有 memory/evidence/note_finding 三个工具。模型在该轮调用 note_finding 时：严格遵守 none 的 provider 无法调用；不遵守的 provider 返回的调用在 1316 行被丢弃（tool_choice_violation），无文本则 continue → 第 4 次进入循环 iteration_exhausted → finalize 再发起一次无工具的强制摘要 LLM 调用。探针（scratchpad/u22probe/rr.probe.test.ts）复现：调用序列 toolChoice=[auto,auto,none,(summary)]，第 3 轮 3 个 schema，诊断 ['tool_choice_violation','iteration_exhausted','forced_summary_degraded']。结果：record_repair 实际只有 2 个可记录轮次，第 3 轮记录的发现丢失，门控复评更易落入 degraded_no_findings，并多花一次 LLM 调用。严格生产链（tracker=null）同样受“提示允许 note_finding、toolChoice 却为 none”的矛盾影响。",
+      "suggestedFix": "在 #prepareIteration 中把 forceSummary 与 record-only 统一：当 forceSummary 且 canUseDirectNoteFinding(ctx) 为真（或 recordRepairOnly）时，不强制 'none'，而是复用 #getIterationToolSchemas 的 record-only 工具面（note_finding + evidence）并保持 'auto'；或对 recordRepairOnly 阶段跳过 forceSummary（其终止已由 maxIterations/checkAfterToolCalls 保证）。同时当最终 toolChoice 为 'none' 时去掉动态提示中“只允许使用 note_finding”那句，避免提示与执行矛盾。补一条 record_repair（maxIterations=3）末轮可记录的回归测试。不改公开导出；宿主可见行为变化为 record_repair 多一个可记录轮次、少一次强制摘要调用。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U22-F2",
+      "file": "src/agent/runtime/AgentRuntime.ts",
+      "line": 1223,
+      "severity": "medium",
+      "category": "error-handling",
+      "title": "#callLLM 的 try 包住本地确定性输入装配，本地异常被归类为 provider 错误并重试/熔断式收尾",
+      "evidence": "1107: try {\n1108-1113: selectLlmInputTools(...)\n1120-1124: ctx.messages.compactForProviderInputBudget(...)\n1129-1139: buildLlmInputAssembly({...})\n1140: recordPcvInputAssembly(...)\n1147-1148: measureLlmInputAssembly / validateLlmInputSize\n1213: llmResult = (await this.aiProvider.chatWithTools(...))\n1223: } catch (aiErr: unknown) {\n1231: return this.#handleAiError(ctx, aiErr as AiError);\n1358-1359: ctx.consecutiveAiErrors++; ctx.diagnostics?.recordAiError(aiErr.message);\n1380-1387: recordCancelReason('provider_error'); ctx.messages.resetToPromptOnly(); lastReply = '抱歉，AI 服务暂时不可用（...）'",
+      "failureScenario": "任何本地确定性代码缺陷（例如 compactForProviderInputBudget/buildLlmInputAssembly 遇到异常形状的历史消息抛 TypeError、PCV 记录器抛错）都会走 #handleAiError：计入 aiErrorCount、记录为 provider_error、等待 2s 后用同一输入重试必然再失败、第二次清空消息并进入强制摘要（system 源会再发一次 LLM 调用），用户/宿主看到的是“AI 服务暂时不可用”。真实根因被伪装成 provider 故障，诊断 cancelReason 与 AgentService 的 aiErrorCount 统计都被污染，排查方向错误。另外 aiErr 被直接 as AiError：provider 抛非 Error（字符串）时 aiErr.message/code 为 undefined，日志与 recordAiError 记录 'undefined'。",
+      "suggestedFix": "把 try 收窄到 aiProvider.chatWithTools 调用本身；输入装配阶段的异常单独 catch 后记录 diagnostics.warn({ code: 'llm_input_assembly_failed' }) 并按运行时缺陷直接抛出（或至少不计入 consecutiveAiErrors、不标记 provider_error）。在 #handleAiError 入口把 unknown 归一化为 { message, code }（instanceof Error 守卫 + String(err)），替代 as AiError。不改公开面；宿主可见行为变化为本地缺陷不再显示为“AI 服务暂时不可用”。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U22-F3",
+      "file": "src/agent/runtime/AgentRuntime.ts",
+      "line": 2232,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "懒加载 schema 用容器全局的 expanded 状态且每循环只查询一次，非首个循环的未用工具整轮只拿到无参数轻量 schema",
+      "evidence": "2222: const expandedCount = (catalog as { expandedCount?: number } | undefined)?.expandedCount ?? 0;\n2231: mode: 'mixed',\n2232: firstRound: expandedCount === 0,\n733: const toolSchemas = projection.schemas;（#initLoop 只查一次，整个循环复用 ctx.toolSchemas）\n1696-1697: if (roundToolNames.length > 0) { this.#markToolsExpanded(roundToolNames); }\n2248-2251: catalog.markExpanded(name)（从不 reset）\nUnifiedToolCatalog.ts:278-282：mixed 且非 firstRound 且未 expanded → lightweight；CapabilityCatalog.ts:101-102：lightweight parameters = { type: 'object', properties: {} }",
+      "failureScenario": "当 container 的 capabilityCatalog 是 UnifiedToolCatalog（公开导出，test/tool-schema-projection.test.ts:374 即以此方式接入 AgentRuntime）时：进程内任一循环用过任意工具后 expandedCount>0，此后所有运行/阶段/维度的循环都以 firstRound=false 查询，未被任何人用过的工具在整个循环内只有名称+一行描述、参数为空对象；由于 schema 不按轮重查，本循环内 markExpanded 也不会升级它们。模型只能凭空猜参数调用（例如 code/graph 的 action），导致参数校验失败或空结果。生产宿主当前用 RuntimeCapabilityCatalog（忽略 mode/firstRound），所以这条懒加载链路在生产是死代码，同时每轮仍在单例上累计 expanded 集合。",
+      "suggestedFix": "两选一：(a) 既然 schema 按循环固定，直接传 mode:'full'（或 firstRound:true）并删除 #markToolsExpanded 与 expandedCount 读取，懒加载退出 runtime；(b) 若保留懒加载，改为按 LoopContext 维护 expanded 集合并在每轮 #getIterationToolSchemas 重查。两种都不改 AgentRuntime 公开导出；catalog 的 markExpanded/expandedCount 属于 tools 公开面，是否删除需随公开面收窄决定（待决事项②）。",
+      "confidence": "high",
+      "scope": "cross-layer"
+    },
+    {
+      "id": "U22-F4",
+      "file": "src/agent/runtime/AgentRuntime.ts",
+      "line": 2195,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "运行时级 additionalTools 无条件并入每个循环，绕过阶段“capabilities: [] + additionalTools: [] = 无工具”契约",
+      "evidence": "2194-2197: // 合并调用方按需注入的额外工具 (不经 Capability，避免污染共享能力)\n  for (const t of this.#additionalTools) { allowAllActions(String(t)); }\n2198-2200: for (const t of additionalToolsOverride || []) { allowAllActions(String(t)); }\n2260-2261: if (capNames.length === 0) { return []; // explicit empty = no tools }\nAgentRuntimeBuilder.ts:109: additionalTools: compiled.additionalTools || []；AgentProfileCompiler.ts:88/142: additionalToolsFromActionSpace(actionSpace)",
+      "failureScenario": "宿主以 AgentProfileOverride 传入 actionSpace {mode:'listed', toolIds:[...]} 且策略为 pipeline 时，runtime 的 #additionalTools 非空；PipelineStrategy 的 summary_rewrite 微阶段（注释“零工具单调用”，additionalTools: []，capabilities 空）和严格生产阶段（StrictProductionStages.ts:45/79 additionalTools: []）都会被并入这些工具，零工具阶段出现工具 schema，模型可能发起本不允许的工具调用，严格阶段的工具面校验（validateStrictStageToolCallsV1）也可能因此失败。当前内置 profile 全部 actionSpace:'none'，生产未触发，下一个 listed 动作空间的 profile 会踩到。",
+      "suggestedFix": "当 reactLoop 收到显式 capabilityOverride 或 additionalToolsOverride（!== undefined）时，以阶段声明为准，不再并入 runtime 级 #additionalTools；仅在未覆盖时才合并。若认为 listed 动作空间应贯穿全部阶段，则在 summary_rewrite/strict 阶段显式声明 disableRuntimeAdditionalTools。不改导出名；对使用 listed 动作空间的 override profile 是可见行为变化。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U22-F5",
+      "file": "src/agent/runtime/AgentRuntime.ts",
+      "line": 2140,
+      "severity": "low",
+      "category": "observability",
+      "title": "#safeTransition 注释与 AgentState.send 语义不符且静默丢弃转移；state 不随 execute 重置，空闲 abort() 会污染下一次结果",
+      "evidence": "2136-2138: * 第 2+ 次调用时状态已不在 IDLE，直接 send('start') 会抛错。\n * 此方法在转移不合法时静默跳过\n2140-2146: try { this.state.send(event, payload); } catch { // 转移不合法 — ... 静默跳过 }\nAgentState.ts:145-149: send() 找不到转移时 return false（不抛）\n307-312: #executeRun 重置 iterationCount/toolCallHistory/tokenUsage，但不重置 this.state\n2080-2094: abort() 在 #executionAbortController 为 null 时仍 #safeTransition('abort') 并发布 AGENT_ABORTED",
+      "failureScenario": "非法转移由 send 返回 false 被忽略，而 catch 真正吞掉的是状态观察者/action 抛出的异常——两者都没有日志或诊断，违反“跳过/降级必须可定位”规则。若在无活动执行时调用 abort()，state 进入 aborted 并发布 AGENT_ABORTED；同一实例随后 execute 成功，'start'/'finish' 都因从 aborted 出发非法而被静默丢弃，result.state.phase 报告 'aborted'；失败后的第二次执行同样报告 'failed'。AgentService 每次新建 runtime，生产主路径未触发，但公开类的直接使用者会得到错误的 state。",
+      "suggestedFix": "#safeTransition 读取 send 返回值，非法转移用 logger.debug 记录（多阶段预期场景），catch 中用 logger.warn 记录观察者异常并保留“不影响执行”的语义；修正注释。#executeRun 开始时重建或复位 state（或在终态时允许 'start'）；abort() 在没有活动执行时仅记录日志，不转移状态、不发布事件。不改公开导出。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U22-F6",
+      "file": "src/agent/runtime/AgentRuntime.ts",
+      "line": 857,
+      "severity": "low",
+      "category": "observability",
+      "title": "退出判定从不发射 'agent:exit' 钩子，registerDefaultHooks 桥接的 step:completed 事件永远不会出现",
+      "evidence": "857-880: if (signal.action === 'exit' || signal.action === 'graceful_exit') { this.logger.info(...); ... ctx.diagnostics?.warn(...); return true; }（无 hookSystem.emitSync('agent:exit', ...)）\n2061: 全文件唯一的终态钩子为 this.#hookSystem.emitSync('agent:finalize', ...)\nHookSystem.ts:26/42 声明 'agent:exit' 事件及 payload；HookSystem.ts:344-353 registerDefaultHooks 把 'agent:exit' 桥接为 bus 'step:completed'",
+      "failureScenario": "宿主或测试通过 runtime.hookSystem.on('agent:exit', ...) 订阅退出原因（abort_signal/stage_timeout/tracker_exit/iteration_exhausted/policy_stop 等）永远收不到回调；AgentEventBus.STEP_COMPLETED 公开常量对应的事件也从不发布。退出原因只能从 logger.info 与 diagnostics.warnings 里拼读，HookSystem 公开契约与实际行为漂移。",
+      "suggestedFix": "在 #shouldExit 的 exit 分支（以及 #callLLM/#processToolCalls 中返回退出的分支）调用 this.#hookSystem.emitSync('agent:exit', { reason, iteration: ctx.iteration, detail })；或者若不打算支持，从 HookEvent 与 registerDefaultHooks 中删除 'agent:exit'（属于 public-api 变更，需随公开面收窄决定②）。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U22-F7",
+      "file": "src/agent/runtime/AgentRuntime.ts",
+      "line": 1313,
+      "severity": "low",
+      "category": "duplication",
+      "title": "AI 错误、文本回合、toolChoice 违规的退出判定在 Runtime 内联实现，与 ExitController 未使用的同名判定语义已漂移",
+      "evidence": "1313-1333: 违规条件为 ctx.tracker?.isGracefulExit || (toolChoice === 'none' && !allowToolCallsUnderForcedNone)\nExitController.ts:333-339 checkToolChoiceViolation：条件为 (isGraceful || isTerminal)（SUMMARIZE 即视为违规，不看 toolChoice 与 provider 例外）\n1342-1392 #handleAiError 内联 2-strike/熔断；ExitController.ts:237-264 checkAfterAiError 同义但无人调用\n1770-1919 #processTextResponse 内联；ExitController.ts:282-325 checkAfterTextResponse 无人调用（rg 全仓无调用方）",
+      "failureScenario": "ExitController 作为公开类（config/agent-public-api-signatures.json 含 ExitController/createExitController）宣称“replaces #handleAiError / #processTextResponse 路径”，但 Runtime 并未使用；后续维护者按 ExitController 修改退出策略不会生效，或按其文档在别处复用 checkToolChoiceViolation 会得到与 Runtime 不同的结论（例如 DeepSeek V4 首轮 tools-visible 例外下被误判为违规）。",
+      "suggestedFix": "二选一：让 Runtime 改为调用 ExitController.checkAfterAiError/checkToolChoiceViolation/checkAfterTextResponse 并把 provider 例外参数传入，删除内联重复；或删除 ExitController 中未用的三个方法及其文档宣称。删除方法属于 public-api 变更，依赖公开面收窄决定②。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U22-F8",
+      "file": "src/agent/runtime/AgentRuntime.ts",
+      "line": 890,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "Capability.onBeforeStep/onAfterStep 无任何实现，但每轮为每个能力复制整份消息历史",
+      "evidence": "889-896: for (const cap of ctx.capabilities) { cap.onBeforeStep({ iteration, messages: ctx.messages.toMessages(), prompt }); }\n1742-1751: for (const cap of ctx.capabilities) { cap.onAfterStep(stepResult); }\nCapability.ts:18-20: onBeforeStep(_stepState: unknown) {} / onAfterStep(_stepResult: unknown) {}（rg 全仓无覆盖实现）",
+      "failureScenario": "每轮迭代对每个能力调用 ctx.messages.toMessages()（ContextWindow 下为整段历史拷贝）只为传给空函数；长循环、多能力时产生无意义的 O(轮数×能力数×历史长度) 拷贝。钩子也未被 observeSafely 隔离，一旦未来有实现抛错会直接打断循环，与其他观察点的隔离约定不一致。",
+      "suggestedFix": "若无规划中的消费者，删除两处调用（Capability 基类方法属于 tools 公开面，保留空实现即可）；若保留，改为惰性传参（传 getter 或仅在能力声明覆盖时构造）并用 observeSafely 包裹。不改 AgentRuntime 公开面。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U22-F9",
+      "file": "src/agent/runtime/AgentRuntime.ts",
+      "line": 904,
+      "severity": "low",
+      "category": "doc-drift",
+      "title": "#prepareIteration 文档称预算预检会“提前触发 SUMMARIZE”，实际只做压缩且忽略 action",
+      "evidence": "904-905: * 包含 session token 预算预检: 在 LLM 调用前估算 input token，\n * 如果即将超出 session 级预算，提前触发 SUMMARIZE 而非等到下轮被硬杀。\n949: const preLLMCheck = budgetCtrl.checkBeforeLLMCall(ctx.iteration);（只读取 preLLMCheck.compaction）\nBudgetController.ts:224-225: // session budget 只做压缩触发，不做终止决策；PreLLMCheckResult.action 仅 'normal' | 'compress'",
+      "failureScenario": "维护者按注释以为 session 预算逼近时会进入 SUMMARIZE，从而不在别处设置终止/摘要保护；实际只有压缩与 L4 挂起，真正终止依赖 ExitController/policy。注释误导会导致预算类问题排查方向错误。",
+      "suggestedFix": "把注释改为“session 预算预检只触发额外压缩/挂起 L4，终止由 ExitController 与 policy 负责”。纯注释修改，无行为变化。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U22-F10",
+      "file": "src/agent/runtime/AgentRuntime.ts",
+      "line": 431,
+      "severity": "low",
+      "category": "cancellation-timeout",
+      "title": "replyFn 在执行期限与取消之外被 await，挂起会无限阻塞 execute，抛错会把已完成运行改判为失败",
+      "evidence": "426-428: this.#safeTransition(cancelled ? 'abort' : 'finish', ...)\n430-433: // 回复给原始渠道\n  if (message.replyFn && result.reply) { await message.reply(result.reply); }\n（位于 runOperation 返回之后，不受 timeoutMs/abortSignal 约束；异常落入 460 行 catch → 'error' 转移 + AGENT_FAILED + throw）",
+      "failureScenario": "直接使用公开 AgentRuntime/AgentMessage 并设置 replyFn 的调用方：渠道回写挂起时 execute 永不返回（期限已结束、取消信号也不再生效）；回写抛错时，已经通过 validateAfter 的完整结果被当作执行失败抛出，AGENT_FAILED 发布，调用方只能通过失败快照拿回结果。当前 ../Alembic/lib 与仓内均无 replyFn 生产使用者，影响限于公开面直接使用者。",
+      "suggestedFix": "把回写放进 observeSafely/try-catch 中记录 diagnostics.warn({ code: 'reply_delivery_failed' }) 且不改变运行结论，并对回写施加 abortSignal/剩余期限（runOperation 包一层）。若确认无消费者，可随公开面收窄（待决②）移除 replyFn 回写。宿主当前不可见。",
+      "confidence": "medium",
+      "scope": "public-api"
+    }
+  ],
+  "crossFileNotes": [
+    "AgentRuntime 与 ExitController 的退出判定一半在 ExitController（checkBeforeIteration/checkAfterLLM/checkAfterToolCalls）、一半内联在 Runtime（AI 错误、文本回合、toolChoice 违规），ExitController 中另外三个方法无人调用且语义已漂移（U22-F7）；建议在 ExitController 单元审阅中统一决定归属。",
+    "HookSystem.emit 对 'tool:execute:before' 的处理是 fail-open：阻断型 hook 抛错只记录 hookErrors 并放行工具（HookSystem.ts:187-197）。AgentRuntime 1501-1516 依赖该返回值做权限阻断；若有安全类 hook 依赖它，应在 HookSystem 单元评估改为 fail-closed 或至少写入 diagnostics.recordBlockedTool。",
+    "维度/目标名提取（sharedState._dimensionMeta.id → context.dimensionId → context.dimId；label → targetName）在 buildAgentProcessEvent、buildSemanticNudgeProcessEvent、describeLoopCall 三处重复（AgentRuntime.ts:2373-2395、2420-2430、2486-2497），且 openLoopEvidence 也有自己的一套解析；可收敛为 LoopContext 上的单一投影。",
+    "record/note_finding 工具面拼装（#getIterationToolSchemas、withDirectNoteFindingSchema、canUseDirectNoteFinding、buildDirectNoteFindingSchema）与 LLMInputAssembly.resolveLlmInputStageProfile、PcvNodeEvidenceRecorder、toolPipeline/phaseGates 对 recordRepairOnly 的判定各自读 sharedState._recordRepairOnly || context.recordRepairOnly；判定散落四处，U22-F1 的修复需同步这些读取点，建议抽成阶段策略对象（与待决事项④旧 insight 链/strict 链收敛相关）。",
+    "懒加载 schema（U22-F3）横跨 tools/catalog（UnifiedToolCatalog/RuntimeCapabilityCatalog 的 markExpanded/expandedCount/firstRound）与 agent/runtime；生产 RuntimeCapabilityCatalog 已忽略 mode，整条链路建议在 tools 层统一下线或改为按循环状态。",
+    "PipelineStrategy 的严格生产链与 record_repair/summary_rewrite 都以 tracker=null 运行，因此 AnalyzeGroundingGuard（仅在 tracker 分支 #processTextResponse 1773-1779 调用）在这些阶段对 groundingEnforcement='guard' 无效且无诊断；若宿主 AP-7 的 per-run guard 需要覆盖严格链，需在 AnalyzeGroundingGuard/PipelineStrategy 单元确认预期。",
+    "AgentRuntime 构造只经 AgentRuntimeBuilder 进入生产（每次运行新建实例），execute 的实例级可变状态（tokenUsage/toolCallHistory/#executionAbortController/#groundingEnforcement）不支持同一实例并发 execute；FanOutStrategy 在同一实例上并发 reactLoop 时共享 tokenUsage 作为 session 预算累计，属于有意共享但未在类型/文档上声明。"
+  ]
+}

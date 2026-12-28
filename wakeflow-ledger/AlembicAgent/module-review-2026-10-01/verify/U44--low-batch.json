@@ -1,0 +1,28 @@
+{
+  "verdicts": [
+    {
+      "findingId": "U44-F8",
+      "verdict": "confirmed",
+      "reasoning": "属实。IndependentValueReviewer.ts L11 的 contentHash 没有格式注释，L109 用 sha256(entry.content)（裸 hex）做比较。Core StrictFactExecution.ts L401/L542 要求 EvidenceEntry.contentHash 匹配 /^sha256:[0-9a-f]{64}$/。宿主 Alembic/lib/recipe-pipeline/generate/strict/StrictAnalysisRuntime.ts L733-742 先校验 `sha256:${hex}`，再用 .slice(7) 手工剥掉前缀传给 createFrozenEvidenceProjection，可见两种格式之间的转换是靠宿主私下约定完成的。当前唯一的生产调用方已经正确剥了前缀，所以不会触发；下一个直接传入台账条目的调用方会拿到名称误导的 CONTENT_HASH_MISMATCH。影响仅限契约清晰度，按 low 处理。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "最小改动：在 FrozenEvidenceEntryV1.contentHash 上加注释“裸 64 位小写 hex，不带 sha256: 前缀；Core EvidenceEntry 的 contentHash 需要先剥前缀”，同时把 L109 的不匹配分成两种情况：带 'sha256:' 前缀的单独报格式错误码（或在诊断里附上 format 提示）。如果改为两种格式都接受，必须在内部统一归一化为裸 hex 后再写入 entries，保证 projectionHash 不变；这会放宽一个公开导出函数的输入契约，属于 public-api 变更，需要和宿主一起确认。",
+      "behaviorChange": "public-api"
+    },
+    {
+      "findingId": "U44-F9",
+      "verdict": "confirmed",
+      "reasoning": "属实。createCancellation 的 update 直接调用 controller.abort(reason)，其中 reason 在 onParentAbort 里取自 parentSignal.reason（L873）。宿主如果调用 controller.abort('user stop')，reason 就是字符串；throwIfAborted（L913）和 raceWithAbort（L920/L923）会原样抛出或 reject 这个字符串，违反“throw 只抛 Error 实例”的仓库规则，Core gateway 中间层读 err.message 也会拿到 undefined。另外，AbortController.abort() 一定会给 signal.reason 赋值（不传参数时为 DOMException），所以 `?? new Error(...)` 实际上是死分支，起不到兜底作用。对外的 CANCELLED 错误码不受影响，所以是 low。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "在 createCancellation 的 update（或 onParentAbort）中归一化：reason instanceof Error ? reason : new Error('semantic review cancelled', { cause: reason })，然后再调用 controller.abort(normalized)。之后 throwIfAborted/raceWithAbort 拿到的 signal.reason 一定是 Error，可以删掉无效的 `??` 兜底。补一条测试：parent 用字符串 reason 取消时，最终仍得到 CANCELLED，且其 cause 链上是 Error。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U44-F10",
+      "verdict": "confirmed",
+      "reasoning": "属实。assertReviewerLoadBinding（L746-762）在每次 execute（L187）时都比较 reviewer.provider.name/model 与 reviewer.modelLoadReceipt.providerId/modelId，而这两组值都来自 bootstrap，创建后不会再变。validateBootstrap/isValidReviewerBootstrap（L781-820）完全不检查 modelLoadReceipt，既不检查它是否存在，也不检查它与 provider 是否一致。因此 bootstrap 配置错误要到运行期才暴露，而且每次 execute 都会失败。宿主 StrictSemanticReviewRuntimeFactory.ts L164/L191 用同一个 provider 生成回执，生产路径不会触发。测试 L847-858 覆盖的是请求回执与可信回执不一致的情况（这部分仍须留在 execute 中），而不是 provider 与回执不一致的情况。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "在 isValidReviewerBootstrap 中加入：modelLoadReceipt 存在，且 provider.name === modelLoadReceipt.providerId、provider.model === modelLoadReceipt.modelId；不一致时走 BOOTSTRAP_INVALID。assertReviewerLoadBinding 只保留 sameReviewerModelLoadReceipt(requestReceipt, reviewer.modelLoadReceipt) 这一项比较。补一条测试：provider 与回执不一致时，create 阶段就以 BOOTSTRAP_INVALID 失败。错误码和失败时机都会变化（从 execute 提前到 create），当前宿主不受影响。",
+      "behaviorChange": "visible"
+    }
+  ]
+}

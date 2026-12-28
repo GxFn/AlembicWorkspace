@@ -1,0 +1,12 @@
+{
+  "id": "U03-F1",
+  "verdict": "refuted",
+  "reasoning": "parseValue 确实不看 schema 就把顶层参数转成数字/对象，与扁平 schema（如 {query:{type:'string'}}）搭配时会被 sdkResponse 的严格校验拒绝（探针第二例复现：query 变成 2024，校验返回 false）。但在唯一生产调用链上走不到。AgentRuntime 的工具 schema 来自宿主注册的 RuntimeCapabilityCatalog，经 projectRegistrySchemas 生成；每个工具的顶层都固定为 {action: string enum, params: object}，required 为 [action, params]。所以文本兼容路径上只有两个顶层参数：action 是 search/read 这类枚举名，永远不会长得像数字、true 或 null；params 必须是对象，正好依赖 parseValue 对 {...} 做 JSON.parse 才能通过校验。params 内部的值由 JSON.parse 保留原类型，'2024'、'404'、'1.10' 仍是字符串（探针第一例：knowledge.search 与 code.search 都通过了 schema 校验）。其他 chatWithTools 调用方中，DurableSemanticReviewRuntime 传 toolSchemas: []，hasTools 为 false，不进入兼容路径；宿主 StrictSemanticReviewRuntimeFactory 只是包装这个 runtime。审阅者举的 query/content/id 等字段都在 params 内部，不是顶层 parameter，所以所述失败场景不成立。剩余风险只有一种：将来若有调用方经公开的 DeepSeekProvider.chatWithTools 传入扁平 schema，就会踩到这个问题。这属于低等级的潜在契约漂移，不是当前可达的正确性缺陷。",
+  "reachable": "no",
+  "realCallChain": "AgentRuntime.#queryToolSchemas -> queryToolSchemas(capabilityCatalog=RuntimeCapabilityCatalog, ../Alembic/lib/injection/modules/AgentModule.ts) -> projectRegistrySchemas (src/tools/runtime/registry.ts:912，顶层只有 action enum + params object) -> aiProvider.chatWithTools(toolSchemas) -> DeepSeekTransport.chatWithTools -> parseDeepSeekTextToolCalls -> parseValue（action 不受影响，params 经 JSON.parse 后内部类型保留）-> sdkResponse 中的 prepareStructuredValidation 校验通过。DurableSemanticReviewRuntime 传 toolSchemas: []，不进入兼容路径。",
+  "probe": "tmp/review-probes/U03-F1/coerce.probe.test.ts（2/2 通过）：(1) 用 generateLightweightSchemas() 产出的生产 envelope schema，文本 <parameter name=\"params\">{\"query\":\"2024\"}</parameter> 解析为 {action:'search',params:{query:'2024'}}，code.search 的 patterns ['404','1.10'] 也保持为字符串，两者都通过严格校验；(2) 只有扁平 schema {query:string} 时，<parameter name=\"query\">2024</parameter> 被转成 2024 并被校验拒绝。这条路径只存在于非生产调用方。",
+  "adjustedSeverity": "none",
+  "fixGuidance": "当前生产链路不需要修复。如果希望防御将来的扁平 schema 调用方，可以采用审阅者的思路：按 request.tools 中对应工具的 parameters 声明类型决定是否强转，未声明或声明为 string 时保留原文。前提是必须保留 params（type: object）的 JSON.parse 行为，否则生产 envelope 会全部被拒；同时补一条 envelope 回归用例。这属于低优先级的契约加固，不应作为 medium 级正确性缺陷处理。",
+  "behaviorChange": "none",
+  "contractRisk": "parseDeepSeekTextToolCalls 未公开导出，但 DeepSeekProvider.chatWithTools 是公开入口，允许调用方传任意扁平 toolSchemas。这类调用方目前不存在，宿主只通过 AgentRuntime 的 envelope schema 和 toolSchemas: [] 的语义评审使用它，将来出现时会踩到类型强转。若按建议加固，必须确保 envelope 的 params 对象解析行为不变。"
+}

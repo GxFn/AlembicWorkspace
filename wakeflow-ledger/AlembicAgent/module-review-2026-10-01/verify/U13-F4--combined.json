@@ -1,0 +1,12 @@
+{
+  "id": "U13-F4",
+  "verdict": "confirmed",
+  "reasoning": "驳不倒。GitStatusParser.parsePorcelain 的工作区列（69-79 行）只处理 M/D/T/C/R，没有 'A'；而 ' A' 能匹配 PORCELAIN_RE，也不在冲突集合里，不含 ?!U，42 行先 matched++，最后返回全空的桶。parse 184-186 行对非 null 桶直接 formatBuckets，空桶得到 ''；OutputCompressor.compressSync 131 行只判断 result !== null，于是把 '' 当作压缩结果返回，不写 reportFallback 日志。用本机 git 2.54 实测：git add -N new.ts 后 git status --short 输出 ' A new.ts'，说明这种输入真实存在。探针 tmp/review-probes/U13-F4/intent-to-add.probe.test.ts 经真实的 terminal → OutputCompressor → ToolRouterAdapter 链路运行：只有 ' A new.ts' 时，parse 返回 ''，terminal 结果 text 为 ''，status 为 success；同时有 ' M b.ts' 时只得到 'modified(1): b.ts'，new.ts 静默消失；带 '## main' 头时同样返回 ''。宿主 ../Alembic/lib/tools/ToolContextFactory.ts 在生产中给每个上下文都注入 OutputCompressor 和 sandboxExecutor，所以这条链路在生产里可达。现有测试和上一轮台账都没有把这一行为记录为有意设计。后果：Agent 会把工作区误判为干净，或漏看某个文件，而且没有任何诊断信号。只有 git add -N 这类较少见的输入才会触发，因此严重度定为 medium，不升到 high。",
+  "reachable": "yes",
+  "realCallChain": "宿主 Alembic/lib/tools/ToolContextFactory.create（compressor: new OutputCompressor()，sandboxExecutor: SandboxExecutorBridge）→ ToolRouterAdapter.execute(toolId=terminal, command='git status --short') → src/tools/runtime/handlers/terminal.ts compressOutput:448-458 → OutputCompressor.compress → compressSync:117-136（匹配 /^git\\s+status/，result !== null 就返回）→ GitStatusParser.parse:183-186 → parsePorcelain（' A' 已计入 matched，但没进任何桶）→ formatBuckets 返回 ''",
+  "probe": "AlembicAgent/tmp/review-probes/U13-F4/intent-to-add.probe.test.ts。运行 npx vitest run --config tmp/review-probes/vitest.probe.config.mts --maxWorkers=1 --silent=false U13-F4，输出为 PARSE_ONLY=\"\"、PARSE_MIX=\"modified(1): b.ts\"、PARSE_BRANCH=\"\"、TERM_ONLY=\"\" \"success\"、TERM_MIX=\"modified(1): b.ts\"。另外在 scratchpad 里建了临时仓库，用 git 2.54 执行 git add -N new.ts && git status --short，实际输出为 ' A new.ts'。",
+  "adjustedSeverity": "medium",
+  "fixGuidance": "1）把工作区列的 'A' 归入独立的 intent-to-add 桶，或者并入 staged/untracked 并注明理由，同时在 formatBuckets 的 entries 中加入这个桶；2）在 parsePorcelain 中，若某行一个桶都没进，就返回 null（回退原文），保证未知组合不会静默丢失；3）在 parse 中，formatBuckets 结果为空串时返回 null，让 OutputCompressor 走 reportFallback(git-status, unrecognized-output) 并输出原文；4）在 test/tool-output-compression.test.ts 的 'git status facts' 中补上 ' A' 单独出现、与 ' M' 混合两种用例。宿主看到的文本会变化，公开签名不变。",
+  "behaviorChange": "visible",
+  "contractRisk": "parseGitStatusOutput 是公开导出（经 @alembic/agent/tools/runtime），签名 (raw: string) => string | null 不变，只是返回内容变化：原来的 '' 变为 null 或带 intent-to-add 桶的摘要。宿主生产代码不直接调用这个解析器，只通过 terminal 工具间接受影响。不涉及待决定事项 ①–⑥。"
+}

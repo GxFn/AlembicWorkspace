@@ -1,0 +1,221 @@
+{
+  "region": "R06",
+  "scope": "exploration",
+  "status": "read-only-review-complete-with-actionable-findings",
+  "head": "b2221132ee5289d9218f5d5f6619f00c17f908dd",
+  "noCommitReason": "Bounded parent instruction authorizes only ignored probes and this review report; no product edits or commits performed.",
+  "files": [
+    {
+      "path": "src/agent/context/ExplorationTracker.ts",
+      "sha256": "6af5fe6a6fe6b5241fe851898dd39f73b11cb417f412884a7560ab91ae974c8f",
+      "lines": 796,
+      "readCoverage": "full",
+      "responsibility": "Stage lifecycle and iteration/grace/phase state, tool outcome counters, delegated planning and nudges",
+      "consumers": [
+        "src/agent/service/SystemRunContextFactory.ts",
+        "src/agent/strategies/PipelineStrategy.ts",
+        "src/agent/runtime/ExitController.ts",
+        "src/agent/runtime/AgentRuntime.ts",
+        "src/agent/runtime/toolPipeline/observations.ts",
+        "src/agent/runtime/LLMInputAssembly.ts",
+        "../Alembic/lib/recipe-pipeline/generate/execution/DimensionRuntimeBuilder.ts"
+      ],
+      "conclusion": "Keep orchestration and public factory; fix outcome truth and actual parameter normalization at shared observation boundary."
+    },
+    {
+      "path": "src/agent/context/exploration/ExplorationStrategies.ts",
+      "sha256": "bc12c1830804fff6492b97d615153622cda5d8bf1ebc779b5b15e84ef5b1a98f",
+      "lines": 321,
+      "readCoverage": "full",
+      "responsibility": "Pure strategy transition tables, shared metrics/budgets, target and depth-weighted finding counts",
+      "consumers": [
+        "src/agent/context/ExplorationTracker.ts",
+        "src/agent/context/exploration/NudgeGenerator.ts",
+        "src/agent/context/exploration/PlanTracker.ts"
+      ],
+      "conclusion": "Keep pure strategy leaf; measure verified/depth intersection rather than infer it from independent totals; preserve existing policy thresholds."
+    },
+    {
+      "path": "src/agent/context/exploration/NudgeGenerator.ts",
+      "sha256": "7159e5a283913f0e574e42f30240085201015cd49e51bd03c978b49560e87fd3",
+      "lines": 474,
+      "readCoverage": "full",
+      "responsibility": "Stateful per-run nudges, phase instructions, bootstrap rate/count limits",
+      "consumers": [
+        "src/agent/context/ExplorationTracker.ts",
+        "src/agent/context/index.ts"
+      ],
+      "conclusion": "Keep per-run state; PRODUCE stagnation must use confirmed submission counter. Correct stale stateless comment. Public force-exit helper is not reached by current terminal Tracker.getNudge path; do not remove compatibility surface."
+    },
+    {
+      "path": "src/agent/context/exploration/PlanTracker.ts",
+      "sha256": "ac8955737be2340f390ca6a296192ae7962d2d5fda47909116b90c4598d4dbb2",
+      "lines": 451,
+      "readCoverage": "full",
+      "responsibility": "Plan elicitation, bounded replanning, action-to-step matching and diagnostic score",
+      "consumers": [
+        "src/agent/context/ExplorationTracker.ts",
+        "src/agent/context/index.ts"
+      ],
+      "conclusion": "Keep approximate progress advisory, but an explicitly failed or wrong-file operation cannot confirm a concrete plan step; no new production gate."
+    },
+    {
+      "path": "src/agent/context/exploration/SignalDetector.ts",
+      "sha256": "0547386acbd0f03ba600f9918b45b8578d130539f82b98d4e827ce980d964935",
+      "lines": 216,
+      "readCoverage": "full",
+      "responsibility": "Information novelty tracking for code, graph, terminal and generic calls",
+      "consumers": [
+        "src/agent/context/ExplorationTracker.ts",
+        "src/agent/context/index.ts"
+      ],
+      "conclusion": "Read real nested V2 params and structured results while retaining flat legacy inputs; no truncation-derived identity; preserve public exports."
+    }
+  ],
+  "integrationEvidence": [
+    "SystemRunContextFactory.createSystemContext and Main DimensionRuntimeBuilder create analyst tracker; PipelineStrategy uses per-stage tracker factories unless strict context disables tracking.",
+    "ExitController.checkBeforeIteration calls tick then shouldExit; Runtime.prepareIteration consumes getNudge/getToolChoice/getPhaseContext.",
+    "Real default ToolExecutionPipeline runs trackerSignal before traceRecord and after success/failed/blocked outcomes; trackerSignal wraps failures as ok:false but Tracker currently ignores that flag for evidence/newness.",
+    "Runtime.processToolCalls consumes metadata.isNew, updates plan before tracker.endRound, and feeds planProgress/trackerMetrics back into LLMInputAssembly evidence context.",
+    "Main currently imports ExplorationTracker through @alembic/agent/context; no direct Main consumers of PlanTracker/NudgeGenerator/SignalDetector found outside Agent.",
+    "Core SignalBus.send uses bounded values and catches synchronous subscriber exceptions; no Core source change required."
+  ],
+  "findings": [
+    {
+      "id": "R06-EXP-1",
+      "priority": "P2",
+      "title": "Failed/blocked tool attempts become successful code evidence",
+      "file": "src/agent/context/ExplorationTracker.ts",
+      "line": 336,
+      "cause": "recordToolCall increments evidenceToolCallCount and runs SignalDetector without checking the normalized result outcome; the pipeline explicitly supplies failure metadata but it is discarded here.",
+      "effect": "A missing/denied/timed-out code or graph operation can unlock Analyst EXPLORE→VERIFY and create false new-information progress. totalToolCalls should still record the attempt.",
+      "redCases": [
+        "does not promote error into code evidence",
+        "does not promote blocked into code evidence",
+        "does not promote aborted into code evidence",
+        "does not promote timeout into code evidence"
+      ],
+      "observed": "Each returns evidenceToolCallCount=1 instead of 0.",
+      "minimalRepair": "Use the existing readToolObservation helper to separate actual outcome, params and payload; count total attempts/search budget as intended, but evidence/newness/finding credit requires usable success/partial receipt. Preserve successful partial evidence and legacy flat inputs.",
+      "testOwner": "test/ExplorationStrategies.test.ts"
+    },
+    {
+      "id": "R06-EXP-2",
+      "priority": "P2",
+      "title": "Novelty detector reads retired parameter and output shapes",
+      "file": "src/agent/context/exploration/SignalDetector.ts",
+      "line": 94,
+      "cause": "Reads args.path/pattern/type/entity/command directly even though runtime forwards {action,params:{...}}. code.search now returns structured matches while detector only inspects strings.",
+      "effect": "Successful source reads/searches never register paths, all graph queries share graph:query:: identity, causing premature stagnation and missing LLM evidence context.",
+      "redCases": [
+        "records successful nested V2 read paths and structured search discoveries",
+        "distinguishes different graph entities through the real nested V2 call shape"
+      ],
+      "observed": "Read metadata.isNew=false, nested graph Alpha then Beta returns false for Beta.",
+      "minimalRepair": "Normalize nested params once using the shared outcome/parameter contract; consume actual structured search matches and successful batch file receipts; retain documented text fallback. Avoid path/counting for failed batch members. Keep stable full identity for query parameters instead of truncating 80/100-character prefixes.",
+      "testOwner": "test/ExplorationStrategies.test.ts"
+    },
+    {
+      "id": "R06-EXP-3",
+      "priority": "P2",
+      "title": "Plan progress confirms failed and unrelated file reads",
+      "file": "src/agent/context/exploration/PlanTracker.ts",
+      "line": 247,
+      "cause": "ActiveContext actions omit result success; PlanTracker always marks matching actions done and broad semantic read fallback bypasses an explicit file target.",
+      "effect": "Failed read src/actual.ts is displayed as done; plan Read src/auth.ts is marked done by reading src/payment.ts. These false completions enter provider evidence context and nudge guidance.",
+      "redCases": [
+        "does not complete a plan step when its read failed",
+        "does not finish one concrete file plan while reading another"
+      ],
+      "observed": "Both pending expectations receive done.",
+      "minimalRepair": "Keep full trace actions, attach optional normalized outcome to production action records (legacy actions without status retain old compatibility). PlanTracker skips explicit failures. When a plan has a concrete file target, require actual matching target before generic semantic fallback; retain generic read plans. Coordinate ActiveContext edit with memory owner.",
+      "testOwner": "test/ExplorationStrategies.test.ts"
+    },
+    {
+      "id": "R06-EXP-4",
+      "priority": "P2",
+      "title": "Unverified depth findings borrow verified quota credit",
+      "file": "src/agent/context/exploration/ExplorationStrategies.ts",
+      "line": 130,
+      "cause": "Independent verifiedFindingCount and depthSlottedFindingCount are combined using min, which does not represent their intersection.",
+      "effect": "Two verified findings without depth plus two unverified depth findings get weighted count3 and can end RECORD although actual verified weighted count is2.",
+      "redCases": [
+        "does not transfer unverified depth credit onto other verified findings"
+      ],
+      "observed": "Actual memory handler+EvidenceLedgerStore returns 2 verified=true receipts and 2 verified=false depth receipts; effectiveMemoryFindingCount=3 instead of2.",
+      "minimalRepair": "Track the verified+depth intersection on each confirmed receipt, use it for weighting, preserve total depth count for observation and legacy optional-field compatibility. Do not change thresholds or convert PCV into an enforcement gate.",
+      "testOwner": "test/ExplorationStrategies.test.ts"
+    },
+    {
+      "id": "R06-EXP-5",
+      "priority": "P2",
+      "title": "Producer convergence claims missing submissions despite continuous receipts",
+      "file": "src/agent/context/exploration/NudgeGenerator.ts",
+      "line": 108,
+      "cause": "PRODUCE convergence uses roundsSinceNewInfo; successful submit deliberately returns no exploration novelty and only resets roundsSinceSubmit.",
+      "effect": "After nine consecutive persisted submissions, iteration10 tells the model it has made no effective new submission for9 rounds, potentially discouraging remaining target coverage.",
+      "redCases": [
+        "does not claim submit starvation while producer receipts continue to arrive"
+      ],
+      "observed": "getNudge returns convergence although totalSubmits=9 and the prior round has a confirmed receipt.",
+      "minimalRepair": "Select stagnation counter by phase: roundsSinceSubmit for PRODUCE, roundsSinceNewInfo for exploration; use the same selected counter in text and diagnostics.",
+      "testOwner": "test/ExplorationStrategies.test.ts"
+    },
+    {
+      "id": "R06-EXP-6",
+      "priority": "P2",
+      "title": "Text-response guidance names retired evidence input",
+      "file": "src/agent/context/ExplorationTracker.ts",
+      "lines": [
+        510,
+        549
+      ],
+      "cause": "VERIFY and RECORD text-retry nudges say note_finding({finding,evidence,importance}) but memory handler rejects legacy free-text evidence and requires evidenceRefs.",
+      "effect": "Real rejection/retry guidance can send the model back to the same unsupported payload.",
+      "evidence": "src/tools/runtime/handlers/memory.ts:103-117 rejects missing refs; valid transition and phase hints already use evidenceRefs.",
+      "minimalRepair": "Align the two live text-response hints to evidenceRefs and actual ledger ID guidance; no new contract or policy.",
+      "testOwner": "test/ExplorationStrategies.test.ts"
+    }
+  ],
+  "validation": {
+    "command": "PATH=\"$PWD/tmp/npm-cache/_npx/52027bd8fc0022aa/node_modules/.bin:$PATH\" node node_modules/vitest/vitest.mjs run --config tmp/agent-context-review-2026-09-26/exploration-probe.config.ts",
+    "config": "tmp/agent-context-review-2026-09-26/exploration-probe.config.ts",
+    "probe": "tmp/agent-context-review-2026-09-26/exploration-probe.test.ts",
+    "log": "tmp/agent-context-review-2026-09-26/exploration-probe-red-complete.log",
+    "exitCode": 1,
+    "tests": 13,
+    "failed": 10,
+    "passed": 3,
+    "passedControls": [
+      "legacy flat input plus usable partial code evidence",
+      "two terminal attempts then hard exit with maxIterations2",
+      "successful generic file-reading plan match"
+    ],
+    "limits": "Controlled host transport fixture through real default pipeline, actual tracker/trace/handler/ledger. No real model, fullcheck, build, foreign-repo edit or API credential used; RED findings are not a passing validation."
+  },
+  "testConsolidation": [
+    {
+      "from": "test/runtime-efficiency.test.ts",
+      "to": "test/ExplorationStrategies.test.ts",
+      "scope": "Two bootstrap nudge/replan tests belong to exploration phase guidance, not cache/execution efficiency; move unchanged assertions."
+    },
+    {
+      "from": "test/ActiveContext.test.ts",
+      "to": "test/ExplorationStrategies.test.ts",
+      "scope": "ExplorationTracker note_finding metrics test belongs to tracker counter contract; leave memory handler/ActiveContext behavior in original owner."
+    },
+    {
+      "from": "test/DimensionSchemaVariant.test.ts",
+      "to": "test/ExplorationStrategies.test.ts",
+      "scope": "effectiveMemoryFindingCount numerical tests belong to pure exploration policy. Keep registry depth schema assertions in DimensionSchemaVariant."
+    }
+  ],
+  "retainedBoundaries": [
+    "All five files and current public exports have legitimate runtime/test consumers; no deletion or new directory layer justified.",
+    "PCV stays observe-only; corrected tracker counters only restore existing receipt-truth semantics.",
+    "Confirmed R05 summary/grace/cancellation policy is retained; specific control passed.",
+    "Optional NudgeGenerator force-exit public helper is unreachable through current terminal Tracker.getNudge but remains compatibility surface for R09 consumer audit.",
+    "The target quota minimum3, strategy thresholds, iterative lifecycle rules, and duplicate-cache policy are not changed by this review."
+  ],
+  "nextStep": "Root independently reviews RED logs and assigns minimal repairs to file owners; then same-seam GREEN plus existing exploration/runtime boundary tests and final root fullcheck."
+}

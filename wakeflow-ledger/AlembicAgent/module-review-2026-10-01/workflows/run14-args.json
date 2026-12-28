@@ -1,0 +1,130 @@
+{
+ "packages": [
+  {
+   "key": "RED-P2b",
+   "layer": "L5-agent-execution",
+   "id": "P04",
+   "issueIds": [
+    "I26"
+   ],
+   "title": "脱敏阶段 2 补修：原文摘要 freshness 跨 reactLoop 生效（第四轮审计 RED-P2 确认项）",
+   "severity": "medium",
+   "category": "audit-followup",
+   "behaviorChange": "diagnostic",
+   "files": [
+    "src/agent/evidence/EvidenceLedgerStore.ts",
+    "src/agent/evidence/loopLedger.ts",
+    "src/agent/evidence/ProductionEvidenceLedgerAuthority.ts",
+    "src/agent/runtime/AgentRuntime.ts",
+    "test/evidence-ledger-readback.test.ts",
+    "test/agent-runtime-internal-cleanup.test.ts"
+   ],
+   "deps": [],
+   "decision": null,
+   "note": "设计文档：工作区台账 module-review-2026-10-01/redaction-design-2026-10-19.md。已落地：阶段 1 d0462bf、阶段 2 2729487、阶段 3 Agent 侧 b4ace47，阶段 4 的 4a–4e（见 git log 中“审阅包 RED-P4*。”的提交）。先 git log --oneline -40 并通读 src/agent/utils/redaction/ 各文件头注释与 Redaction.ts 门面，再动手。硬约束同阶段 4 各包：不变量 S（四个历史版本任一遮住的非换行字符新输出必须遮住）、检测只增不减、不换标记文字、redactDeveloperText 签名不变、不从 index 转出新符号、15/451 不变、幂等与裸换行守恒、不用模块级可变状态；失败即关/降级/跳过路径都要可观测。复查口径同设计第 6 节“门禁与复查口径”。\n【主张（第四轮审计确认，原文在 tmp/ctl/audit4-merged.json key=RED-P2）】“P3 假 fresh 样本在同一进程内判 stale”在真实调用链里只对同一 reactLoop 实例成立：HMAC 摘要是 store 实例状态，而 AgentRuntime.#initLoop 每次 reactLoop 都无条件 openLoopEvidence 新建 store，跨循环的条目没有摘要，退回脱敏哈希比对，假 fresh 盲区仍在。\n【修法】HMAC 密钥与“原文摘要表”改由更长寿命的实例持有——AgentRuntime 实例（或它持有的 loop ledger opener）在构造时生成密钥并传给每次 openLoopEvidence 新建的 store，使同一 runtime 实例的多次 reactLoop 共享摘要；密钥仍不落盘、不是模块级状态；没有摘要的条目（seed、跨进程续跑）仍退回脱敏哈希比对并记诊断。协调子 runtime 各自持有自己的密钥即可。不改 storeConfigHash、不改公开导出。\n【RED 用例】同一 AgentRuntime 实例跑两次 reactLoop：第一轮入账的 code.read 条目，第二轮把文件中被脱敏遮住的部分改掉（def strip→def strap），evidence.get 必须判 stale（当前实现判 fresh）；跨实例仍按脱敏哈希比对，行为不变并记诊断。"
+  },
+  {
+   "key": "RED-P4f",
+   "layer": "L5-agent-execution",
+   "id": "P04",
+   "issueIds": [
+    "I26"
+   ],
+   "title": "脱敏阶段 4f：代理字节还原、关键字预过滤快路径与 processEvents 实例级缓存（阶段 4 性能门禁在此验收）",
+   "severity": "medium",
+   "category": "security-tightening",
+   "behaviorChange": "visible",
+   "files": [
+    "src/agent/evidence/EvidenceCapture.ts",
+    "src/agent/runtime/processEvents.ts",
+    "src/agent/utils/Redaction.ts",
+    "src/agent/utils/redaction/render.ts",
+    "src/agent/utils/redaction/legacyFloor.ts",
+    "test/redaction-render.test.ts",
+    "test/redaction-floor-performance.test.ts",
+    "test/redaction-floor-properties.test.ts",
+    "test/redaction-proxy-bytes.test.ts",
+    "test/process-events-redaction-cache.test.ts"
+   ],
+   "deps": [],
+   "decision": null,
+   "note": "设计文档：工作区台账 module-review-2026-10-01/redaction-design-2026-10-19.md。已落地：阶段 1 d0462bf、阶段 2 2729487、阶段 3 Agent 侧 b4ace47，阶段 4 的 4a–4e（见 git log 中“审阅包 RED-P4*。”的提交）。先 git log --oneline -40 并通读 src/agent/utils/redaction/ 各文件头注释与 Redaction.ts 门面，再动手。硬约束同阶段 4 各包：不变量 S（四个历史版本任一遮住的非换行字符新输出必须遮住）、检测只增不减、不换标记文字、redactDeveloperText 签名不变、不从 index 转出新符号、15/451 不变、幂等与裸换行守恒、不用模块级可变状态；失败即关/降级/跳过路径都要可观测。复查口径同设计第 6 节“门禁与复查口径”。\n【本包要做的事（设计 4.6“代理字节”、6 节阶段 4 改动的后三条、D8、D13）】\n1. 代理字节（D8 已批准定义）：检测仍在拼接后的全文上运行（看到的输入与历史版本完全相同），渲染时只清除代理字节区间上的遮蔽。代理字节只包括 EvidenceCapture.ts 拼出的 NN: 行号前缀，以及 [evidence] 标注里的 E-n=、:start-end 与分隔符“; ”；路径字节仍按内容处理。调用方（EvidenceCapture.ts 对应位置；processEvents.ts 的回执投影）把代理字节分段传给门面的内部入口；redactDeveloperText(text) 单参签名不变。设计阶段 4 要求 9：lib/secret_key.rb:10-14 一类的 [evidence] 标注与 code.search 的 NN: 原样保留，用例钉住；PCV sourceRefs 的行号后缀不在本包范围（字段级豁免另议）。\n2. 关键字预过滤快路径：文本不含 key、token、secret、password、passwd、pwd、authoriz、bearer、cookie、sk-、aiza、begin、://、\\\\u、ghp_、glpat-、xox、eyj、npm_（大小写不敏感）时直接返回原文；必须有性质测试证明四个基线与全部已落地检测器在这类文本上都恒等（用生成器 G 与语料），证明不成立的关键词要补进表里。\n3. processEvents.ts 中 LLM 输入事件的脱敏结果做实例级 LRU 缓存：键为 sha256(文本) 加策略 id，缓存挂在调用方实例（不是模块级），容量有上限并记命中/淘汰计数的 debug 诊断。\n4. 性能门禁 D13 在本包验收：语料 ≤2.5× HEAD，对抗输入 ≤4× 且线性，改为硬断言（test/redaction-floor-performance.test.ts），在 notes 给出实测倍数与测量方法；仍不达标就回报 needs-review 并给出瓶颈剖析，不得放宽检测。\n【RED 用例】代理字节：含敏感键的 code.search 分组行“12: password = …”与 [evidence] 标注经渲染后 NN: 与 E-n=/:a-b 原样；预过滤：无关键字文本经门面逐字节相同且不触发任何检测器；缓存：同一文本两次投影只计算一次。\n【dbc078f 复查遗留，一并处理（都在 render.ts/legacyFloor.ts/性能测试内）】1）render.ts 的 candidatesByStart 跳过零宽合成缺口，未终止的空值 password=\" 新门面输出 password=\"，而 HEAD/v2 输出 password=\"[redacted]：没有字符露出，但属对 HEAD 的可见差异；按“沿用零宽缺口重出标记”与 HEAD 对齐，补用例。2）被吞掉的转义换行按原形态放回（\\u000a），改为规范化重出 \\n，只暴露换行个数。3）applyAlignmentFloor 在运行时不可达（自检失败走整行失败即关），在注释与文件头写明它是 test-only oracle 与性能对照，不要误导为运行时回退。4）FloorReport 计数口径：maskAll 时 replayMismatchLines 只计实际被遮的非空行；tiledRuns/verbatimRuns 不计载体定界引号的纯合成缺口。5）性能：dbc078f 上 mixed carrier 实测 7.90×，本包的预过滤与缓存必须把阶段 4 整体压到 ≤4× 并改为硬断言。"
+  },
+  {
+   "key": "RED-P5",
+   "layer": "L5-agent-execution",
+   "id": "P04",
+   "issueIds": [
+    "I26"
+   ],
+   "title": "脱敏阶段 5：tool_end error 走脱敏底线、ZE-1 封闭集合例外",
+   "severity": "low",
+   "category": "security-tightening",
+   "behaviorChange": "visible",
+   "files": [
+    "src/agent/runtime/AgentRuntime.ts",
+    "src/agent/utils/redaction/render.ts",
+    "src/agent/utils/Redaction.ts",
+    "test/Redaction.test.ts",
+    "test/redaction-render.test.ts",
+    "test/agent-runtime-tool-end-redaction.test.ts",
+    "test/fixtures/redaction-catalog/"
+   ],
+   "deps": [
+    "RED-P4f"
+   ],
+   "decision": null,
+   "note": "设计文档：工作区台账 module-review-2026-10-01/redaction-design-2026-10-19.md。已落地：阶段 1 d0462bf、阶段 2 2729487、阶段 3 Agent 侧 b4ace47，阶段 4 的 4a–4e（见 git log 中“审阅包 RED-P4*。”的提交）。先 git log --oneline -40 并通读 src/agent/utils/redaction/ 各文件头注释与 Redaction.ts 门面，再动手。硬约束同阶段 4 各包：不变量 S（四个历史版本任一遮住的非换行字符新输出必须遮住）、检测只增不减、不换标记文字、redactDeveloperText 签名不变、不从 index 转出新符号、15/451 不变、幂等与裸换行守恒、不用模块级可变状态；失败即关/降级/跳过路径都要可观测。复查口径同设计第 6 节“门禁与复查口径”。\n【本包要做的事（设计 6 节阶段 5、D9、D11）】\n1. D11 Agent 侧：AgentRuntime.ts 里 tool_end 进度事件携带的原始 error 字符串改为经脱敏底线（与 processEvents 同一门面）后再发出；tool_call 的 args 与 AgentResult.toolCalls 的宿主出口属跨仓包，本包不碰。补用例：工具抛出含合成凭据的错误时，onProgress 收到的 tool_end.error 已脱敏。\n2. D9 ZE-1 例外（用户已批准，封闭集合）：整段被遮内容只由 =<>!|& 组成、不超过 3 个字符、且不与其他被遮字符相邻时，渲染时还原原文（例如 if (token === null) 恢复可读）。实现为 render 层的数据化例外表 {id, predicate, examples, negativeExamples}，默认只含 ZE-1；精确 oracle 与 assertNoLegacyRegression 要显式登记 ZE-1 的豁免位置（不变量 R(2)），并附生成的攻击样本：任何含字母数字的被遮段、长度 >3、或与其他被遮字符相邻的段都不得还原。TK-1 与任何开放类例外一律不做。\n【验收】阶段 1 与阶段 4 的全部门禁继续通过；误伤棘轮报告 ZE-1 还原的行数（应只减少改写行）。"
+  },
+  {
+   "key": "RED-P1b",
+   "layer": "L5-agent-execution",
+   "id": "P04",
+   "issueIds": [
+    "I26"
+   ],
+   "title": "脱敏底线失败即关路径的生产可观测性（FloorReport 接入日志）",
+   "severity": "low",
+   "category": "audit-followup",
+   "behaviorChange": "diagnostic",
+   "files": [
+    "src/agent/evidence/EvidenceLedgerStore.ts",
+    "src/agent/evidence/ProductionEvidenceLedgerAuthority.ts",
+    "src/agent/runtime/processEvents.ts",
+    "src/agent/utils/Redaction.ts",
+    "test/evidence-ledger-store-content-transformation.test.ts",
+    "test/redaction-report-diagnostics.test.ts"
+   ],
+   "deps": [
+    "RED-P2b",
+    "RED-P4f"
+   ],
+   "decision": null,
+   "note": "设计文档：工作区台账 module-review-2026-10-01/redaction-design-2026-10-19.md。已落地：阶段 1 d0462bf、阶段 2 2729487、阶段 3 Agent 侧 b4ace47，阶段 4 的 4a–4e（见 git log 中“审阅包 RED-P4*。”的提交）。先 git log --oneline -40 并通读 src/agent/utils/redaction/ 各文件头注释与 Redaction.ts 门面，再动手。硬约束同阶段 4 各包：不变量 S（四个历史版本任一遮住的非换行字符新输出必须遮住）、检测只增不减、不换标记文字、redactDeveloperText 签名不变、不从 index 转出新符号、15/451 不变、幂等与裸换行守恒、不用模块级可变状态；失败即关/降级/跳过路径都要可观测。复查口径同设计第 6 节“门禁与复查口径”。\n【问题（RED-P1 复查者非阻塞意见）】redactDeveloperText 门面丢弃 FloorReport，调用点没有接入 redactDeveloperTextWithReport，因此 unaligned-line、skeleton-fallback、fixpoint-cap、wild-line-mask、untrusted-line-mask、追踪重放自检失配这些失败即关/降级路径在生产中没有任何日志或诊断事件，违反仓库“分叉路径必须可观测”的规则。\n【修法】在两个主要通道接入带 report 的入口并只记录计数与种类（不含正文、不含位置以外的内容）：EvidenceLedgerStore 的 #transform（由 ProductionEvidenceLedgerAuthority 注入带 report 的 redactor，默认 profile 的写入内容与 storeConfigHash 不变）记 warn（失败即关类）或 debug（残差补遮类），带条目 id、tool、file、事件种类计数，限流；processEvents.ts 的脱敏投影同样记录（按运行限流）。redactDeveloperText 单参门面保持不变。\n【RED 用例】构造会触发后置自检失败（整行 [redacted-unaligned]）与追踪重放失配的输入，经 EvidenceLedgerStore.append 与 processEvents 投影后，断言出现对应 warn 诊断且诊断 JSON 不含输入中的合成秘密片段。"
+  },
+  {
+   "key": "RED-P3b",
+   "layer": "L7-agent-evidence-production",
+   "id": "P11",
+   "issueIds": [
+    "C03"
+   ],
+   "title": "把含合成 PEM 正文的测试夹具移出宿主严格见证投影",
+   "severity": "low",
+   "category": "audit-followup",
+   "behaviorChange": "none",
+   "files": [
+    "test/Redaction.test.ts",
+    "test/redaction-differential-safety.test.ts",
+    "test/redaction-legacy-floor.test.ts",
+    "test/redaction-pem.test.ts",
+    "test/fixtures/redaction-catalog/",
+    "test/redaction-fixture-projection-guard.test.ts"
+   ],
+   "deps": [],
+   "decision": null,
+   "note": "设计文档：工作区台账 module-review-2026-10-01/redaction-design-2026-10-19.md。已落地：阶段 1 d0462bf、阶段 2 2729487、阶段 3 Agent 侧 b4ace47，阶段 4 的 4a–4e（见 git log 中“审阅包 RED-P4*。”的提交）。先 git log --oneline -40 并通读 src/agent/utils/redaction/ 各文件头注释与 Redaction.ts 门面，再动手。硬约束同阶段 4 各包：不变量 S（四个历史版本任一遮住的非换行字符新输出必须遮住）、检测只增不减、不换标记文字、redactDeveloperText 签名不变、不从 index 转出新符号、15/451 不变、幂等与裸换行守恒、不用模块级可变状态；失败即关/降级/跳过路径都要可观测。复查口径同设计第 6 节“门禁与复查口径”。\n【问题（RED-P3a 复查者发现）】宿主严格见证投影的扩展名策略包含 test/ 与 scripts/ 下的 .ts 文件；b4ace47 的见证闸门会拒绝 AlembicAgent 仓库里含“BEGIN … PRIVATE KEY 后至少一行 ≥16 位 base64 正文”的测试文件（test/Redaction.test.ts 的合成 RSA PEM 夹具，以及阶段 1/4 新增的 redaction-*.test.ts 里的同类夹具），导致宿主对本仓库的严格会话无法完成见证。\n【修法】把所有带正文的合成 PEM 字面量从 .ts/.mts 测试文件移入 test/fixtures/redaction-catalog/ 下的 .json 夹具（.json 不在宿主投影扩展名内），测试从夹具读取；测试断言与覆盖不变。新增守卫测试 test/redaction-fixture-projection-guard.test.ts：扫描仓库 src/、test/、scripts/ 下所有 .ts/.tsx/.mts/.js/.mjs 文件，用 b4ace47 的 witnessGate 规则（通过内部导入 src/agent/evidence/witnessGate.ts）断言无一命中带正文 PEM、前缀 token、JWT，防止以后再写进源码或测试。只动测试与夹具，不改 src。若 run12b 落地的 4c（PEM 状态机）新增了带正文夹具，一并迁移。"
+  }
+ ],
+ "maxRunning": 2
+}

@@ -1,0 +1,147 @@
+{
+ "id": "V9",
+ "ok": true,
+ "verdicts": [],
+ "newIssues": [
+  {
+   "area": "R1-a",
+   "severity": "major",
+   "issue": "总体建议：调整后采纳。R1 比设计更贴近用户原话和 decisions.md:328 的记录口径；剔除按样本位置做，在样本上也比签名锁更严。但按现文不能直接采纳，必须先补本组前三条（守护在 vitest 里执行不了；删掉批准表后，三项在仓检查没有了数据来源；上下文剔除语义没定义）和 R1-c 的级联默认值。——本条：R1 说“mask 只增不减由守护测试检查（manifest 记总量与摘要，减少时要求 decisionRef）”，这在 vitest 里执行不了，只能拦住粗心改动。另外，“改写 mask 分片”在 R1 里成了合法路径，删掉的位置会被同时新增的位置掩盖。",
+   "evidence": "迁移计划 migration-plan.md:47 规定快照由 git archive 生成、没有 .git，任何 vitest 都不得调用 git；tmp/tools/snapshot-check.sh:21 用的是 `git -C \"$R\" archive HEAD`；.github/workflows/ci.yml:23-25 的 checkout 没有设 fetch-depth，默认只取 1 个提交。decisions.md 在仓外台账，快照和 CI 都读不到，decisionRef 只能校验字符串格式。设计 INV-01′（redaction-unified-design-2026-10-23.md:958）同样只是“manifest 摘要一致”的自洽检查，区别在于：设计下降低期望的唯一合法路径是新增批准条目，m 分片只会因追加版本位而变（发布位单独成文件，见 migration-plan.md:563 的 release-128-*.jsonl），审阅者可以机械判定“m 没被改写”；R1 把剔除和发布合并都做成就地改写分片。失效情形：发布合并脚本有缺陷，用新引擎输出“替换”而不是“并入”mask，删掉 20 个历史位置、同时新增 500 个；manifest 总量上升、摘要随之更新，R1 守护不要求 decisionRef，门禁通过，这 20 个 D1 底线位置静默失守。设计下发布只追加新文件、不碰 m，同一缺陷删不掉旧义务。",
+   "suggestedFix": "不重新引入版本维度：(1) 仓内期望拆成三部分，行内都不带版本号：基线分片（RU-01 写一次，各分片 sha256 写成门禁测试源码里的常量，一旦改动就出现在测试代码 diff 中）、追加分片（发布合并只追加）、剔除行（样本 id、区间、适用上下文与声明条件、差异编号）。vitest 断言“有效 mask = 基线 ∪ 追加 − 剔除”，并断言每条剔除行的差异编号都属于仓内已批准编号集合（见下一条）。(2) “跨提交单调”（新的基线∪追加 ⊇ 旧的，剔除行只追加）交给用 git 的提交把关脚本和 CI（checkout 设 fetch-depth: 2，或与 github.event.before 比较），不写成 vitest，迁移计划 §1.2 照此注明。"
+  },
+  {
+   "area": "R1-a",
+   "severity": "major",
+   "issue": "R1 把 approved-differences.json 整个移出仓库，但设计里有三项在仓检查以它为数据来源，R1 没有给替代：① 精度层“获批 keep 样本逐字保留”（assertVerbatim）；② “锁中签名必须仍被使用 / 批准条目必须被用到”，它是误伤修复的回归检测；③ “releases.ts 键集合 ⊆ 已批准谓词”（INV-04(a)），以及 §3.7 第 9 项“retainsHistoryFor 与批准状态一致”。R1 声称“精度层全部保留”，实际只保留了 requiredMask 这一侧。",
+   "evidence": "设计 :1468（keep 样本逐字相同）、:1514（`assertVerbatim: true` 写在批准表条目里）；:1522、:1529（条目和签名必须仍被使用）；:962 INV-04 的测试列是“报告 releases 键集合 ⊆ 已批准谓词；闭包锁；批准表绑定”；:726 “名单以批准为准：没有批准的谓词不进 releases.ts”；:714 第 9 项要求差异获批时同一提交删除 retainsHistoryFor 规则，测试必须知道哪些差异已获批。失效情形 1（误伤回归被冻结）：某次收紧把 DF-01 已放行的 `if (token === null)` 中的运算符重新遮住。设计下锁签名不再被使用，测试失败；R1 下 mask 不含这些位置，多遮永远通过，下一次发布合并还会把它并入 mask，以后修回要走新的用户决定。失效情形 2（未批准的放行通道）：有人在 releases.ts 加了未批准的谓词，只放行 MM 类新增遮蔽，例如 MM-09 `\\'` 载体里的值。四个历史版本都没遮这些位置，不在 mask 中，门禁通过；之后的发布合并只并入“当时被遮的位置”，这些位置永远进不了 mask。设计下“键集合 ⊆ 已批准谓词”在加谓词的那个提交就会失败。失效情形 3：DB-18 获批后忘了删 pem.block-cover，或未获批却被删掉，第 9 项无从判断。",
+   "suggestedFix": "保留一份去掉版本维度的最小在仓批准清单，只放机器需要的字段：差异编号、类型、谓词 id、样本级 visible 区间（带上下文与声明条件）、assertVerbatim 标志、decisions.md 条目编号；不放 versionBits、闭包锁和用户原话（原话留在台账）。门禁据此断言：visible 区间可见（误伤回归，建议阻塞）；releases 键集合 ⊆ 清单中的谓词；retainsHistoryFor 与清单一致；每个条目至少命中一个样本。发布合并脚本必须排除 visible 区间。上一条的“剔除行”就用这份清单的 visible 区间，不另设文件。"
+  },
+  {
+   "area": "R1-a",
+   "severity": "major",
+   "issue": "R1 把 mask 按上下文拆成 mask / maskTerminal / maskSecret，但没有定义“从 mask 剔除”是否同时作用于 terminal 和 secret-bearing。实测表明 HEAD 在 unknown 下遮住的位置，在 terminal 和 secret-bearing 下全部也被遮住。按“Ht − 剔除后的 mask”重算，获批放行会在两个来源上下文里失效，RU-11 卡死；直接删除，又会让获批位置在来源层的义务失去样本保护。D8 放行还依赖调用方声明，剔除行不带声明条件，未声明的运行里也会被放开。",
+   "evidence": "实测脚本 <workspace>/AlembicAgent/tmp/verify-redesign/V9/ctx-overlap-catalog.ts，跑 catalog 175 条原文：HEAD unknown（位 16）遮住 4,457 个非豁免位置，其中 4,457 个同时被 terminal（位 32）和 secret-bearing（位 64）遮住（h16_not_32=0、h16_not_64=0），terminal 超出 unknown 的只有 118 个。<workspace>/AlembicAgent/tmp/verify-redesign/V9/ctx-overlap.ts 显示：`if (token === null) { run(); }` 中运算符的 2 个字符被 d113986、H、Ht、Hs 同时遮住；`10: const password =\\n11: getPassword();` 中的 `11:` 被 v2、v3、H、Ht、Hs 同时遮住。设计 :724 规定谓词与来源无关，所以 DF-01 在 terminal 下同样放行，若 `==` 回到 maskTerminal，terminal 下必然违例。DB-01（:1260）的必须仍遮写的是“terminal 下 env 行的行号栏仍按来源层遮”，说明获批放行带上下文条件。DF-02/03/04（:1242-1244）只在调用方声明时放行。附带指出：设计示例 `\"versionBits\": [4, 16]`（:1505）同样没有覆盖这些位置同时携带的位 32、64，如果真要按位执行，问题相同。",
+   "suggestedFix": "maskTerminal、maskSecret 定义为“推导时由 T3 来源表直接得出、在该上下文超出 unknown 的增量”，不是“Ht − mask”的差集。剔除行（即批准清单的 visible 区间）显式写适用上下文和生产者声明条件，门禁按（上下文 × 声明）组合判定。发布合并也按上下文分别并入。剔除脚本对每个获批条目逐上下文输出命中数，写进推导记录。"
+  },
+  {
+   "area": "R1-a",
+   "severity": "minor",
+   "issue": "审计与复现能力下降：仓内无法区分“获批的空洞”和“推导错误造成的空洞”，也无法区分“D1 历史底线”和“发布棘轮带来的位置”；违例报告不再带版本位；R1 的“剔除脚本重跑逐字节一致”只覆盖推导加剔除，没覆盖之后的发布合并。",
+   "evidence": "设计 :1464 规定违例报告带版本位，:1541 按版本位聚类，§8.3（:1297 起）按版本归纳少遮。RU-04 至 RU-09 期间，实施者要靠违例的版本归属判断该向哪一版规则对齐（migration-plan.md:619 M3）。R1 把版本归属移到台账后，vitest 读不到台账（:47）。R1 的复核只针对“剔除”；发布合并之后，仓内数据 = f(推导, 剔除, 历次合并)，复核者只有推导和剔除两份输入，重跑不可能逐字节一致。",
+   "suggestedFix": "manifest 只记摘要，不记提交号和版本：台账推导输出的 sha256、剔除脚本的 sha256、决定清单的 sha256、每次发布合并记录的 sha256，把仓内数据和台账输入绑定起来。台账为每次发布保存“新增位置”与三仓逐行指纹。另在 tmp/ 提供一个联表工具，把门禁违例（样本 id、位置、上下文）和台账版本归属关联起来，供 RU-04 至 RU-10 使用。"
+  },
+  {
+   "area": "R1-a",
+   "severity": "minor",
+   "issue": "R1 推翻了评审必须修正项中的三条（锁签名挂在带原话的条目下、CI 拒绝无批准的锁变更；放行宽度锁或发布棘轮；release 类条目加签名锁和新版本位），但没有逐条说明替代关系。要说明的是：放行变宽的风险在样本上仍被 mask 底线覆盖，而且按位置剔除比按字符类归一的签名锁更严；“CI 拒绝无批准变更”只有在第一条的 git 提交把关落地后才有等价物。",
+   "evidence": "附录 A :1822、:1830、:1836、:1858。设计 :1526 的签名把凭据部分按字符类归一，所以一个签名会覆盖其他样本里同形的位置；R1 按样本位置剔除，变宽放行若释放了 mask 中未剔除的位置，照样违例。",
+   "suggestedFix": "改写附录 A 这四行：写明 R1 的替代机制（mask 底线、在仓 visible 清单、git 单调把关）、仍保留的 mustStillMask、测试端独立重写的谓词与一致性测试，并注明这是总控裁定、需要用户确认。"
+  },
+  {
+   "area": "R1-b",
+   "severity": "minor",
+   "issue": "R1 更符合用户原话和台账记录口径。decisions.md 记录的总控解读是“只存输入与应遮位置”，设计 §0.1 擅自加了“+ 版本位”；按设计，每次发布追加位 128、256…，等于在仓内测试数据里维护一份随发布增长的版本登记表，与“不要在代码库里做多版本”的方向相反。不过两种方案都把从历史推导出的样本存进仓库，这一点仍属 Q-01 待确认。",
+   "evidence": "decisions.md:328：“回归样本（只存输入与应遮位置，不存旧代码）”。设计 :29：“只存‘输入（或生成器坐标）+ 应遮位置 + 版本位’”；:52、:1546 是发布棘轮追加版本位；:1792 的 Q-09 请用户批准“每次发布追加新版本位”。",
+   "suggestedFix": "改写 §0.1、§0.2 第 4 点、Q-01、Q-09：说明样本只是“当前单一期望”（按上下文分列），不是版本；版本归属、旧提交号、blob id 只放台账。向用户如实说明“历史推导的样本入仓”仍是 Q-01 的解读。"
+  },
+  {
+   "area": "R1-b",
+   "severity": "minor",
+   "issue": "Q-16b 的过渡期并存属于仓内多版本。在只用 main 开发的前提下有必要，但窗口偏长：迁移计划把它从设计的 RU-1 至 RU-5 拉长到 RU-01 至 RU-10，而且前后写法不一致。窗口内同时存在 src 冻结副本（4 个版本）、test 下 4 个冻结副本、追踪重放、HEAD 底线和新引擎。",
+   "evidence": "migration-plan.md:26 写“RU-01 至 RU-10”，:623 M7 写“RU-04 至 RU-10”。现存副本：src/agent/utils/redaction/frozenBaselines.ts 共 639 行，含 redactAt246055e、redactAt1b394ce、redactAtD113986、redactAtB60a61e 四个导出；test/fixtures/redaction-baselines/ 四个副本分别为 17、24、89、460 行；trackedReplay.ts 878 行，legacyRegressionOracle.ts 334 行。test 侧副本的导入方只有 redaction-differential-safety、redaction-legacy-floor、redaction-render、redaction-floor-performance、redaction-source-policy-performance 五个测试和 trackedReplay.ts。仓库规则要求只在 main 上开发（CLAUDE.md Git Workflow），所以未接线的新引擎必然与旧引擎并存。",
+   "suggestedFix": "保留 Q-16b，但缩短窗口：RU-01 的推导走 git archive，RU-02 的 H2 门禁已经覆盖当前门面，之后即可删除 test 侧 4 个副本、trackedReplay.ts、legacyRegressionOracle.ts 以及只与它们对照的旧测试（性能测试可延后）。同时加一条过渡守护：钉住 src/agent/utils/redaction/*.ts 的 sha256，禁止窗口内改动旧生产引擎。交用户确认 Q-16b 时写明窗口的包号和并存的实现数量，并统一迁移计划的两处写法。"
+  },
+  {
+   "area": "R1-b",
+   "severity": "minor",
+   "issue": "冻结生成器不算多版本：它们生成的是输入，不是脱敏行为。生成器分片只存索引，冻结有必要，应当保留。但 manifest 的 generators.frozenAt 记的是提交号，按 R1 应移到台账。",
+   "evidence": "设计 :1427 规定生成器分片只存 `[index, m, …]`，输入由冻结的生成器重算，靠 inputsDigest 校验；:1576-1579 冻结的是函数输出，源码只要输出不变即可改写；:1415 有 `\"frozenAt\": \"<推导提交>\"`。",
+   "suggestedFix": "保留冻结与 inputsDigest；frozenAt 改成台账推导记录的摘要引用。若将来生成器必须改输出，按“台账重推导 + 剔除重放 + 合并重放”链执行，不在仓内保留旧生成器。"
+  },
+  {
+   "area": "R1-b",
+   "severity": "minor",
+   "issue": "manifest 中的旧提交号、blob id、v3 校准倍数，以及 schema 名里的 v3，都没有在仓的使用方，应当移出或改名。",
+   "evidence": "设计 :1389 的 schema 是 `alembic.redaction-history/v3`，与脱敏版本 v3 同名、容易混淆；:1393-1396 是四组 commit/blob；:1414 是 `calibration.v3OverCalibrator`。唯一的使用方 H1 已在迁移计划中改成仓外推导自检、不进 vitest（migration-plan.md:178、:586）；Q-05 规定 v3 倍数只作历史记录（:1785）。",
+   "suggestedFix": "manifest 删除 versions、bits、calibration，schema 改成与脱敏版本无关的名字（例如 alembic.redaction-expectations/1），只保留台账记录的相对路径和摘要；H1 继续在台账自检。"
+  },
+  {
+   "area": "R1-b",
+   "severity": "minor",
+   "issue": "redaction-no-legacy 用 blob id 字面量去查“代码导入”，查不到东西，反而让这个守护测试成为仓内唯一保存历史 id 的地方。冻结副本是按提交号命名的路径和别名导入的，任何 import 里都不会出现 blob id。",
+   "evidence": "设计 :1624：“不出现四个历史 blob id（全长与 7 位前缀）作为代码导入”。实际导入形如 test/redaction-differential-safety.test.ts:17-20 的 `import { redactDeveloperText as redactAt1b394ce } from './fixtures/redaction-baselines/redaction-at-1b394ce.js'`；四个副本都定义了 `export function redactDeveloperText(`（redaction-at-246055e.ts:8、1b394ce.ts:8、d113986.ts:27、b60a61e.ts:139），全仓另外只有 src/agent/utils/Redaction.ts:50 定义它。",
+   "suggestedFix": "改成结构性守护：src 与 test 中只有 src/agent/utils/Redaction.ts 可以定义 redactDeveloperText；标识符用正则 `/\\bredactAt[0-9A-Fa-f]{7}\\b/` 代替逐个列出带提交号的名字；保留目录不存在的检查。blob id 只放台账。"
+  },
+  {
+   "area": "R1-b",
+   "severity": "minor",
+   "issue": "新引擎里仍有按历史版本定义的规则和字段：`retainsHistoryFor` 的注释写着“为某个历史版本位保留”；`pem.block-cover` 的定义是“按 v3 R13 区间”。默认维持遮蔽需要这类规则，但它们应当用自己的文法定义，并按待决差异命名。",
+   "evidence": "设计 :286-287（`/** 为某个历史版本位保留的补充规则 */ readonly retainsHistoryFor?: string`）；:395、:469（“按 U1 §3.13 记录的 v3 R13 区间定义产出硬区间”）。",
+   "suggestedFix": "字段改名为 pendingDifference（值为差异编号），注释去掉“版本位”；pem.block-cover 在 fixture 里写成独立文法（起止条件、覆盖范围），把 v3 R13 作为 provenance 备注；正反例由推导样本给出。"
+  },
+  {
+   "area": "R1-b",
+   "severity": "minor",
+   "issue": "有几处测试把旧实现当 oracle 长期留在仓内，正是用户否定的仓内第二版本：键规则单源性质测试的“新旧判定”、RU-08 S7 的“与原正则逐例相同”，以及 F5、S6 的移植差分。其中 F5、S6 的测试文件不在 RU-11 的文件清单里，切换时删掉旧模块会让它们失去依赖。",
+   "evidence": "设计 :1574 与 :663 要求在 1,000 个随机键名上做新旧判定，而 :1631 规定 isSecretLikeKey 不再出现在 src，旧正则 `/api[_-]?key|token|secret|password|authorization|credential/i`（:657）只能留在测试里。migration-plan.md:398（S7 原地改写后仍与原正则对照）、:311（F5 对照现行 detectT1Spans）、:397（S6 对照 HEAD sourcePolicy）；RU-11 的文件清单（:461-464）没有包含托管 F5、S6 的族测试文件。",
+   "suggestedFix": "把这些等价核对改成一次性 tmp/ 脚本，结果记入台账，仓内只留“输入 → 期望”的数据表或规则正反例；RU-11 文件清单补上托管 F5、S6 的测试文件，删除或数据化。测试端独立重写放行谓词是对当前规格的另一份实现，不是旧版本，应当保留并注明这一区别。"
+  },
+  {
+   "area": "R1-c",
+   "severity": "major",
+   "issue": "R1 删除了在仓的 fc、cascade 字段，却没规定未获批级联位置的默认去向。设计里 DA-02 只批准语法字符这一部分，其余级联位置是“逐样本列出另行提交”。R1 的投影如果把它们排除在 mask 之外，就会在任何用户决定之前让它们静默退出底线，违反“未批准的一律维持遮蔽”。",
+   "evidence": "设计 :7、:1230、:1780 规定未批准一律维持遮蔽；:1404、:1448 规定 cascade 不进 m；:1252 的 DA-02 只覆盖封闭语法集合与 `case`，其余级联位置要在差异报告里逐样本列出、另行提交（例如 8c 记录的 Cookie 第二轮才遮住的关键字前缀）。设计至少还把它们留在 cascade 字段里可查，R1 的样本格式只剩 mask 三个字段。",
+   "suggestedFix": "R1 的投影规则写清：级联位置默认并入 mask，G1 时经批准清单的 visible 区间剔除 DA-02 获批的语法字符位置；fc（整篇骨架与行级失败即关）按 G0 的 Q-22 在推导时排除，并记入台账推导规则。H2 仍然成立，因为这些位置本来就是 HEAD 的输出。改写 §8.1、§9.2 第 2 步，以及迁移计划 RU-01 第 3 步。"
+  },
+  {
+   "area": "R1-c",
+   "severity": "minor",
+   "issue": "G1 审批流程中需要改写的段落：批准结果不再“物化为批准表条目与闭包锁”；差异报告不能在仓内按版本位聚类；“未使用条目”检查要换地方；剔除清单不宜整份写进 decisions.md。",
+   "evidence": "设计 :1229（少遮第 4 件事“被差异闭包锁覆盖”）、:1541（报告按版本位聚类）、:1543（物化为批准表与锁）；migration-plan.md:440（RU-10 的聚类维度）、:466（RU-11 第 1 步 UPDATE_DIFF_LOCK）、:482（W6 闭包锁）。decisions.md 当前 51 KB，是人工决定日志，放不下逐样本 id。",
+   "suggestedFix": "§8.1 第 4 件事改为“在批准清单中且有 visible 区间”；按版本聚类改由 tmp/ 联表工具读台账归属完成，仓内报告工具只按样本族、规则或谓词、语法角色聚类；“条目至少剔除一个位置”放进剔除脚本，脚本失败即停；decisions.md 只记用户原话、差异编号和剔除清单摘要，逐位置清单放在 derivation/；W6 改为“仓外重跑剔除脚本逐字节一致，仓内清单每项都被命中，visible 区间可见”。"
+  },
+  {
+   "area": "R1-c",
+   "severity": "minor",
+   "issue": "误伤棘轮三个方向中，old→new 和 HEAD→new 不受 R1 影响。上一版→new 在设计里的数据来源本身就搭错了：它要的是三仓逐行指纹，而发布版本位是样本上的位置。R1 去掉版本位以后，必须另行规定每次发布在台账保存三仓指纹；合并后的 mask 也给不出样本级的“上一版”方向。",
+   "evidence": "设计 :1643 引已批准设计测试要求 5（按指纹统计改写行）；:1646-1647（old 用台账里 v3 的指纹，HEAD 在切换前运行）；:1648（“此后取上一发布版本位”）；migration-plan.md:441 同此。",
+   "suggestedFix": "§9.12 和 RU-10 改为：每次发布由仓外脚本把新引擎的三仓逐行指纹和样本级新增位置写入台账 derivation/release-<日期>/，下一次发布的“上一版→new”读最近一份；归因阻塞规则不变。"
+  },
+  {
+   "area": "R1-c",
+   "severity": "minor",
+   "issue": "回退方案（§12.2）在 R1 下的变化：G1 剔除写在 RU-11 里，revert 时一起撤回，没问题。但 RU-15 之后发布合并改写了同一批分片，只 revert 切换提交时，mask 里的 MM 新增位置旧门面遮不到，门禁失败，“旧门面对位 1–64 零违例”不再成立。多次发布与剔除交错之后，revert 链更容易冲突。设计用独立的 release-128 文件，这个问题轻一些，但 §12.2 同样没有写。",
+   "evidence": "设计 :1768（旧门面零违例的前提）、:1769（检查随 RU-6 一起 revert）、:1773（放行回退要删批准表和锁里的条目）、附录 A :1858（回退不得要求手动暂停检查）；migration-plan.md:563（release-128-*.jsonl）、:496（RU-11 的回退写法）。",
+   "suggestedFix": "按第一条，把发布合并放进独立的追加分片（不带版本号）。§12.2 写成：回退 = revert 切换提交 + 删除追加分片（同一提交），并注明回到旧引擎期间发布棘轮暂停。“放行回退”改为：删除谓词，同时删除批准清单中对应的 visible 区间（只会多遮）。"
+  },
+  {
+   "area": "R1-c",
+   "severity": "minor",
+   "issue": "RU-01 需要改写：manifest 结构、分片行格式、RED 断言，并改为产出两份结果（台账归属全量、仓内投影）。",
+   "evidence": "migration-plan.md:155-166（推导步骤按位合成 m、fc、cascade）、:170（RED 断言“版本位 1–64 齐全”）、:178 起（H1 等锚点）。",
+   "suggestedFix": "推导同时输出台账归属全量（版本位、fc、cascade、逐版本输出、commit/blob id）和仓内投影（基线分片的 mask、maskTerminal 增量、maskSecret 增量）；投影规则（级联默认并入、fc 按 Q-22、来源增量的定义）写进台账脚本，并在 manifest 记录脚本摘要。RED 改为“三个上下文字段齐全、区间合法、基线分片 sha256 与测试常量一致”；H1、H4 留在仓外自检。"
+  },
+  {
+   "area": "R1-c",
+   "severity": "minor",
+   "issue": "RU-02 需要改写：门禁的上下文判定、违例报告字段，以及建立的骨架文件（不再建批准表和锁）；还要补上 R1 守护与 visible 检查的 RED。",
+   "evidence": "migration-plan.md:198-199（建空的批准表与锁）、:202-203（上下文检查按位 1–64）、:205（违例报告带版本位）。",
+   "suggestedFix": "门禁在 unknown 下判 mask，在 terminal 下判 mask ∪ maskTerminal，在 secret-bearing 下判 mask ∪ maskSecret，均扣除对应条件下的 visible 区间；违例报告字段为样本 id、位置、上下文、片段签名。骨架改建空的批准清单和空的追加分片。新增 RED：故意改写基线分片、故意加入不在清单里的剔除行，都必须失败；故意遮住一个 visible 区间，必须被报出。"
+  },
+  {
+   "area": "R1-c",
+   "severity": "minor",
+   "issue": "RU-11 需要改写：物化方式、文件清单、W6 锚点，以及提交说明里对决定的引用。",
+   "evidence": "migration-plan.md:461（文件清单含 approved-differences.json、.lock.json）、:466（UPDATE_DIFF_LOCK）、:482（W6）。",
+   "suggestedFix": "文件清单去掉锁，改为批准清单（加入编号、谓词、visible 区间、assertVerbatim）；第 1 步改为运行台账剔除脚本、核对摘要后写入批准清单；W6 按上文 G1 条改写；补上托管 F5、S6 的测试文件；提交说明逐条引用 decisions.md 条目，并附剔除脚本和输入的摘要。"
+  },
+  {
+   "area": "R1-c",
+   "severity": "minor",
+   "issue": "RU-15 需要改写。R1 下“追加位 128”改为“并入追加分片”；原 RED“最新发布位必须等于当前引擎指纹”在 R1 下会让每次规则改动都必须合并一次，相当于把每个提交都当成发布，误伤随即被冻结进底线。",
+   "evidence": "migration-plan.md:563（release-128-*.jsonl）、:566（推导位 128 并追加）、:569（RED：最新发布位必须等于当前引擎指纹）；设计 :1729（R1：manifest 增加位 128）。",
+   "suggestedFix": "把“发布”定义为写入 cross-repo-dispatch、知会宿主重建 dist 的那个提交，删掉“等于当前引擎指纹”的断言，或改成只报告不阻塞。合并按上下文分别并入追加分片，排除 visible 区间、整篇骨架和输入超限的输出；台账记录本次新增的位置和三仓指纹。锚点 R1 改为“追加分片只增、门禁通过、台账合并记录摘要写入 manifest”。"
+  }
+ ]
+}

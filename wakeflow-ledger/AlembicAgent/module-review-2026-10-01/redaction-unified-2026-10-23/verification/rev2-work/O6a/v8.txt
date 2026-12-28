@@ -1,0 +1,81 @@
+
+---- V8 N4
+{
+ "area": "设计 §0.2 第 5 条（事实声明，实测）",
+ "severity": "minor",
+ "issue": "“键与分隔符之间跨换行、authorization = Basic 与跨行凭据、键字面量含 JSON 转义，这三类四个历史版本都遮”不成立。实测 v0、v1 对后两类都原样输出，只有第一类是四版都遮。这也和设计自己在 §3.4.3、§3.5.1 的写法矛盾：那两节把 R4 和键 JSON.parse 归于 v2/v3。",
+ "evidence": "脚本 <ws>/AlembicAgent/tmp/verify-redesign/V8/probe.ts 的输出：`authorization = Basic SYNTHETICdXNlcjpwYXNz`、`Authorization: Basic\\n  SYNTHETIC…`、`{\"password\": \"SYNTHETICesc\"}`、`{\"password\": 12345678}` 在 v0、v1 上原样输出，v2、v3、H 遮住；`password\\n= SYNTHETICvalue123`、`const password\\n  = \"SYNTHETICmultiline\";` 四版都遮。对应设计第 56 行与第 459、530 行。",
+ "suggestedFix": "第 56 行改为“键与分隔符间跨行四版都遮；R4 的 = 形态与跨行凭据、键字面量 JSON 转义是 v2、v3 与 HEAD 遮”。§8.3 的预期归纳与 R2 风险描述按此口径复核。"
+}
+
+---- V8 N5
+{
+ "area": "设计 §8.2 历史位列、§8.3、§9.4 示例（实测）",
+ "severity": "minor",
+ "issue": "少遮清单的历史位不准：(1) DB-06 只写了 v2、H，实测 v3 也遮 `prod:` 和序列项 `-`，§8.3 的 v3 行因此漏了 DB-06。(2) §8.1 把 H 定义为位 16（未知来源），Ht、Hs 是位 32、64，但 DF-01、DB-01、DB-04 至 DB-07、DA-01 等条目在 Ht、Hs 下同样被 HEAD 遮，历史位列只写 H；§9.4 示例的 versionBits [4,16] 也因此不全。(3) §8.3 的 v0 行写“DB-02 若获批”，v2、v3 行却没写，而 DB-02 的历史位是 v0–v3 与 H。",
+ "evidence": "脚本 <ws>/AlembicAgent/tmp/verify-redesign/V8/probe2.ts 与 probe3.ts 的输出：v3 对 `password:\\n  prod: SYNTHETICnest` 输出 `password:\\n  [redacted] SYNTHETICnest`，对 `password:\\n  - SYNTHETICitem` 输出 `password:\\n  [redacted] SYNTHETICitem`。Ht 对 `if (token == \"x\") return;` 输出 `if (token =[redacted] \"x\")`，对 `password: |\\n  SYNTHETICblock` 输出 `password: [redacted]\\n…`，对 `10: const password =\\n11: getPassword();` 输出 `…\\n[redacted] getPassword();`。对应设计第 1223、1241、1265、1306、1505、1510 行。",
+ "suggestedFix": "历史位列改用 v0–v3、H、Ht、Hs 七位逐项标注，或注明“H 含 Ht、Hs，另有说明的除外”。DB-06 补 v3（区分 `|` 只有 v2、H，`prod:` 与 `-` 为 v2、v3、H），§8.3 的 v3 行加 DB-06，v2、v3 行补“DB-02 若获批”。§9.4 示例的 versionBits 按实际补 32、64。"
+}
+
+---- V8 N7
+{
+ "area": "设计 §0.2、§9.3；迁移计划 RU-01（必遮项计数）",
+ "severity": "minor",
+ "issue": "三处都写“25 个共有缺口”，括号里实际只列了 24 个 id。catalog 实测四版都漏的条目也正好是这 24 个（另有 newFindings 中的 3 条）。计数错误沿袭自已批准设计第 504 行，容易让 RU-01 的“requiredMask 每个 id 都能找到”掩盖第 25 个 id 是否缺失。",
+ "evidence": "逐个数括号内 id：L07e–i 5 个、L09a/b 2 个、L10a、L11a、L12a–d/f 5 个、V2-1..3 3 个、V4-3..5 3 个、V6-1..4 4 个，共 24 个。脚本 <ws>/AlembicAgent/tmp/verify-redesign/V8/catalog-miss.ts 在 151 条 catalog 上用四个冻结副本跑出四版都漏的 24 条，与括号逐一相同；newFindings 另有 N-L15a、N-L15b、N-RENDER1。对应设计第 50、1467 行、计划第 163 行、已批准设计第 504 行。",
+ "suggestedFix": "改为“24 个共有缺口”，并在 manifest 的 requiredMask 中显式列入 newFindings 里四版都漏的 N-L15a、N-L15b、N-RENDER1（设计“catalog 中四版都漏的其余条目”）。"
+}
+
+---- V8 N8
+{
+ "area": "设计 §0.2、§2.2 代码量估算",
+ "severity": "minor",
+ "issue": "模块表的估算行数相加是 7,950，而第 0.2 节和第 2.2 节都写“约 7,300 行（含门面）”。对比基数 10,719 包含不会删除的 witnessGate.ts（630 行），却不含要移入的 sourceClass.ts（340 行），两边口径不一致。",
+ "evidence": "设计第 133–156 行最后一列相加：200+90+220+340+160+620+120+380+120+90+200+760+380+950+780+950+260+110+300+170+280+100+50+320 = 7950；去掉 sourceClass 是 7,610。wc -l 实测：Redaction.ts 与 redaction/ 下 7 个文件合计 10,089，加 witnessGate.ts 630 才得 10,719。第 42、158 行。",
+ "suggestedFix": "把合计改为 7,950（或注明不含 sourceClass 是 7,610），对比基数改为同口径（例如 10,089 对 7,610）。"
+}
+
+---- V8 N9
+{
+ "area": "设计 §6.4、§6.7、Q-19、RU-10、附录 D",
+ "severity": "minor",
+ "issue": "未核实项的个数前后不一致：§6.4 与附录 D 写“两个未核实项”（citedRanges 与 #addCodeSnippet 算一项，stats() 算一项），Q-19、RU-10 的 T3 和迁移计划 RU-14 写“三个未核实项”。",
+ "evidence": "设计第 1093、1906 行写“两个”，第 1803、1728 行写“三个”，计划第 544、551、552 行写“三个”。",
+ "suggestedFix": "统一为三项（citedRanges、#addCodeSnippet、stats() 分开），或统一为两项，并改附录 D 第 17 行。"
+}
+
+---- V8 N15
+{
+ "area": "设计 §8.1 分档与 DF-05",
+ "severity": "minor",
+ "issue": "DF 档定义为“已有用户决定且在决定原文的字面范围内”，但 DF-05（结构换行规范化重出，`\\u000a` 也改写为 `\\n`）的依据是总控裁定：D3 原文只说“阶段 4 放回”。按 §8.3，它是相对 v2、v3 的少遮，却不在 Q-02（只问 DA、DB），也不在第 13 节任何一项里。",
+ "evidence": "设计第 1232 行（DF 定义）；第 1245 行（DF-05 的权威写的是“D3；RED-P4f 遗留第 2 条【总控裁定】”）；第 871 行（“规范化重出……原形态是 \\u000a、\\u000d 也一样……本版恢复该裁定”）；已批准设计第 572 行 D3 原文“阶段 4 放回”；第 1305–1306 行 v2、v3 少遮里含 DF-05。",
+ "suggestedFix": "把 DF-05 移到 DA 档，或在第 13 节新增一项确认“规范化重出（含 \\u000a 改写为 \\n）”。若认为结构换行按 INV-13 不算泄漏，就从少遮清单与 §8.3 中删去 DF-05，两处口径统一。"
+}
+
+---- V8 N18
+{
+ "area": "设计 §1.1 G5 与已批准设计阶段 4 测试要求",
+ "severity": "minor",
+ "issue": "G5 声称“已批准设计阶段 4 测试要求 1–9 全部保留或注明替代”，但测试要求 4（CI 固定种子约 5 万例、夜间轮换种子约 50 万例、失败用例自动最小化后并入固定语料）在设计和计划中都没有对应内容，也没有替代说明；第 6、7 项（追踪重放等价、阶段 1 门禁）被删除，也没有逐项写明替代关系。附录 D 只恢复了第 5 项。",
+ "evidence": "已批准设计第 500 行（测试要求 4）。在统一设计与迁移计划中 grep “夜间”“50 万”“轮换种子”均为 0 命中。§9.7 第 1580 行只写“固定种子、限定时间”。现行 test/redaction-floor-fuzz.test.ts 只有 `const SEED = 20261019`，没有轮换模式。设计第 75 行。",
+ "suggestedFix": "在 §9.7 增加夜间轮换种子的大规模模糊测试与“失败最小化后并入固定语料”的流程，或在 G5 列出测试要求 4、6、7 的替代或放弃理由，交用户确认。"
+}
+
+---- V8 N26
+{
+ "area": "设计第 13 节的 Q 与正文的对应",
+ "severity": "minor",
+ "issue": "第 13 节的 Q-03、Q-04、Q-08、Q-09、Q-25 在正文中没有任何 Q 编号回指，正文对应位置也没有【待确认】标注。例如 §3.4.4 把 pem.block-cover 写成既定做法（“这恢复了暂停补丁原定的……”），而 Q-25 仍把它列为待确认；§2.3 把 [redacted-unaligned] 写入词表，对应的 Q-08 也没有回指。这与文首“【待确认】由第 13 节汇总”的标注约定不一致，追溯困难。",
+ "evidence": "grep 设计全文：Q-03 只出现在第 1786 行，Q-04 只在第 1787 行，Q-08 只在第 1791 行，Q-09 只在第 1792 行，Q-25 只在第 1809 行；对应的正文依据在 §3.8.2/§8.2 DB-09、§8.2 DC、§2.3 第 180 行、§8.1/§9.1、§3.4.4 第 466–475 行。文首第 7 行是标注约定。",
+ "suggestedFix": "在上述正文位置加【待确认 Q-xx】标注，或在第 13 节每项后注明“正文依据：§x.y”。"
+}
+
+---- V8 N25
+{
+ "area": "文件事实抽查（设计 §2.2、§3.8.3、§10.1、文首基线说明；计划 §1.2）",
+ "severity": "minor",
+ "issue": "抽查 40 余处仓库事实，绝大多数准确，有以下几处不准：(1) §3.8.3 把 sourceRef 声明的落点定在 PcvNodeEvidenceRecorder.ts:2352 附近，但那里是 collectSourceRefs 中跳过敏感键的分支，并没有对项目文件索引做解析；真正的解析分支是 normalizePcvProjectScopeSourceRef（:1870）与 normalizeSourceRefsForEvidence（:1941）。按现写法，C7 的核实可能误判为“没有解析步骤”，从而错误地停用 DF-04。(2) 文首说 1d03823 到 7aefeda 之间与脱敏相关的源码只改了 contracts.ts、U 报告行号仍有效，但这期间 AgentRuntime.ts（4 处 stderr 脱敏调用、RU-7 要改的文件）改了 66 行，脱敏调用行号从 1133/2184/2337/2381 变为 1141/2239/2392/2436；HookSystem.ts 也改了一行注释。(3) §2.2 说只需改 evidence.ts:423 与 EvidenceLedgerStore.ts:470 两处注释，漏了 EvidenceCapture.ts:11 的注释也提到 evidenceFileClass。(4) 计划 §1.2 把绑定数 415 与 451 列为待核实；HEAD 的 config/agent-public-api-signatures.json 算出来是 15 个出口、415 个绑定，451 是编排规则（workflows/parallel-main-fixes.js:28）与已批准设计第 508 行的陈旧值。",
+ "evidence": "核对准确的项：Redaction.ts 92 行；frozenBaselines 639、trackedReplay 1226、hiddenSpans 1243、legacyFloor 1527、detectors 2774、render 835、sourcePolicy 1753、witnessGate 630 行，前八项合计加 witnessGate 正好 10,719；hiddenSpans :25-35 标记表；legacyFloor :506-515 骨架；detectors :259-326、:1571-1655、:1720-2570；witnessGate :384-582 RULE_TABLE；evidenceFileClass 的导入方 EvidenceCapture.ts:27、EvidenceLedgerStore.ts:64、sourcePolicy.ts:53、test/evidence-file-class.test.ts:18；EvidenceCapture.ts:545；EvidenceLedgerStore.ts:104、:230、:449-458；observations.ts:44,52；processEvents.ts:90、:431、:563；PCV :2569；evidence.ts:383、:423；layer-contract.json:80；strip.ts:69；ContextWindow :1622/:1782/:1822/:1826/:1897；code.ts :1568/:1667/:2145/:2824；router truncationNotice :494；ProductionEvidenceLedgerAuthority :179-209；EvidenceLedgerBoundary.test.ts:33-36；Redaction.test.ts:212-269；EvidenceLedgerStore.test.ts:541；readback 测试 :384/:655/:938/:942/:1099/:1212；14 个 redactDeveloperText 调用点；四个 blob id 与 git rev-parse 一致；10.2 节各提交的行数（2774/1763/1753）；暂停补丁常数 16/80/32/128/64/MII；计划 RU-03 的 BEGIN 计数 10/15/11；dispatch 文件第 32、107 行。不准确项的依据：sed 查看 PcvNodeEvidenceRecorder.ts:2312-2358（collectSourceRefs）与 :1870-1941；git diff --stat 1d03823 7aefeda -- src 中 AgentRuntime.ts 改了 66 行；git grep evidenceFileClass 命中 EvidenceCapture.ts:11；node 读取签名配置得到 exports 15、bindings 415。",
+ "suggestedFix": "§3.8.3 落点改为 normalizeSourceRefsForEvidence 中 normalizePcvProjectScopeSourceRef 返回 status 'active' 的分支（:1870–:1941），C7 据此核实。文首改为“AgentRuntime.ts、HookSystem.ts 也有改动，U 报告中这两处的行号需按 HEAD 重查”。§2.2 的注释清单补 EvidenceCapture.ts:11。计划 §1.2 直接以 415 为锚，并通知更新编排规则第 28 行的 451。"
+}

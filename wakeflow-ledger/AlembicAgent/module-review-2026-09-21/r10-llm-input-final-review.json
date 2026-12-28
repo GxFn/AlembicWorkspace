@@ -1,0 +1,385 @@
+{
+  "region": "R10",
+  "scope": "Final bounded independent cross-review of LLM input policy extraction, dispatch cancellation fence and Scan Produce input consistency",
+  "baselineHead": "6178e0bd53dee546a581f3ca9cb1e6430654d30c",
+  "reviewedAt": "2026-09-26T23:10:20.445050+00:00",
+  "verdict": "PASS; no unresolved P1/P2 found in this bounded input scope. All dynamic reviewer validation finished; root was notified it is safe to build.",
+  "noCommitReason": "Root owns all formal source/test/docs/ledger edits and commits. Reviewer wrote only ignored tmp probes/reports. No build, fullcheck, real model/API key, neighbor mutation, Wakeflow state mutation or subagent spawn.",
+  "priorReport": "tmp/agent-runtime-boundaries-2026-09-26/llm-input-review.json",
+  "snapshotNote": "The authoritative RED source snapshot is llm-input-probe-source-snapshot.json, whose Runtime hash matches fixed HEAD 6178e0b. The earlier narrative review sourceSnapshot was captured later during root work and is not used as the RED baseline. Final source hashes are listed separately here.",
+  "findings": [
+    {
+      "id": "R10-INPUT-1",
+      "severity": "P2",
+      "status": "fixed-and-verified",
+      "before": "A llm:call:before Hook or llm.input progress callback could abort synchronously, but Runtime still entered injected chatWithTools once with an already-aborted signal.",
+      "after": "A final abort fence follows the call-start log and precedes provider dispatch; it records abort_signal and recovery diagnostic, returns null, and preserves existing input PCV.",
+      "evidence": "Original 2 actual-reactLoop probes RED -> GREEN; independent final-log cancellation cross also passes. Root permanent owner covers before-hook, input-progress and start-log paths.",
+      "boundary": "Only prevention of entering an injected provider port is proven; built-in Gateway already has downstream cancellation checks. No real network/API spend claim."
+    },
+    {
+      "id": "R10-INPUT-2",
+      "severity": "P2",
+      "status": "fixed-and-verified",
+      "before": "Real Scan Produce stage policy allowed limited code.read but the following tool-contract section forbade code.read for every Producer.",
+      "after": "Both sections use the same pre-existing scan/read admission predicate; no capability/action/schema permission changes.",
+      "evidence": "Original real Scan stage factory + ScanProduce + Tracker + LoopContext + Assembly probe RED -> GREEN. Root existing owner additionally tests revoked Scan read and ordinary Producer controls."
+    }
+  ],
+  "extractionAssessment": {
+    "cohesion": "The new module owns input policy (tool visibility/choice, stage history projection bounds, final measured input admission). It neither moves the entire call method nor introduces a forwarding-only service.",
+    "stateRead": [
+      "Narrow tracker phase/pipelineType/getMetrics with receiver preserved",
+      "context.pipelinePhase",
+      "model quirks through existing registry",
+      "requested choice and original schema array",
+      "stage profile, budget values and existing measurement"
+    ],
+    "stateWrite": "No intended loop, message, PCV or persistence writes in llmInput. Schema array identity is retained. Runtime still owns MessageAdapter projection compaction, PCV updates, diagnostics, reply, error counters and usage.",
+    "order": [
+      "pending L4 and early cancellation",
+      "select tools/choice plus separate decision and observed modes inside existing try",
+      "resolve stage history budget and apply MessageAdapter compaction",
+      "buildLlmInputAssembly",
+      "recordPcvInputAssembly",
+      "measureLlmInputAssembly",
+      "validateLlmInputSize",
+      "build input process event",
+      "llm:call:before Hook",
+      "llm.input progress",
+      "call-start log",
+      "new abort fence",
+      "aiProvider.chatWithTools"
+    ],
+    "rejection": "Oversized input returns null with original LLM_INPUT_TOO_LARGE diagnostics, preserves inputAssembly and grounding ledger, emits no before Hook/input dispatch event/provider call, and continues to suppress forced summary through the shared constant.",
+    "response": "Paid usage still accumulates before checking late-response cancellation. Local observedToolChoiceMode continues to control existing forced-none response exception; PCV remains observe-only.",
+    "modeSeparation": "Terminal DeepSeek forced-none may have providerDecisionMode=null while observedToolChoiceMode=schemas-hidden-no-tool-choice. They remain separate outputs and consumers.",
+    "schemaAbsence": "Internal effective none still maps to omitted provider option toolChoice when no schemas exist, preserving Gateway downstream default ownership.",
+    "budgets": "Record 40/14000, Produce 20/12000, Analyze and Summarize 44/16000, generic null. Final input priority maxProviderInputTokens ?? maxInputTokens ?? contextWindowTokens, Number/finite/>0/floor, 128000 default and budget||{} fallback are unchanged. Positive fractions below 1 still floor to 0; invalid higher-priority keys still choose default rather than a lower key.",
+    "timeout": "Runtime execute retains its own original readPositiveBudgetNumber; input extraction does not change timeout precedence or parse policy.",
+    "nonGoalsPreserved": [
+      "No new production or PCV quality gate",
+      "No new budget or provider route",
+      "No message/continuation clone/filter/reorder from extraction",
+      "No public export or V1 migration",
+      "No adjacent repository change"
+    ]
+  },
+  "validation": [
+    {
+      "owner": "reviewer",
+      "command": "PATH=\"$PWD/tmp/npm-cache/_npx/52027bd8fc0022aa/node_modules/.bin:$PATH\" node node_modules/vitest/vitest.mjs run --config tmp/agent-runtime-boundaries-2026-09-26/llm-input-probe.config.ts",
+      "baselineLog": "tmp/agent-runtime-boundaries-2026-09-26/llm-input-probe-red.log",
+      "baselineResult": {
+        "files": 1,
+        "tests": 3,
+        "failed": 3,
+        "exitCode": 1
+      },
+      "currentLog": "tmp/agent-runtime-boundaries-2026-09-26/llm-input-probe-green.log",
+      "currentResult": {
+        "files": 1,
+        "tests": 3,
+        "passed": 3,
+        "exitCode": 0
+      }
+    },
+    {
+      "owner": "reviewer",
+      "command": "PATH=\"$PWD/tmp/npm-cache/_npx/52027bd8fc0022aa/node_modules/.bin:$PATH\" node node_modules/vitest/vitest.mjs run --config tmp/agent-runtime-boundaries-2026-09-26/llm-input-cross.config.ts",
+      "log": "tmp/agent-runtime-boundaries-2026-09-26/llm-input-cross-green.log",
+      "result": {
+        "files": 1,
+        "tests": 43,
+        "passed": 43,
+        "exitCode": 0
+      },
+      "coverage": {
+        "fixedBaselineToolSelections": 300,
+        "fixedBaselineBudgetAdmissions": 260,
+        "stageProjectionBudgets": 5,
+        "additionalControls": [
+          "distinct diagnostic and observed modes",
+          "private-field getMetrics receiver for zero/nonzero evidence",
+          "narrow immutable context and selected schema identity",
+          "oversized input PCV and no dispatch observers",
+          "before/progress/start/provider/after/output order and llm-before false non-veto",
+          "no schemas means provider toolChoice undefined",
+          "last start-log observer cancellation and zero usage with input-only PCV"
+        ]
+      },
+      "reference": "baseline-input-reference.json pins the exact extraction source and allowed wrapper transformations. ModelQuirks implementation remains byte-identical to HEAD. Config spreads base and replaces test.include."
+    },
+    {
+      "owner": "reviewer-before-fix",
+      "command": "node node_modules/vitest/vitest.mjs run test/llm-input-layering.test.ts test/llm-input-correctness.test.ts",
+      "log": "tmp/agent-runtime-boundaries-2026-09-26/llm-input-existing-owners.log",
+      "result": {
+        "files": 2,
+        "tests": 63,
+        "passed": 63,
+        "exitCode": 0
+      }
+    },
+    {
+      "owner": "root-executed-log-inspected",
+      "command": "npm test -- test/llm-input-layering.test.ts test/llm-input-correctness.test.ts test/AgentRuntime.test.ts test/hook-system.test.ts test/agent-lifecycle.test.ts test/pcv-observe-only-baseline.characterization.test.ts test/pcv-observe-only-five-scenario.acceptance.test.ts test/layer-contract.test.ts",
+      "log": "tmp/agent-runtime-boundaries-2026-09-26/root-green.log",
+      "result": {
+        "files": 8,
+        "tests": 268,
+        "passed": 268,
+        "exitCode": 0
+      },
+      "note": "Root executes and owns these formal tests. Reviewer inspected the completed log and formal regression diff; this is not claimed as another reviewer execution."
+    }
+  ],
+  "testOwnerAssessment": {
+    "permanentRegressions": "The six root cases reside in existing llm-input-layering.test.ts (three actual cancellation callbacks, three Scan/read/ordinary Producer contracts), avoiding a new permanent test file.",
+    "retain": [
+      "llm-input-correctness actual transport/continuation fidelity",
+      "AgentRuntime oversized input, summary suppression and tool policy behavior",
+      "agent-lifecycle paid-usage and late cancellation",
+      "hook-system ordering and isolated observer failure",
+      "PCV observe-only acceptance controls"
+    ],
+    "temporaryEvidence": "The 43 fixed-baseline cross probes belong to ignored review evidence. Do not commit a duplicate test suite mirroring helper implementation just because it exists.",
+    "optionalFollowupWithinExistingOwners": "If further input behavior changes occur, the existing AgentRuntime owner is the place for the combined rejected-input/no-dispatch/PCV invariant. No new current defect or mandatory extra gate is proposed."
+  },
+  "publicSurface": {
+    "observation": "package.json, runtime/index.ts and root index.ts are byte-identical to baseline. Neither new internal helper is re-exported. Existing Assembly/Measurement public exports remain.",
+    "limit": "The expected 15 package entries / 451 runtime bindings are unchanged by static surface inspection; the root owns final build/public snapshot verification. Reviewer intentionally did not import built artifacts or run build."
+  },
+  "sources": [
+    {
+      "path": "src/agent/runtime/AgentRuntime.ts",
+      "sha256": "3dee1e05ee71fd0bd7e7d3682cc05bb7818d0e92a5df69bbfb13d86c8d0e0636",
+      "baselineSha256": "71d52c8d6b2b6ecdd6dae508afa0d41c57dd5c488a77433357911af3afca78a1",
+      "unchangedFromBaseline": false,
+      "role": "Stateful loop owner: existing Assembly -> PCV -> Measurement -> validation -> before Hook -> progress -> start log -> abort fence -> injected provider dispatch.",
+      "coverage": "Input preparation, actual dispatch/response path, related timeout and forced-summary consumers; process event projection implementation reviewed by the other helper.",
+      "consumers": [
+        "reactLoop from runtime strategies/service and direct Runtime API",
+        "AiProvider.chatWithTools injected port"
+      ],
+      "conclusion": "Retain orchestration and state writes here. Input policy now delegates to the narrow internal module, while exception handling, cancel diagnostics, paid usage before late-cancel discard and retry/suppression remain in Runtime."
+    },
+    {
+      "path": "src/agent/runtime/LLMInputAssembly.ts",
+      "sha256": "525c671b7b5eba2f6fabc24aaf42ea10a3d589f1c7d9ef346fad8c25d46d7378",
+      "baselineSha256": "ffa955ad14c43a13117c29bd8fea9cf18fbeb0512417b5cf52dd41397e5e8944",
+      "unchangedFromBaseline": false,
+      "role": "Existing public stage-specific provider-visible assembly and ephemeral runtime layer.",
+      "coverage": "full initial review + complete R10 diff",
+      "consumers": [
+        "AgentRuntime.#callLLM",
+        "runtime public barrel and existing caller tests"
+      ],
+      "conclusion": "Scan readAllowed is computed once from the existing pipeline/capability/action contract and shared by stage/tool instructions. Ordinary Producer and revoked-read controls retain original restrictions."
+    },
+    {
+      "path": "src/agent/runtime/LLMInputMeasurement.ts",
+      "sha256": "2a1f465133b24a341b93c99acc509f07153d9f28256ef14311a023166072e324",
+      "baselineSha256": "2a1f465133b24a341b93c99acc509f07153d9f28256ef14311a023166072e324",
+      "unchangedFromBaseline": true,
+      "role": "Existing public full Runtime-to-provider payload measurement; section measurements remain diagnostics.",
+      "coverage": "full",
+      "consumers": [
+        "AgentRuntime.#callLLM",
+        "runtime public barrel"
+      ],
+      "conclusion": "Unchanged. Count system+providerMessages+tools once; do not sum section estimates."
+    },
+    {
+      "path": "src/agent/runtime/llmInput.ts",
+      "sha256": "d4a41dbe77f8577387cb715a8b8cd6e1ea33d3e1182e606fd4695895a145bf9f",
+      "baselineSha256": null,
+      "unchangedFromBaseline": false,
+      "role": "Model-visible tool surface/choice plus input policy limits; no message compaction, PCV, callback, transport or loop ownership.",
+      "coverage": "full",
+      "consumers": [
+        "AgentRuntime.#callLLM",
+        "AgentRuntime.#getForcedSummarySuppression imports the same LLM_INPUT_TOO_LARGE_CODE"
+      ],
+      "conclusion": "Cohesive internal policy seam. Three functions and the existing error code replace inline policy without a second assembly abstraction. No public barrel export."
+    },
+    {
+      "path": "src/agent/runtime/ProviderToolChoicePolicy.ts",
+      "sha256": "9d5247951cbe8ab855b14425904ad7cf9f5cd43afe8e8de488edcdaf99af4320",
+      "baselineSha256": "e578a232ba850db704ec33d780de1a1863e89b38024e0dc56c35364bef67ba4c",
+      "unchangedFromBaseline": false,
+      "role": "Provider quirk compatibility decision and forced-none response exception, independent of PCV observation.",
+      "coverage": "full",
+      "consumers": [
+        "llmInput.selectLlmInputTools",
+        "AgentRuntime forced-none tool call suppression"
+      ],
+      "conclusion": "Only its input type narrows to tracker/context. Bodies remain unchanged and real tracker receiver is retained."
+    },
+    {
+      "path": "src/agent/runtime/MessageAdapter.ts",
+      "sha256": "5b4da00e2d8f9075871e647f8567187c93d2fc9db711fc83f088ce98cc0529c3",
+      "baselineSha256": "5b4da00e2d8f9075871e647f8567187c93d2fc9db711fc83f088ce98cc0529c3",
+      "unchangedFromBaseline": true,
+      "coverage": "real input consumer or unchanged compatibility control"
+    },
+    {
+      "path": "src/agent/runtime/LoopContext.ts",
+      "sha256": "15cbc0b97bc19b7344af19be186762ff91cea2e1558228889a78f77a2aad55b6",
+      "baselineSha256": "15cbc0b97bc19b7344af19be186762ff91cea2e1558228889a78f77a2aad55b6",
+      "unchangedFromBaseline": true,
+      "coverage": "real input consumer or unchanged compatibility control"
+    },
+    {
+      "path": "src/agent/runtime/HookSystem.ts",
+      "sha256": "9f3201376ee749e6199577eaadc7987f55a62947f42b282fb708b56a65cab985",
+      "baselineSha256": "9f3201376ee749e6199577eaadc7987f55a62947f42b282fb708b56a65cab985",
+      "unchangedFromBaseline": true,
+      "coverage": "real input consumer or unchanged compatibility control"
+    },
+    {
+      "path": "src/agent/runtime/PcvNodeEvidenceRecorder.ts",
+      "sha256": "f9d61685a4af402c87f220f1e50768f29003b4119463d3fded874b4426867009",
+      "baselineSha256": "f9d61685a4af402c87f220f1e50768f29003b4119463d3fded874b4426867009",
+      "unchangedFromBaseline": true,
+      "coverage": "real input consumer or unchanged compatibility control"
+    },
+    {
+      "path": "src/ai/AiProvider.ts",
+      "sha256": "3a79571dc87f4dce7e32edfefae34636e16ca63b1a0571c7d1c1f3165f856f21",
+      "baselineSha256": "3a79571dc87f4dce7e32edfefae34636e16ca63b1a0571c7d1c1f3165f856f21",
+      "unchangedFromBaseline": true,
+      "coverage": "real input consumer or unchanged compatibility control"
+    },
+    {
+      "path": "src/ai/gateway/LLMGateway.ts",
+      "sha256": "e91b0b19c38682e14c98afabc49bfa51960b6fd1a6f83382b7639640f8c524be",
+      "baselineSha256": "e91b0b19c38682e14c98afabc49bfa51960b6fd1a6f83382b7639640f8c524be",
+      "unchangedFromBaseline": true,
+      "coverage": "real input consumer or unchanged compatibility control"
+    },
+    {
+      "path": "src/ai/shared/reliability.ts",
+      "sha256": "cb5975d55b9a907bab204298e176b14721969688ade93716bb149bc34a17b73b",
+      "baselineSha256": "cb5975d55b9a907bab204298e176b14721969688ade93716bb149bc34a17b73b",
+      "unchangedFromBaseline": true,
+      "coverage": "real input consumer or unchanged compatibility control"
+    },
+    {
+      "path": "src/ai/registry/ModelQuirks.ts",
+      "sha256": "5b5b9b25f28c2efc8f9e26a13c989b38f27e170e58bfdc1f8788d2457913e898",
+      "baselineSha256": "5b5b9b25f28c2efc8f9e26a13c989b38f27e170e58bfdc1f8788d2457913e898",
+      "unchangedFromBaseline": true,
+      "coverage": "real input consumer or unchanged compatibility control"
+    },
+    {
+      "path": "src/agent/runtime/index.ts",
+      "sha256": "377ae12443580cab55ac592149fe94efcac811062843f78ba5be4e184230f3c9",
+      "baselineSha256": "377ae12443580cab55ac592149fe94efcac811062843f78ba5be4e184230f3c9",
+      "unchangedFromBaseline": true,
+      "coverage": "real input consumer or unchanged compatibility control"
+    },
+    {
+      "path": "src/index.ts",
+      "sha256": "590f8c4bdec81afbeacf9ae8a2a686e41ec84e9c999d2fe0eb15b38c47c2bbac",
+      "baselineSha256": "590f8c4bdec81afbeacf9ae8a2a686e41ec84e9c999d2fe0eb15b38c47c2bbac",
+      "unchangedFromBaseline": true,
+      "coverage": "real input consumer or unchanged compatibility control"
+    },
+    {
+      "path": "package.json",
+      "sha256": "82cbb04b906e543ab3f2dfe6aa5d497d70bb71649d2409ae6e396dc64027686e",
+      "baselineSha256": "82cbb04b906e543ab3f2dfe6aa5d497d70bb71649d2409ae6e396dc64027686e",
+      "unchangedFromBaseline": true,
+      "coverage": "real input consumer or unchanged compatibility control"
+    },
+    {
+      "path": "test/llm-input-layering.test.ts",
+      "sha256": "3b127a659aa2e191e53355a676bc7da9a3ceb9fdcf41eb7df954bc427cde03f8",
+      "baselineSha256": "144349166d2d6f9753957277a7c042a38e68626f2fd578c8b37c65fba54af562",
+      "unchangedFromBaseline": false,
+      "coverage": "real input consumer or unchanged compatibility control"
+    },
+    {
+      "path": "test/llm-input-correctness.test.ts",
+      "sha256": "232372c43d6fa397fcb1dfd86c5c5cf4146539b31249d00f7dfc641242a67983",
+      "baselineSha256": "232372c43d6fa397fcb1dfd86c5c5cf4146539b31249d00f7dfc641242a67983",
+      "unchangedFromBaseline": true,
+      "coverage": "real input consumer or unchanged compatibility control"
+    },
+    {
+      "path": "test/AgentRuntime.test.ts",
+      "sha256": "f12f129ec5c212a8e25251c79aa38879437ed83e09d061305a716a88a7d1bcd0",
+      "baselineSha256": "f12f129ec5c212a8e25251c79aa38879437ed83e09d061305a716a88a7d1bcd0",
+      "unchangedFromBaseline": true,
+      "coverage": "real input consumer or unchanged compatibility control"
+    },
+    {
+      "path": "docs/execution-lifecycle.md",
+      "sha256": "201fa1eb6cc1aab1469df53d1333bc2d286c89b6c85a1e7ef2b965fc1ed9998f",
+      "baselineSha256": "58b90317a2923f1a88cb734cbb23c01801ffec44da25b6984e14e751537f6c6a",
+      "unchangedFromBaseline": false,
+      "coverage": "real input consumer or unchanged compatibility control"
+    }
+  ],
+  "evidenceHashes": [
+    {
+      "path": "tmp/agent-runtime-boundaries-2026-09-26/llm-input-probe.test.ts",
+      "sha256": "8ad69719038284c3ecf5a2da1753d3e49a976bb9b269d4fd3b4a0d0fe80b8262"
+    },
+    {
+      "path": "tmp/agent-runtime-boundaries-2026-09-26/llm-input-probe.config.ts",
+      "sha256": "61618355381a3acf2be2baae968e40393ced646681abbfe2909be39448dae0ca"
+    },
+    {
+      "path": "tmp/agent-runtime-boundaries-2026-09-26/llm-input-probe-source-snapshot.json",
+      "sha256": "306664a3b216f8187df6dc89b37c0ffbcb29945b42f4647dd198991bf0d79dfa"
+    },
+    {
+      "path": "tmp/agent-runtime-boundaries-2026-09-26/llm-input-probe-red.log",
+      "sha256": "9dae3a7935b714d1fa1b8673436673ff786e270e311753f4d3ce3af791ad76c4"
+    },
+    {
+      "path": "tmp/agent-runtime-boundaries-2026-09-26/llm-input-probe-green.log",
+      "sha256": "d2a94ad6378eeee8a6a2a3084f78548e64f7b57f6d55732e7754b4b1cac02787"
+    },
+    {
+      "path": "tmp/agent-runtime-boundaries-2026-09-26/llm-input-cross.test.ts",
+      "sha256": "50614724e93ddfa5caa03e6a415be5d1b7a7245472fc871db6237c913c31956b"
+    },
+    {
+      "path": "tmp/agent-runtime-boundaries-2026-09-26/llm-input-cross.config.ts",
+      "sha256": "f14023046adbe0aad9ed2a686f9af94e2659bf32648a1391b700609cdb55d257"
+    },
+    {
+      "path": "tmp/agent-runtime-boundaries-2026-09-26/llm-input-cross-green.log",
+      "sha256": "03415a36a7b05308e39508ff20b1caa8a1d23e9bbf4c818f9b47fb04199b43fa"
+    },
+    {
+      "path": "tmp/agent-runtime-boundaries-2026-09-26/baseline-input-reference.json",
+      "sha256": "fadf26bb8b35232020a5d900b77cbf99410c1d9bc93eacdb1d46cf26c6c9b29f"
+    },
+    {
+      "path": "tmp/agent-runtime-boundaries-2026-09-26/baseline-llmInput.ts",
+      "sha256": "df3a4b385039bcac292d0fda9b3b7ec36d327373af780b36f3a98cce8e734086"
+    },
+    {
+      "path": "tmp/agent-runtime-boundaries-2026-09-26/baseline-ProviderToolChoicePolicy.ts",
+      "sha256": "5f7c9fd379c057d922d16f75b7500e3faf951704d0d0273ca52bb5d67172203e"
+    },
+    {
+      "path": "tmp/agent-runtime-boundaries-2026-09-26/llm-input-final-source-snapshot.json",
+      "sha256": "b04d499a815d7888fe3d0e8cab5d40558957f1955b9c6a10fa68059b5b52b713"
+    },
+    {
+      "path": "tmp/agent-runtime-boundaries-2026-09-26/llm-input-existing-owners.log",
+      "sha256": "4b1d7ce17628626344f9e394f1dfffa6e5f2149fcdbf4847fe4d8175032e14bd"
+    },
+    {
+      "path": "tmp/agent-runtime-boundaries-2026-09-26/root-green.log",
+      "sha256": "bcd1cf5077d46f0a27d5d9582e10ad389b88fd2148dbf9a1376188fe1d8edfb4"
+    }
+  ],
+  "residualRisks": [],
+  "nextStep": "Root may complete its final build/fullcheck and commit. Any later source edits require their own bounded verification; no reviewer dynamic process remains active."
+}

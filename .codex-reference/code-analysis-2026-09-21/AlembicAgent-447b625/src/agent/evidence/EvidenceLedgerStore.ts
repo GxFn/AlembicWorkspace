@@ -1,0 +1,416 @@
+/**
+ * 证据台账存储 — session 级 JSONL，append-only（Wave A E1）。
+ *
+ * 职责：把证据类工具返回落成可寻址条目（E2 在工具结果收口处调 append），并向
+ * note_finding 录入校验（E3）、evidence.get/search 工具（E4）、producer 机械展开（E5）
+ * 提供只读查询。文件本身就是可人工直接查看的非压缩临时证据文件：
+ *   <dataRoot>/.asd/evidence-ledger/<jobId>/<dimensionId>.jsonl
+ *
+ * 纪律：
+ * - append-only + 确定性序列化（顶层 key 排序、单行 JSON）——可重放、可审计、可字节比对；
+ * - 落盘前经 redactor 脱敏（与 LLM 工件同一把尺，生产接线注入 utils/Redaction）；
+ * - 单条 content 超 EVIDENCE_ENTRY_MAX_CHARS 保头截断并附显式标记；contentHash 按
+ *   「落盘后内容」计算——E5 新鲜度终检重切同范围、同截断策略后比对，保证同一把尺；
+ * - 构造时文件已存在则回读（run 中断重建/断点续跑场景），不合法行整条丢弃（宽进严出），
+ *   seq 续接最大序号不重号。
+ */
+import { createHash } from 'node:crypto';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import {
+  EVIDENCE_ENTRY_MAX_CHARS,
+  type EvidenceEntry,
+  type EvidenceRange,
+  type EvidenceToolId,
+  isValidEvidenceEntry,
+  makeEvidenceId,
+  parseEvidenceRef,
+} from '@alembic/core/knowledge';
+
+export interface EvidenceLedgerStoreOptions {
+  dataRoot: string;
+  jobId: string;
+  sessionId: string;
+  dimensionId: string;
+  /** 落盘前脱敏；缺省恒等（生产接线必须注入 redactDeveloperText） */
+  redactor?: (text: string) => string;
+}
+
+export interface EvidenceEntryDraft {
+  tool: EvidenceToolId;
+  callId: string;
+  file?: string;
+  range?: EvidenceRange;
+  content: string;
+}
+
+export const EVIDENCE_TRUNCATION_MARKER = '…[evidence truncated at entry cap]';
+
+/**
+ * EvidenceEntry 的 canonical 内容哈希。
+ *
+ * Core strict fact / semantic-review authority 对 EvidenceEntry 使用原始 UTF-8 bytes 的
+ * `sha256:<hex>`；这里必须与它保持同一把尺，不能再使用历史 domain-separated 裸 hex，
+ * 否则真实 ledger 条目无法进入冻结 snapshot / direct-witness authority。
+ */
+export function hashEvidenceContent(content: string): string {
+  return `sha256:${createHash('sha256').update(content).digest('hex')}`;
+}
+
+function hashLegacyEvidenceContent(content: string): string {
+  return createHash('sha256').update(`evidence-ledger:v1:${content}`).digest('hex');
+}
+
+/** 确定性序列化：顶层 key 字母序 + 单行——保证 JSONL 可重放与字节级比对 */
+function stableStringifyEntry(entry: EvidenceEntry): string {
+  const ordered: Record<string, unknown> = {};
+  const source = entry as unknown as Record<string, unknown>;
+  for (const key of Object.keys(source).sort()) {
+    if (source[key] !== undefined) {
+      ordered[key] = source[key];
+    }
+  }
+  return JSON.stringify(ordered);
+}
+
+/**
+ * 子区间切片：条目带 range 时请求区间按「文件绝对行号」判定并切片；
+ * 条目无 range（search 分组/terminal 等）时按 content 内 1-indexed 行号切片。
+ * 越界返回 null（不静默钳制——引用越界本身是需要暴露的信号）。
+ */
+function sliceEntry(entry: EvidenceEntry, requested: EvidenceRange): EvidenceEntry | null {
+  const lines = entry.content.split('\n');
+  let startIdx: number;
+  let endIdx: number;
+  if (entry.range) {
+    if (requested.start < entry.range.start || requested.end > entry.range.end) {
+      return null;
+    }
+    startIdx = requested.start - entry.range.start;
+    endIdx = requested.end - entry.range.start;
+  } else {
+    if (requested.start < 1 || requested.end > lines.length) {
+      return null;
+    }
+    startIdx = requested.start - 1;
+    endIdx = requested.end - 1;
+  }
+  if (startIdx >= lines.length) {
+    // 条目内容被截断上限裁短时，尾部行不可达——按不可解析处理
+    return null;
+  }
+  const content = lines.slice(startIdx, Math.min(endIdx, lines.length - 1) + 1).join('\n');
+  return { ...entry, range: requested, content, contentHash: hashEvidenceContent(content) };
+}
+
+export class EvidenceLedgerStore {
+  readonly filePath: string;
+  readonly #sessionId: string;
+  readonly #dimensionId: string;
+  readonly #redactor: (text: string) => string;
+  readonly #entries = new Map<string, EvidenceEntry>();
+  readonly #hydrateIntegrityIssues: string[] = [];
+  #seq = 0;
+  #dirReady = false;
+
+  constructor(options: EvidenceLedgerStoreOptions) {
+    this.#sessionId = options.sessionId;
+    this.#dimensionId = options.dimensionId;
+    this.#redactor = options.redactor ?? ((text) => text);
+    this.filePath = join(
+      options.dataRoot,
+      '.asd',
+      'evidence-ledger',
+      options.jobId,
+      `${options.dimensionId}.jsonl`
+    );
+    this.#hydrate();
+  }
+
+  /** 采集侧唯一写入口（E2 在工具结果收口处调用）；返回带 id 的完整条目 */
+  append(draft: EvidenceEntryDraft): EvidenceEntry {
+    const capped = this.#redactAndCap(draft.content);
+    const entry: EvidenceEntry = {
+      id: makeEvidenceId(++this.#seq),
+      sessionId: this.#sessionId,
+      dimensionId: this.#dimensionId,
+      tool: draft.tool,
+      callId: draft.callId,
+      ...(draft.file ? { file: draft.file } : {}),
+      ...(draft.range ? { range: draft.range } : {}),
+      content: capped,
+      contentHash: hashEvidenceContent(capped),
+      capturedAt: Date.now(),
+    };
+    const frozen = freezeEvidenceEntry(entry);
+    this.#writeLine(frozen);
+    this.#entries.set(frozen.id, frozen);
+    return cloneEvidenceEntry(frozen);
+  }
+
+  /** 只读取回：接受 `E-12` 或 `E-12@5-20`；子区间返回派生副本（content 为切片） */
+  get(ref: string): EvidenceEntry | null {
+    const parsed = parseEvidenceRef(ref);
+    if (!parsed) {
+      return null;
+    }
+    const entry = this.#entries.get(parsed.id) ?? null;
+    if (!entry || !parsed.range) {
+      return entry ? cloneEvidenceEntry(entry) : null;
+    }
+    return sliceEntry(entry, parsed.range);
+  }
+
+  has(id: string): boolean {
+    return this.#entries.has(id);
+  }
+
+  /**
+   * E5 新鲜度终检：对底层条目按「同区间重切 + 同截断 + 同脱敏」重算哈希与采集时比对。
+   * 只有 file+range 条目可复核（read 类采集）；search 分组/terminal 等无法重构切片 →
+   * 'unknown'（提交侧放行，最终仍由门禁的 fs verbatim 校验兜底）。区间越界（文件变短）
+   * 直接 'stale'。
+   */
+  checkFreshness(ref: string, currentFileContent: string): 'fresh' | 'stale' | 'unknown' {
+    const parsed = parseEvidenceRef(ref);
+    if (!parsed) {
+      return 'unknown';
+    }
+    const entry = this.#entries.get(parsed.id);
+    if (!entry || !entry.file || !entry.range) {
+      return 'unknown';
+    }
+    const lines = currentFileContent.split('\n');
+    if (entry.range.end > lines.length) {
+      return 'stale';
+    }
+    const slice = lines.slice(entry.range.start - 1, entry.range.end).join('\n');
+    return hashEvidenceContent(this.#redactAndCap(slice)) === entry.contentHash ? 'fresh' : 'stale';
+  }
+
+  /** 落盘内容统一管线：脱敏→上限截断（append 与 checkFreshness 共用同一把尺） */
+  #redactAndCap(content: string): string {
+    const redacted = this.#redactor(content);
+    return redacted.length > EVIDENCE_ENTRY_MAX_CHARS
+      ? `${redacted.slice(0, EVIDENCE_ENTRY_MAX_CHARS - EVIDENCE_TRUNCATION_MARKER.length - 1)}\n${EVIDENCE_TRUNCATION_MARKER}`
+      : redacted;
+  }
+
+  /** 按文件路径片段检索（E3 近似候选提示 / E5 producer 展开用），按采集序返回 */
+  searchByFile(fragment: string, limit = 20): EvidenceEntry[] {
+    const needle = fragment.toLowerCase();
+    const hits: EvidenceEntry[] = [];
+    for (const entry of this.#entries.values()) {
+      if (entry.file?.toLowerCase().includes(needle)) {
+        hits.push(cloneEvidenceEntry(entry));
+        if (hits.length >= limit) {
+          break;
+        }
+      }
+    }
+    return hits;
+  }
+
+  stats(): { entries: number; distinctFiles: number } {
+    const files = new Set<string>();
+    for (const entry of this.#entries.values()) {
+      if (entry.file) {
+        files.add(entry.file);
+      }
+    }
+    return { entries: this.#entries.size, distinctFiles: files.size };
+  }
+
+  /** 近期条目（按采集序尾部）——note_finding 引用解析失败时的真实候选提示（E3） */
+  listRecent(limit = 5): EvidenceEntry[] {
+    const all = [...this.#entries.values()];
+    return all.slice(Math.max(0, all.length - limit)).map(cloneEvidenceEntry);
+  }
+
+  /**
+   * Strict production 的全量 frozen snapshot 输入。
+   *
+   * 普通 get/search 可容忍历史 JSONL 中坏行并继续提供剩余证据；durable semantic review
+   * 不能把这种部分 hydrate 宣称为 complete snapshot，所以任何坏行、旧 hash、重复 ID 或
+   * foreign session/dimension 都会在这里 fail closed。
+   */
+  listStrictSnapshotEntries(): readonly EvidenceEntry[] {
+    if (this.#hydrateIntegrityIssues.length > 0) {
+      throw new Error(
+        `EVIDENCE_LEDGER_STRICT_SNAPSHOT_INVALID:${this.#hydrateIntegrityIssues.join(',')}`
+      );
+    }
+    if (this.#entries.size === 0) {
+      throw new Error('EVIDENCE_LEDGER_STRICT_SNAPSHOT_EMPTY');
+    }
+    return Object.freeze([...this.#entries.values()].map(freezeEvidenceEntry));
+  }
+
+  /**
+   * production authority 打开阶段的 fail-closed 闸门。新建空台账合法，但已有 JSONL 的任何
+   * hydrate 污染都必须在交给 capture/read facet 或 AgentRuntime 前失败。
+   */
+  assertProductionAuthorityHealthy(): void {
+    if (this.#hydrateIntegrityIssues.length > 0) {
+      throw new Error(
+        `EVIDENCE_LEDGER_PRODUCTION_AUTHORITY_INVALID:${this.#hydrateIntegrityIssues.join(',')}`
+      );
+    }
+  }
+
+  /** 台账内检索（E4 evidence.search）：路径片段或内容关键词，大小写不敏感，按采集序返回 */
+  search(query: string, limit = 8): EvidenceEntry[] {
+    const needle = query.toLowerCase();
+    const hits: EvidenceEntry[] = [];
+    for (const entry of this.#entries.values()) {
+      if (
+        entry.file?.toLowerCase().includes(needle) ||
+        entry.content.toLowerCase().includes(needle)
+      ) {
+        hits.push(cloneEvidenceEntry(entry));
+        if (hits.length >= limit) {
+          break;
+        }
+      }
+    }
+    return hits;
+  }
+
+  #hydrate(): void {
+    if (!existsSync(this.filePath)) {
+      return;
+    }
+    const lines = readFileSync(this.filePath, 'utf8').split('\n');
+    for (const [lineIndex, line] of lines.entries()) {
+      const trimmed = line.trim();
+      if (!trimmed) {
+        continue;
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch {
+        this.#hydrateIntegrityIssues.push(`line-${lineIndex + 1}:json`);
+        continue;
+      }
+      if (!isValidEvidenceEntry(parsed)) {
+        this.#hydrateIntegrityIssues.push(`line-${lineIndex + 1}:shape`);
+        continue;
+      }
+      // 即便该条记录随后因 authority/hash 污染被 strict 路径拒绝，也必须保留磁盘已占用的
+      // 最大序号；否则普通兼容读回后继续 append 会复用已有 E-n，制造第二个歧义 authority。
+      const seq = Number(parsed.id.slice(2));
+      if (Number.isFinite(seq) && seq > this.#seq) {
+        this.#seq = seq;
+      }
+      if (parsed.sessionId !== this.#sessionId || parsed.dimensionId !== this.#dimensionId) {
+        this.#hydrateIntegrityIssues.push(`line-${lineIndex + 1}:authority`);
+        continue;
+      }
+      if (parsed.contentHash !== hashEvidenceContent(parsed.content)) {
+        this.#hydrateIntegrityIssues.push(`line-${lineIndex + 1}:authority`);
+        if (parsed.contentHash !== hashLegacyEvidenceContent(parsed.content)) {
+          continue;
+        }
+      }
+      if (this.#entries.has(parsed.id)) {
+        this.#hydrateIntegrityIssues.push(`line-${lineIndex + 1}:duplicate-id`);
+        continue;
+      }
+      this.#entries.set(parsed.id, freezeEvidenceEntry(parsed));
+    }
+    // append-only authority 的 id 必须从 E-1 连续到磁盘最大序号；中间行被删除时不能把剩余
+    // 条目误报成 complete snapshot。尾部截断若留下半行则由上面的 JSON 校验拒绝。
+    for (let sequence = 1; sequence <= this.#seq; sequence += 1) {
+      if (!this.#entries.has(makeEvidenceId(sequence))) {
+        this.#hydrateIntegrityIssues.push(`missing-id:E-${sequence}`);
+      }
+    }
+    this.#dirReady = true;
+  }
+
+  #writeLine(entry: EvidenceEntry): void {
+    if (!this.#dirReady) {
+      mkdirSync(dirname(this.filePath), { recursive: true });
+      this.#dirReady = true;
+    }
+    appendFileSync(this.filePath, `${stableStringifyEntry(entry)}\n`, 'utf8');
+  }
+}
+
+function cloneEvidenceEntry(entry: EvidenceEntry): EvidenceEntry {
+  return {
+    ...entry,
+    ...(entry.range ? { range: { ...entry.range } } : {}),
+  };
+}
+
+function freezeEvidenceEntry(entry: EvidenceEntry): EvidenceEntry {
+  const frozen = cloneEvidenceEntry(entry);
+  if (frozen.range) {
+    Object.freeze(frozen.range);
+  }
+  return Object.freeze(frozen);
+}
+
+/**
+ * M4（跨维综合）：把同一 job 目录下兄弟维度的台账条目 seed 进本维度 store——
+ * 合成维度由此获得全部维度的证据视野（get/search/note_finding/展开全链复用，零新类）。
+ * 条目经 append 重编号（E-1..E-n 连续 id 空间，parseEvidenceRef 语法不变）、重脱敏重截断
+ * （内容已是脱敏后形态，二次处理幂等）；callId 带来源维度前缀保留溯源。
+ * 任何单文件读取失败只跳过该文件（合成宁可少证据不可断跑）。
+ */
+export function seedLedgerFromJobSiblings(
+  store: EvidenceLedgerStore,
+  options: {
+    dataRoot: string;
+    jobId: string;
+    selfDimensionId: string;
+    logger?: Pick<Console, 'warn'>;
+  }
+): number {
+  const dir = join(options.dataRoot, '.asd', 'evidence-ledger', options.jobId);
+  if (!existsSync(dir)) {
+    return 0;
+  }
+  let seeded = 0;
+  for (const name of readdirSync(dir)) {
+    if (!name.endsWith('.jsonl') || name === `${options.selfDimensionId}.jsonl`) {
+      continue;
+    }
+    const sourceDim = name.slice(0, -'.jsonl'.length);
+    try {
+      const lines = readFileSync(join(dir, name), 'utf8').split('\n');
+      for (const line of lines) {
+        if (!line.trim()) {
+          continue;
+        }
+        const entry = JSON.parse(line) as {
+          id?: string;
+          tool?: string;
+          callId?: string;
+          file?: string;
+          range?: { start: number; end: number };
+          content?: string;
+        };
+        if (!entry.tool || typeof entry.content !== 'string') {
+          continue;
+        }
+        store.append({
+          // 兄弟文件由同版本 store 写出，tool 必属合法枚举；此处断言仅为跨文件反序列化收窄
+          tool: entry.tool as EvidenceToolId,
+          callId: `seed:${sourceDim}:${entry.id ?? entry.callId ?? 'unknown'}`,
+          ...(entry.file ? { file: entry.file } : {}),
+          ...(entry.range ? { range: entry.range } : {}),
+          content: entry.content,
+        });
+        seeded += 1;
+      }
+    } catch (err: unknown) {
+      options.logger?.warn(
+        `[EvidenceLedger] seed skip ${name}: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  }
+  return seeded;
+}

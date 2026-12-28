@@ -1,0 +1,261 @@
+{
+  "region": "R10",
+  "scope": "Independent static review of final test harness changes after loaded full-check deadline collisions",
+  "reviewedAt": "2026-09-26T23:28:30.555489+00:00",
+  "baselineHead": "6178e0bd53dee546a581f3ca9cb1e6430654d30c",
+  "verdict": "PASS. No weakened assertion, test lower bound or product deadline found. Existing real file/adapter paths and distinct terminal causes remain.",
+  "previousRelatedReview": "tmp/agent-runtime-boundaries-2026-09-26/cleanup-clock-review.json",
+  "noCommitReason": "Root owns code/tests/commits and fullcheck. Reviewer only read diffs/source/existing logs and wrote ignored review evidence; no dynamic test/import, build, neighbor edit, state write or new subagent.",
+  "reviewerDynamicRuns": 0,
+  "failedFullRun": {
+    "log": "tmp/agent-runtime-boundaries-2026-09-26/full-check-final.log",
+    "tests": 1983,
+    "passed": 1980,
+    "failed": 3,
+    "observations": [
+      {
+        "test": "shares the run across stages, assigns distinct views, then releases both views and the run",
+        "failure": "Agent timeout after 1000ms; full suite reports test duration 2206ms.",
+        "classification": "Finite wall-clock budget interfered with an identity/release invariant using real file I/O."
+      },
+      {
+        "test": "releases run resources after failure",
+        "failure": "Expected fixture failure but received Agent timeout after 150ms; duration 617ms.",
+        "classification": "Timeout won before the intended failure trigger after the tool stage."
+      },
+      {
+        "test": "只保留逐字匹配的 bounded snippet，绝不以首个 source 内容覆盖模型代码",
+        "failure": "Test timed out in 30000ms, duration 30038ms.",
+        "classification": "The sole await in this test was its dynamic module import; all subsequent adapter and file operations are synchronous. Failure is consistent with module-load contention; no production algorithm latency regression is inferred."
+      }
+    ],
+    "originalIsolatedEvidence": {
+      "log": "tmp/agent-runtime-boundaries-2026-09-26/second-failures-isolated.log",
+      "files": 2,
+      "passed": 3,
+      "skipped": 53,
+      "note": "Original three cases passed before these harness edits; supports a loaded-suite clock/import issue, not full-suite acceptance."
+    }
+  },
+  "patchAssessment": [
+    {
+      "file": "test/tool-resource-scope.test.ts",
+      "test": "shares the run across stages, assigns distinct views, then releases both views and the run",
+      "line": 638,
+      "change": "Only a scope comment and vi.useFakeTimers are added. The existing top-level afterEach restores real timers and mocks, then removes the real temporary directory.",
+      "realPath": "beforeEach mkdtemp + writeFile(small.ts) -> real AgentRuntime and ToolRouterAdapter -> real ToolRouter code.read handler -> fs/promises.readFile. Model responses are the same controlled fixtures as before. No file I/O or adapter is replaced.",
+      "assertionsRetained": [
+        "Exactly two adapter requests",
+        "Both requests have the same nonempty runId",
+        "Second request has a distinct viewId",
+        "Exact release call array for first view, second view, then enclosing run"
+      ],
+      "deadline": "BudgetPolicy timeoutMs:1000 remains unchanged. This case intentionally observes no elapsed virtual time because its target is scope identity and release, not elapsed deadline behavior."
+    },
+    {
+      "file": "test/tool-resource-scope.test.ts",
+      "test": "releases run resources after failure/cancel/timeout",
+      "line": 697,
+      "change": "Fake timers prevent unrequested wall-clock expiry. A stageCompleted promise resolves only after the real runtime.reactLoop returns. The pending rejection expectation is subscribed immediately. Only the timeout branch awaits stage completion and advances the original 150 ms.",
+      "terminalCauses": [
+        {
+          "mode": "failure",
+          "cause": "After the awaited real tool stage, strategy throws new Error(fixture failure). No virtual time is advanced.",
+          "requiredAssertion": "pending rejects with fixture failure"
+        },
+        {
+          "mode": "cancel",
+          "cause": "After the awaited real tool stage, strategy invokes abort.abort() and returns the stage result. No virtual time is advanced.",
+          "requiredAssertion": "diagnostics.efficiency.cancelReason is abort_signal"
+        },
+        {
+          "mode": "timeout",
+          "cause": "After the awaited real tool stage, strategy returns a never-settling Promise. The test advances 150 ms so the real runOperation timeout wins.",
+          "requiredAssertion": "pending rejects with Agent timeout"
+        }
+      ],
+      "assertionsRetained": [
+        "Nonempty real request runId",
+        "releaseScope called for the enclosing run",
+        "releaseScope called for the same run/view"
+      ],
+      "timingSafety": "The expectation subscribes before advanceTimersByTimeAsync, avoiding an unhandled rejection while advancing timers. await settled still propagates assertion failures. Stage completion cannot bypass executing the actual adapter because it is resolved after awaiting runtime.reactLoop; an early tool failure or hang is not converted into a pass.",
+      "deadline": "Runtime execute timeoutMs:150 and harness BudgetPolicy timeoutMs:1000 both remain unchanged. The shared/failure/cancel cases are separated from the deliberate timeout trigger; timeout semantics are still exercised."
+    },
+    {
+      "file": "test/SubmissionSanitize.test.ts",
+      "test": "只保留逐字匹配的 bounded snippet，绝不以首个 source 内容覆盖模型代码",
+      "line": 242,
+      "change": "Import the same prepareRecipeProductionItem statically at module top; remove the sole await import and unnecessary async callback. Reverting only import placement and async spelling makes the entire file byte-identical to baseline.",
+      "realPath": "Same temporary lib/a.ts written with fs.mkdirSync/writeFileSync, same production prepareRecipeProductionItem, same realpath/stat/readFileSync bounded-source verification. No adapter mock or fixture content change.",
+      "assertionsRetained": [
+        "Unrelated model-paraphrased coreCode becomes empty",
+        "Existing content.pattern remains stale rather than replaced by source",
+        "Unrelated codeEvidence.accepted is false",
+        "Exact const real = 1; snippet is retained",
+        "Accepted codeEvidence retains provenanceRef lib/a.ts:2-2"
+      ],
+      "deadline": "vitest.config.ts testTimeout:30000 is byte-identical to baseline. Module loading is now normal test-file collection work; failures still fail collection. No larger timeout, skip, retry or assertion relaxation is introduced.",
+      "sideEffectReview": "Adapter top-level source consists of imports, constants/Sets and declarations; no test mock lifecycle or dynamic-only setup requirement is involved."
+    }
+  ],
+  "assertionAndFloorReview": {
+    "sameCounts": true,
+    "countsMeaning": "Counts are static expect occurrences and test/it declaration sites, not runtime-expanded case counts. The complete diffs were also read to verify matcher operands and error strings are retained.",
+    "retainedConfiguration": [
+      "No change to 30000 ms test/hook timeouts",
+      "No change to coverage thresholds or test include",
+      "No test deletion, skip, only or retry addition",
+      "All original 1000/150 ms resource budgets remain; preceding cleanup test keeps 100 ms"
+    ],
+    "rootValidationFloorObservation": "The second full-check log reports 68 test files and 1265 declared cases before these harness edits. These edits add no test declarations and remove none; the final full check remains root-owned."
+  },
+  "rootOwnedVerificationRead": {
+    "log": "tmp/agent-runtime-boundaries-2026-09-26/harness-green.log",
+    "command": "npm test -- test/SubmissionSanitize.test.ts test/tool-resource-scope.test.ts test/agent-lifecycle.test.ts",
+    "files": 3,
+    "passed": 124,
+    "failed": 0,
+    "note": "Reviewer inspected completed log; did not rerun it."
+  },
+  "sourceHashes": [
+    {
+      "path": "test/tool-resource-scope.test.ts",
+      "sha256": "3b8a965b59e073447213b6abe3c5bdfb327832e189e528ad7be2c925bfecbd92",
+      "baselineSha256": "c4bfe0e004c41f4565ad4f1a8e602aa0ef1833add1d8ec6a4da14d017c84ef0e",
+      "expectCounts": {
+        "baseline": 103,
+        "current": 103
+      },
+      "testDeclarationCounts": {
+        "baseline": 24,
+        "current": 24
+      }
+    },
+    {
+      "path": "test/SubmissionSanitize.test.ts",
+      "sha256": "6eb4540912fa53a5b3b532227bbd3e7b38202285d19a2a3c045c7867cb30df7d",
+      "baselineSha256": "bcc5a8725cf234fadb41838c3cd53838ceb71d714c85d2fb0934b048633a4cda",
+      "expectCounts": {
+        "baseline": 59,
+        "current": 59
+      },
+      "testDeclarationCounts": {
+        "baseline": 19,
+        "current": 19
+      }
+    },
+    {
+      "path": "test/agent-lifecycle.test.ts",
+      "sha256": "f6b27e22e9e388f559489b1d918f7362cb08617d7f268896c4c51efdb40ca97f",
+      "baselineSha256": "e622146f964bcd8c793235ca0cd67e0ef6042b057ebc78f4666a4fc7b52d45ed",
+      "expectCounts": {
+        "baseline": 155,
+        "current": 155
+      },
+      "testDeclarationCounts": {
+        "baseline": 52,
+        "current": 52
+      }
+    },
+    {
+      "path": "vitest.config.ts",
+      "sha256": "d278df6c00e828ec8f7d97ac54c105a9ee9f5460c5a3fecd7323060edf34232b",
+      "baselineSha256": "d278df6c00e828ec8f7d97ac54c105a9ee9f5460c5a3fecd7323060edf34232b",
+      "expectCounts": {
+        "baseline": 0,
+        "current": 0
+      },
+      "testDeclarationCounts": {
+        "baseline": 0,
+        "current": 0
+      }
+    }
+  ],
+  "reviewedProductSourcesUnchanged": [
+    {
+      "path": "src/agent/runtime/AgentRuntime.ts",
+      "unchangedSinceInputFinalReview": true
+    },
+    {
+      "path": "src/agent/runtime/LLMInputAssembly.ts",
+      "unchangedSinceInputFinalReview": true
+    },
+    {
+      "path": "src/agent/runtime/LLMInputMeasurement.ts",
+      "unchangedSinceInputFinalReview": true
+    },
+    {
+      "path": "src/agent/runtime/llmInput.ts",
+      "unchangedSinceInputFinalReview": true
+    },
+    {
+      "path": "src/agent/runtime/ProviderToolChoicePolicy.ts",
+      "unchangedSinceInputFinalReview": true
+    },
+    {
+      "path": "src/agent/runtime/MessageAdapter.ts",
+      "unchangedSinceInputFinalReview": true
+    },
+    {
+      "path": "src/agent/runtime/LoopContext.ts",
+      "unchangedSinceInputFinalReview": true
+    },
+    {
+      "path": "src/agent/runtime/HookSystem.ts",
+      "unchangedSinceInputFinalReview": true
+    },
+    {
+      "path": "src/agent/runtime/PcvNodeEvidenceRecorder.ts",
+      "unchangedSinceInputFinalReview": true
+    },
+    {
+      "path": "src/ai/AiProvider.ts",
+      "unchangedSinceInputFinalReview": true
+    },
+    {
+      "path": "src/ai/gateway/LLMGateway.ts",
+      "unchangedSinceInputFinalReview": true
+    },
+    {
+      "path": "src/ai/shared/reliability.ts",
+      "unchangedSinceInputFinalReview": true
+    },
+    {
+      "path": "src/ai/registry/ModelQuirks.ts",
+      "unchangedSinceInputFinalReview": true
+    },
+    {
+      "path": "src/agent/runtime/index.ts",
+      "unchangedSinceInputFinalReview": true
+    },
+    {
+      "path": "src/index.ts",
+      "unchangedSinceInputFinalReview": true
+    }
+  ],
+  "evidenceHashes": [
+    {
+      "path": "tmp/agent-runtime-boundaries-2026-09-26/full-check-final.log",
+      "sha256": "f45c1171aaef41c2c5d3a99bf67c7f9c7eb961412bde0bbce2a175415e71e8c4"
+    },
+    {
+      "path": "tmp/agent-runtime-boundaries-2026-09-26/second-failures-isolated.log",
+      "sha256": "8934a2cc7e584596b5d78b1dc2fca7e7c956149fe8357c2ba4500d5fe3d20120"
+    },
+    {
+      "path": "tmp/agent-runtime-boundaries-2026-09-26/harness-green.log",
+      "sha256": "f115b82f62071874dc8ef23b7227ea86d8b3a5ee7eb1bbb58933fe028fcc7434"
+    },
+    {
+      "path": "tmp/agent-runtime-boundaries-2026-09-26/harness-biome.log",
+      "sha256": "124c8a4d88677b02d0fac9f283bcf6ffcd60c17fcbc65230d42501059a41d910"
+    }
+  ],
+  "limitations": [
+    "Static harness review is not a replacement for the repeated full check. Parent owns dependency snapshot freezing and records adjacent Core drift; this review does not validate or modify Core.",
+    "Fake timers here remove wall-clock scheduling noise from non-timing assertions; they do not claim to benchmark real file I/O performance."
+  ],
+  "residualFindings": [],
+  "nextStep": "Root may finish full verification using its newly frozen dependency snapshot. No reviewer dynamic work is pending."
+}

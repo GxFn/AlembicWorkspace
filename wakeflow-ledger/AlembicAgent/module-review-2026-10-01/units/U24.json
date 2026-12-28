@@ -1,0 +1,276 @@
+{
+  "unitId": "U24",
+  "moduleSummary": "U24 覆盖 L5-agent-execution 中 ReAct 循环的三个运行时辅助件：DiagnosticsCollector（单次运行诊断的可变聚合器，产出宿主消费的 AgentDiagnostics 快照）、ExitController（迭代前、LLM 后、工具轮后的退出判定）、HookSystem（带优先级的执行钩子，以及到 AgentEventBus 的桥接）。三者分层正确，均只依赖 agent/shared/tools-kernel 类型，没有越层。主要问题集中在契约漂移：ExitController 工厂会静默屏蔽策略层会话预算，并把策略超时归成 policy_stop；DiagnosticsCollector.merge 只校验计数、不校验数组，外部畸形输入会直接抛 TypeError；HookSystem 声明了 5 个从未发出的事件，agent:exit 到 step:completed 的桥接因此是死代码；recordToolCallEnvelope 自 33ed20d 删除 LightweightRouter 后已没有调用方；ExitController 有 3 个公开方法未接线，与 AgentRuntime 的内联实现语义已经分叉。ExitController 没有直接单元测试，token grace 与会话屏蔽分支没有覆盖。",
+  "files": [
+    {
+      "path": "src/agent/runtime/DiagnosticsCollector.ts",
+      "lines": 437,
+      "readCompletely": true,
+      "responsibility": "单次 Agent 运行的诊断聚合器：在运行中累计 degraded/fallback、warnings、超时阶段、被拦工具、空响应、AI 错误、门禁失败、阶段工具集与效率计数（token、压缩、nudge、取消原因），通过 toJSON 产出不与内部共享引用的 AgentDiagnostics 快照。它对外部计数做归一化（非有限或负数时降级为 warning）。它不拥有控制流、取消和退出决策，也不负责把诊断持久化。",
+      "interface": [
+        {
+          "name": "DiagnosticsCollector",
+          "kind": "class（./runtime 公开子路径，implements ToolDiagnosticsRecorder）",
+          "contract": "constructor(seed?) 先建空诊断再 merge(seed)。static from(value)：value 已是实例时原样返回（共享身份），否则用对象 seed 新建。各 record*/mark*/warn 方法都是同步变更、不抛错；计数类入参经 #readCount/#addCount 归一化，坏值写一条 diagnostics_invalid_count warning 后按 0 计。merge(unknown)：非对象时忽略，计数做加法、数组追加（timedOutStages 去重，toolCalls 按 callId 去重并保留旧值）、效率取 max/OR/末值覆盖；数组元素不做校验，畸形输入会抛 TypeError（见 U24-F3）。isEmpty() 判断是否完全无诊断。toJSON() 返回深拷贝快照，efficiency 一定存在。"
+        },
+        {
+          "name": "recordToolCallEnvelope",
+          "kind": "method（ToolDiagnosticsRecorder 端口）",
+          "contract": "按 envelope.callId 记录或替换一条 ToolCallDiagnostic。当前没有任何调用方（见 U24-F5）。"
+        }
+      ],
+      "consumers": [
+        "src/agent/runtime/AgentRuntime.ts（#executeRun 与 #initLoop 用 from() 建立或共享运行诊断；循环中写入 cancelReason、timedOutStages、nudge、压缩、空响应等）",
+        "src/agent/runtime/LoopContext.ts（diagnostics 字段；buildResult 时 toJSON）",
+        "src/agent/runtime/toolPipeline/engine.ts、runtimeBridge.ts、accessGates.ts、observations.ts（recordEfficiencyToolCall、recordBlockedTool、warn；runtimeBridge 把它作为 ToolRuntimeCallContext.diagnostics 传给工具路由器，但路由器从不调用）",
+        "src/agent/strategies/PipelineStrategy.ts（阶段诊断、gate 子收集器 merge、recordGateFailure、markDegraded）",
+        "src/agent/strategies/pipeline/attempt.ts（每个 attempt 独立收集器，结束时合并回阶段）",
+        "src/agent/strategies/FanOutStrategy.ts（每个 item 独立收集器，结束时合并回父收集器）",
+        "src/agent/service/AgentService.ts（preflight 取消或超时时，用 from(input.execution?.diagnostics) 生成诊断）",
+        "src/agent/evaluation/DurableSemanticReviewRuntime.ts、src/agent/profiles/presets/insightPreset.ts（类型引用与 warn）",
+        "src/agent/runtime/index.ts（./runtime 公开再导出）",
+        "宿主 ../Alembic/lib/recipe-pipeline/generate/execution/SessionExecutionBuilder.ts、AgentRunProjections.ts、consumers/DimensionResultConsumer.ts，以及 ../Alembic/lib/http/routes/jobs.ts（不直接 import 本类，消费其 toJSON 产出的 degraded、timedOutStages、gateFailures、efficiency.cancelReason）"
+      ],
+      "dependencies": [
+        "#tools/kernel/index.js（ToolDiagnosticsRecorder、ToolResultEnvelope 类型）",
+        "./AgentRuntimeTypes.js（AgentDiagnostics 等类型）"
+      ],
+      "failureHandling": "计数输入有完整归一化：非有限值、负值、溢出时写 warning 并保留原值，这部分已有测试。数组型字段（warnings、blockedTools、gateFailures、toolCalls、stageToolsets、timedOutStages）在 merge 时没有校验，非可迭代或元素为 null 会抛 TypeError；字符串会被展开成字符（U24-F3）。没有取消或超时语义，本身也不做 I/O。",
+      "testCoverage": "test/runtime-efficiency.test.ts 覆盖计数、无限值与溢出、快照别名隔离、from 共享身份；test/ExplorationStrategies.test.ts、test/hook-system.test.ts 间接使用。缺口：merge 遇到畸形数组输入、recordGateFailure 的降级动作集合、merge 时 toolCalls 同 callId 的取舍，均无测试。",
+      "layerFit": "合适。位于 agent/runtime，只依赖 tools/kernel 类型（agent→tools 合法）。DECOMPOSITION_SEAMS 中 diagnostics seam 的描述与实现一致。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/runtime/ExitController.ts",
+      "lines": 393,
+      "readCompletely": true,
+      "responsibility": "ReAct 循环的退出决策：每轮开始前按 abort、阶段超时、tracker 退出、无 tracker 迭代上限、Policy.validateDuring（含 token grace）的顺序给出 ExitSignal；LLM 空响应后给出 retry 或 exit；工具轮结束后检查迭代上限。工厂 createExitController 从 LoopContext 与 policies 装配，并按阶段是否有会话预算过滤策略结果。它不执行退出副作用（日志、诊断、摘要由 AgentRuntime 负责），也不管理 token 计量。",
+      "interface": [
+        {
+          "name": "ExitReason",
+          "kind": "type",
+          "contract": "12 个退出原因的字符串联合，用于日志与诊断 warning code。"
+        },
+        {
+          "name": "ExitSignal",
+          "kind": "type",
+          "contract": "{action: continue|exit|graceful_exit|retry, reason?, needsSummary?, nudge?, detail?}。needsSummary 与 nudge 当前没有任何消费者；graceful_exit 只由未接线的 checkAfterTextResponse 产生。"
+        },
+        {
+          "name": "ExitControllerConfig",
+          "kind": "type",
+          "contract": "tracker、effectiveTimeoutMs（注释写的是 min(stage, policy)，实际只传阶段超时）、abortSignal、validateDuring、skipPolicyIterCheck、loopStartTime、maxIterations。"
+        },
+        {
+          "name": "ExitController",
+          "kind": "class",
+          "contract": "checkBeforeIteration(ctx, usage)：有副作用，会调用 tracker.tick()，token grace 时还会调用 tracker.forceTerminal() 并只给一次 continue。checkAfterLLM(result, ctx)：对空响应返回 retry 或 exit。checkAfterToolCalls(ctx)：无 tracker 且 iteration>=maxIterations 时返回 exit。checkAfterAiError、checkAfterTextResponse、checkToolChoiceViolation：公开但无调用方。所有方法同步、不抛错。"
+        },
+        {
+          "name": "createExitController",
+          "kind": "function",
+          "contract": "(ctx, policies) → ExitController。effectiveTimeoutMs=ctx.budget.timeoutMs，skipPolicyIterCheck=!!tracker；ctx.budget.maxSessionInputTokens<=0 时，把 reason 含 'session' 的失败改写为 ok（静默，见 U24-F1）。"
+        }
+      ],
+      "consumers": [
+        "src/agent/runtime/AgentRuntime.ts（#initLoop 调用 createExitController；#shouldExit 调用 checkBeforeIteration；#callLLM 空响应时调用 checkAfterLLM；#processToolCalls 调用 checkAfterToolCalls）",
+        "src/agent/runtime/LoopContext.ts（exitController 字段类型）",
+        "src/agent/runtime/index.ts（./runtime 公开再导出 ExitController、createExitController 与类型）",
+        "宿主 ../Alembic/lib 与 ../Alembic/bin：无直接使用"
+      ],
+      "dependencies": [
+        "../context/ExplorationTracker.js（类型；运行时调用 tick、shouldExit、forceTerminal、phase、metrics、isGracefulExit、isHardExit）",
+        "../policies/Policy.js（StepState 类型）",
+        "./LoopContext.js（类型）"
+      ],
+      "failureHandling": "abort 优先级最高，阶段超时其次，两者都不触发摘要。token 超限时允许一次 grace（强制 SUMMARIZE），之后退出。策略层超时被归为 policy_stop，不进入超时分类（U24-F2）。策略层会话限制在阶段无 input 限额时被静默放行（U24-F1）。方法本身不记录诊断，全部由调用方负责。",
+      "testCoverage": "没有直接单元测试（rg 在 test/ 中找不到 ExitController 或 createExitController）。test/AgentRuntime.test.ts 与 test/agent-lifecycle.test.ts 经运行时间接覆盖 stage_timeout、iteration_exhausted、空响应重试。缺口：token_budget_exhausted 的 grace 分支、会话屏蔽包装、策略超时分类、checkAfterLLM 的 SUMMARIZE grace 计数（U24-F7）。",
+      "layerFit": "合适，位于 agent/runtime。但文件头和注释仍描述“逐步迁移”期的设计，且三个未接线方法与 AgentRuntime 内联逻辑重复，单一退出入口的目标只完成了一部分。",
+      "verdict": "needs-fix"
+    },
+    {
+      "path": "src/agent/runtime/HookSystem.ts",
+      "lines": 359,
+      "readCompletely": true,
+      "responsibility": "进程内执行钩子注册表：按优先级排序；once 在调用前领取，防止重入；emit 时依次 await 并支持 tool:execute:before 阻断；emitSync 只观察不等待。处理器出错时记录脱敏的 HookErrorDiagnostic，附加到 payload.processEvent.metadata.hookErrors 并打 warn 日志。registerDefaultHooks 把 llm:call:before、llm:call:after、agent:exit 桥接到 AgentEventBus。调用时机归 AgentRuntime；广播与请求回执归 AgentEventBus；工具准入与执行归 ToolExecutionPipeline。",
+      "interface": [
+        {
+          "name": "HookEvent / HookPayloadMap / HookHandler",
+          "kind": "type",
+          "contract": "12 个事件及其 payload 类型。其中 agent:exit、context:compact:before、context:compact:after、exploration:phase_transition、exploration:budget_warning 运行时从不发出（U24-F4）。"
+        },
+        {
+          "name": "HookErrorDiagnostic",
+          "kind": "type",
+          "contract": "{code:'HOOK_HANDLER_FAILED', event, hookId, message（已脱敏）, mode}"
+        },
+        {
+          "name": "HookSystem",
+          "kind": "class",
+          "contract": "on(event, handler, {priority=100, once}) 返回退订函数；once()；emit(event, payload): Promise<boolean>，按注册快照顺序 await，处理器抛错只记诊断不阻断，任一 tool:execute:before 处理器返回 false 即结果为 false，没有 abort 或超时；emitSync 不等待，Promise 拒绝经 observeSafely 记录；clear、hookCount、getDiagnostics 返回拷贝；clearDiagnostics。"
+        },
+        {
+          "name": "registerDefaultHooks",
+          "kind": "function",
+          "contract": "(hookSystem, agentId?, bus?)：bus 为空时直接返回；否则注册三条桥接，publish 到 llm:call:start、llm:call:end、step:completed。"
+        }
+      ],
+      "consumers": [
+        "src/agent/runtime/AgentRuntime.ts（构造时 new HookSystem 并调用 registerDefaultHooks；循环里 emitSync agent:iteration:*、llm:call:*、tool:execute:after、agent:finalize，以及 await emit tool:execute:before；公开 getter hookSystem）",
+        "src/agent/runtime/index.ts（./runtime 公开再导出）",
+        "src/agent/runtime/AgentRuntimeResponsibility.ts（event-bus seam 的 implementationRefs）",
+        "宿主 ../Alembic/lib 与 ../Alembic/bin：无使用；生产中唯一注册的钩子是 registerDefaultHooks 的总线桥接"
+      ],
+      "dependencies": [
+        "@alembic/core/logging（Logger）",
+        "#shared/observers.js（isThenable、observeSafely）",
+        "../utils/Redaction.js（redactDeveloperText）",
+        "./AgentRuntimeTypes.js（AgentProgressProcessEvent 类型）"
+      ],
+      "failureHandling": "处理器的同步异常与异步拒绝都会被隔离：记录脱敏诊断、附加到 processEvent、写 warn 日志；记录过程本身失败时也由 observeSafely 吞掉。tool:execute:before 处理器抛错时 fail-open（台账已登记为有意决定）。emit 不接受 AbortSignal，挂起的异步钩子会让循环停在这一步（外层 runOperation 仍会按期限返回）。hookErrors 累计在实例内，不进入运行的 DiagnosticsCollector。",
+      "testCoverage": "test/hook-system.test.ts 覆盖快照分发、once 并发与重入、PromiseLike 阻断、同步与异步错误诊断、脱敏后进入 process event；test/agent-lifecycle.test.ts 覆盖 agent:finalize 与阻断；test/llm-input-layering.test.ts、test/tool-resource-scope.test.ts 有使用。缺口：registerDefaultHooks 的桥接 payload、未发出事件的契约，均无测试。",
+      "layerFit": "合适，位于 agent/runtime，没有越层。HookEvent 列表与 AgentRuntime 实际发出的事件不一致，属于公开契约漂移。",
+      "verdict": "minor-issues"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U24-F1",
+      "file": "src/agent/runtime/ExitController.ts",
+      "line": 374,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "createExitController 在阶段无 maxSessionInputTokens 时静默放行所有含 'session' 的策略失败，策略层 maxSessionTokens 实际无人执行",
+      "evidence": "L370-382：`const stageSessionBudget = (ctx.budget?.maxSessionInputTokens as number) || 0; const hasStageSessionLimit = stageSessionBudget > 0; ... const validateDuring = hasStageSessionLimit ? boundValidate : (stepState) => { const result = boundValidate(stepState); if (!result.ok && typeof result.reason === 'string' && result.reason.includes('session')) { return { ok: true, action: 'continue' }; } return result; };` 这里改写结果时既不打日志也不写诊断。BudgetPolicy.validateDuring 的两条会话限制 reason 都含 'session'（BudgetPolicy.ts L84-101）。BudgetController 只声明了 maxSessionTokens 字段（BudgetController.ts L35），从不使用。",
+      "failureScenario": "声明式 profile `policies:[{type:'budget', maxSessionTokens:1000}]` 加 single 策略时，ctx.budget 取 policies.getBudget()，其中 maxSessionInputTokens=undefined，于是 hasStageSessionLimit=false。累计 input+output=1400 时，BudgetPolicy 返回 `session token limit (1000) reached`，被包装成 ok:true，循环继续消耗 token。BudgetController 也不检查 maxSessionTokens，所以这个总量上限在任何地方都没有执行，日志和诊断里也看不到它被跳过。已用 scratchpad 探针复现，checkBeforeIteration 返回 {action:'continue'}。另外，任何自定义 Policy 的 reason 文本只要含 'session'（例如 'session expired'），也会被同样吞掉；PolicyEngine 在首个失败处短路，排在它后面的策略也不再评估。",
+      "suggestedFix": "把判定改成结构化字段，不再做文本匹配：让 BudgetPolicy 返回 `code:'session_input_limit'|'session_total_limit'`；工厂分别按阶段的 maxSessionInputTokens 和 maxSessionTokens 判断是否放行对应 code，不再用单一的 input 预算统管两类限制。每次放行写一条 diagnostics warning（如 `policy_session_limit_bypassed`）并打 info 日志。若确认“会话预算只由阶段与 BudgetController 管理”是有意设计，应在 BudgetPolicy 或 AgentProfileCompiler 拒绝或告警策略层的 session 字段，不再静默接受。这会改变声明了策略层会话上限的 profile 的宿主可见行为（变为真正执行），但不改变公开导出名。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U24-F2",
+      "file": "src/agent/runtime/ExitController.ts",
+      "line": 177,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "策略层超时被归类为 policy_stop：不记 timedOutStages 和 cancelReason，finalize 仍会在超时后再发一次摘要请求",
+      "evidence": "L177-182：`return { action: 'exit', reason: isTokenIssue ? 'token_budget_exhausted' : 'policy_stop', needsSummary: true, detail: reasonStr || 'Policy stopped the run' };` BudgetPolicy 超时返回 `Budget: timeout (${timeoutMs}ms) exceeded`（BudgetPolicy.ts L75-80），以 loopStartTime 为起点计时。L52 注释写 `Effective timeout = min(stage budget, policy timeout)`，但工厂 L368、L386 只传了 `ctx.budget?.timeoutMs`。AgentRuntime.#shouldExit 只在 `signal.reason === 'stage_timeout'` 时调用 recordCancelReason 和 recordTimedOutStage（AgentRuntime.ts L868-875）；#getForcedSummarySuppression 只比较 ctx.budget.timeoutMs（L1935-1936）。",
+      "failureScenario": "阶段 budgetOverride.timeoutMs 大于策略 timeoutMs 时（例如宿主经 PolicyFactoryConfig 下调策略 timeoutMs，或阶段超时被 PipelineStrategy 放大，最多 1.8M），或 budgetOverride 未给 timeoutMs 时，策略超时先触发，ExitController 返回 policy_stop 且 needsSummary=true。#finalize 的超时抑制条件不成立，会再调用一次 produceForcedSummary（又一次 LLM 请求），结果中 timedOutStages=[]、cancelReason 为空。宿主 SessionExecutionBuilder 与 AgentRunProjections 按 timedOutStages 和 cancelReason 判定超时，会把这次运行当成正常完成。已用探针确认：策略超时 50ms、阶段 600s 时返回 policy_stop。当前内置 preset 的阶段超时都不大于策略超时，所以现有调用方不会触发。",
+      "suggestedFix": "在 checkBeforeIteration 中把策略结果按结构化 code 区分：BudgetPolicy 增加 `code:'timeout'`，ExitController 收到后返回 `reason:'stage_timeout', needsSummary:false`；或者让工厂真正把 effectiveTimeoutMs 设为 min(阶段超时, 策略超时)，在 policy 检查之前就命中 stage_timeout 分支。同时修正 L52 注释。这会改变宿主可见的超时分类（变为正确），不改变导出名。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U24-F3",
+      "file": "src/agent/runtime/DiagnosticsCollector.ts",
+      "line": 278,
+      "severity": "medium",
+      "category": "error-handling",
+      "title": "merge() 只归一化计数，不校验数组：外部畸形诊断会抛 TypeError 或写入垃圾条目",
+      "evidence": "L74 注释称 `opts / strategy 回执属于外部边界`，但 L278-313 直接迭代：`for (const warning of input.warnings || []) { this.warn(warning); }`、`for (const blockedTool of input.blockedTools || []) { this.recordBlockedTool(blockedTool.tool, blockedTool.reason); }`、`for (const toolset of input.stageToolsets || []) { this.recordStageToolset(toolset); }`（L151 `[...toolset.capabilities]`）。isDiagnostics（L46-48）只检查值是不是对象。公开入参 AgentRunContracts.execution.diagnostics、ReactLoopOpts.diagnostics 都是 `unknown`。",
+      "failureScenario": "已用探针确认：`from({warnings:{}})` 抛出 'object is not iterable'；`{blockedTools:[null]}` 抛出 'Cannot read properties of null'；`{stageToolsets:[{stage:'x'}]}` 抛出 'toolset.capabilities is not iterable'；`{warnings:['oops']}` 产生 `{0:'o',1:'o',2:'p',3:'s'}` 这样的 warning；`{timedOutStages:'abc'}` 产生 ['a','b','c']。AgentService preflight（L122）、AgentRuntime.#executeRun（L323）与 #initLoop（L663）都在 try 外或循环前调用 from()，这类异常会让整次运行在启动前失败，诊断聚合器反倒成了运行失败的原因。AgentRuntime L395 与 FanOutStrategy L146 merge 自定义策略返回的 result.diagnostics 时也会踩到。当前宿主没有传 execution.diagnostics，所以没有触发。",
+      "suggestedFix": "在 merge 中对每个数组字段先做 `Array.isArray` 检查，对元素做形状守卫（warning 需有 string code 和 message；blockedTool 需有 string tool；stageToolset 需有数组 capabilities 和 allowedToolIds；timedOutStages 的元素须为 string；toolCall 须有 string callId）。不合格的字段或元素跳过，并按 #readCount 的做法写一条 `diagnostics_invalid_entry` warning。这不改变公开面；对合法输入行为不变。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U24-F4",
+      "file": "src/agent/runtime/HookSystem.ts",
+      "line": 344,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "公开 HookEvent 中有 5 个事件运行时从不发出，agent:exit 到 step:completed 的默认桥接是死代码",
+      "evidence": "L26-33 与 L42、L57-60 声明了 'agent:exit'、'context:compact:before'、'context:compact:after'、'exploration:phase_transition'、'exploration:budget_warning'；L344-354 `hookSystem.on('agent:exit', (p) => { bus.publish('step:completed', ...) })`。在 src 中 rg 这些事件字符串，只命中 HookSystem.ts 本身；AgentRuntime 只 emit agent:iteration:*、llm:call:*、tool:execute:*、agent:finalize（L564、L603、L615、L1179、L1273、L1501、L1671、L2061）。AgentEvents.STEP_COMPLETED 因此永远不会被发布。",
+      "failureScenario": "外部代码经公开 getter `runtime.hookSystem.on('agent:exit', h)` 订阅退出原因，或订阅 `context:compact:after` 统计压缩，或经 AgentEventBus 订阅 `step:completed`。类型检查能通过，但处理器永远不会被调用，也没有任何告警，订阅方会误以为运行从未退出或从未压缩。ExitController 产出的退出 reason 本来正是 agent:exit 的 payload 来源，现在只进日志和诊断 warning。",
+      "suggestedFix": "二选一，取决于待定决定②（公开面收窄）。(a) 接线：在 AgentRuntime.#shouldExit 的 exit 分支和 #callLLM 返回 null 的退出点 emitSync('agent:exit', {reason, iteration, detail})，在压缩处 emit context:compact:*，在 tracker 阶段转换处 emit exploration:phase_transition；这会新增宿主可见事件。(b) 收窄：从 HookEvent 与 HookPayloadMap 删除未发出的事件，并删除 agent:exit 桥接；这属于公开类型变更。决定之前，至少在类型旁注明“当前未发出”。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U24-F5",
+      "file": "src/agent/runtime/DiagnosticsCollector.ts",
+      "line": 168,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "recordToolCallEnvelope 自 33ed20d 删除 LightweightRouter 后已无调用方，AgentDiagnostics.toolCalls 在生产中永远不会被填充",
+      "evidence": "L168-195 实现了 ToolDiagnosticsRecorder.recordToolCallEnvelope。在 src、test、../Alembic/lib 中 rg `recordToolCallEnvelope`，只命中定义和接口（src/tools/kernel/context.ts L90-99）。`git show 33ed20d` 显示唯一调用 `request.runtime?.diagnostics?.recordToolCallEnvelope(envelope, ...)` 随 LightweightRouter 一起被删除。runtimeBridge.ts L99 仍把 `diagnostics: loopCtx.diagnostics` 传入 ToolRuntimeCallContext，但 src/tools/runtime 中没有任何代码读取 context.diagnostics。",
+      "failureScenario": "按 AgentDiagnostics.toolCalls（ToolCallDiagnostic：status、durationMs、surface）排查单个工具调用的诊断时，字段始终缺失，只有从外部 seed merge 进来时才会出现。ToolRuntimeCallContext.diagnostics 端口看起来已经接线，实际是空通道，容易让人误以为工具层诊断已经收集。",
+      "suggestedFix": "依赖待定决定②（公开面收窄）。(a) 在 ToolRouter 完成 envelope 后调用 `context.diagnostics?.recordToolCallEnvelope(envelope, {surface, source})`，恢复数据；或 (b) 删除方法、ToolDiagnosticsRecorder 端口、ToolRuntimeCallContext.diagnostics 字段与 AgentDiagnostics.toolCalls。(b) 是公开面变更（DiagnosticsCollector 方法、kernel 类型）。宿主当前不读取 toolCalls，两种做法都不影响宿主生产行为。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U24-F6",
+      "file": "src/agent/runtime/ExitController.ts",
+      "line": 237,
+      "severity": "low",
+      "category": "duplication",
+      "title": "checkAfterAiError、checkAfterTextResponse、checkToolChoiceViolation 公开但未接线，与 AgentRuntime 内联实现语义已分叉；needsSummary 与 nudge 无消费者",
+      "evidence": "这三个方法（L237-264、L282-325、L329-356）在 src 中没有调用方，只有 checkBeforeIteration、checkAfterLLM、checkAfterToolCalls 被使用。AgentRuntime.#callLLM L1313-1333 内联实现了 toolChoice 违规处理，条件是 `ctx.tracker?.isGracefulExit || (toolChoice === 'none' && !allowToolCallsUnderForcedNone)`；ExitController.checkToolChoiceViolation 只看 `tracker.phase === 'SUMMARIZE' || isGracefulExit`，不考虑无 tracker 时的 toolChoice='none'，也不考虑 provider 是否允许。#handleAiError（L1342 起）也内联实现了熔断和连续两次错误的处理。在 src 中 rg `needsSummary`，除 ExitController 外没有消费者；#finalize 只根据 ctx.lastReply 决定是否摘要。r05-root-review 已登记这些“unused public compatibility methods”待 R09 消费者审查。",
+      "failureScenario": "公开文档说 ExitController 是“统一退出决策”的单一入口。下一个调用方（例如新的宿主循环）如果按这个说法改用 checkToolChoiceViolation，无 tracker 的 toolChoice='none' 违规就不会被拦截，DeepSeek 一类会忽略 toolChoice 的 provider 返回的工具调用会被执行。needsSummary=false 的 stage_timeout 与 true 的 tracker_exit 在运行时没有区别，字段语义名不副实。",
+      "suggestedFix": "依赖待定决定②（公开面收窄）。收窄时删除这三个方法以及 ExitSignal 的 needsSummary、nudge 字段和 'graceful_exit' 动作，属于公开类型变更。若保留，则让 AgentRuntime 的 #handleAiError 和 toolChoice 违规分支改为调用这些方法，并把 toolChoice 与 allowToolCallsUnderForcedNone 作为参数传入，消除两份实现。删除的方案不改变宿主生产行为。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U24-F7",
+      "file": "src/agent/runtime/ExitController.ts",
+      "line": 165,
+      "severity": "low",
+      "category": "test-gap",
+      "title": "ExitController 没有直接单元测试，token grace、会话屏蔽包装、策略超时分类与 SUMMARIZE 空响应 grace 均未覆盖",
+      "evidence": "在 test/ 中 rg `ExitController|createExitController|token_budget_exhausted|policy_stop` 无匹配。L165-175 的 token grace 分支（`this.#tracker.forceTerminal(reasonStr); return { action: 'continue', reason: 'token_budget_exhausted' ... }`）与 L374-382 的会话屏蔽包装都没有测试。L204-213 依赖 `(this.#tracker as unknown as { metrics?: { phaseRounds?: number } }).metrics?.phaseRounds`，而 ExplorationTracker 已有公开 getter `metrics`（ExplorationTracker.ts L643），这里的双重断言没有必要，tracker 字段改名时也不会在编译期报错。",
+      "failureScenario": "U24-F1 和 U24-F2 两个已确认的问题都在零覆盖的分支上，测试套件全绿也发现不了。若 ExplorationTracker 的 metrics 改名或 phaseRounds 语义变化，SUMMARIZE 空响应 grace 会退化为一律 exit，同样不会有测试失败。",
+      "suggestedFix": "新增 test/exit-controller.test.ts，用假 tracker 和假 policies 直接构造 ExitController，覆盖：abort 先于 timeout；timeout 先于 tracker；token grace 只给一次；无 stage session limit 时的屏蔽及其诊断；策略超时的分类；checkAfterLLM 在 SUMMARIZE 时 phaseRounds 0/1/2 的结果。把 L206 的断言改为直接读取 `this.#tracker.metrics.phaseRounds`。不改变公开面。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U24-F8",
+      "file": "src/agent/runtime/HookSystem.ts",
+      "line": 271,
+      "severity": "low",
+      "category": "observability",
+      "title": "tool:execute:before/after 钩子错误在 processEvent 已经发给宿主之后才附加到 metadata，宿主过程事件记录器看不到这些 hookErrors",
+      "evidence": "L271 `attachHookDiagnosticToProcessEvent(payload, diagnostic);` 直接改写 processEvent.metadata.hookErrors；processEvents.ts L4 的约定是“HookSystem 可以继续在发送前附加 hookErrors”。AgentRuntime 对 llm 事件先 emit 钩子再 #emitProcessProgress（L1179-1184、L1273-1281），符合约定；但对工具事件是先 `#emitProgress('tool_call', {processEvent: toolStartProcessEvent})` 和 `bus.publish(TOOL_CALL_START, ...)`（L1484-1498），再 `await this.#hookSystem.emit('tool:execute:before', {processEvent: toolStartProcessEvent})`（L1501）。tool:execute:after 同样在 L1646-1668 发送之后才在 L1671 emitSync。hookErrors 也从不进入运行的 DiagnosticsCollector。",
+      "failureScenario": "外部注册的 tool:execute:before 观察钩子抛错时，宿主 onProgress 记录器已经序列化了不含 hookErrors 的 tool_call 事件，开发者过程事件里看不到这次失败。若记录器保存的是对象引用，它会在发送之后被追加修改，对外快照不稳定。剩下的痕迹只有 Logger.warn 和 hookSystem.getDiagnostics()，而后者没有任何生产代码读取。当前生产中没有注册工具钩子，所以影响有限。",
+      "suggestedFix": "在 AgentRuntime 中把工具事件的 `#emitProgress` 和 `bus.publish` 移到对应钩子分发之后，与 llm 事件的顺序保持一致；或者在 HookSystem 的错误记录中额外接收一个可选的 DiagnosticsCollector，写入 `hook_handler_failed` warning，让它进入 AgentDiagnostics。前者改变宿主可见事件的先后顺序（tool_call 事件会晚于钩子），需与宿主确认；后者只新增诊断条目。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U24-F9",
+      "file": "src/agent/runtime/DiagnosticsCollector.ts",
+      "line": 142,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "recordGateFailure 自动降级的动作集合与 PipelineStrategy 的降级类定义不一致（漏掉 degraded_budget_exhausted）",
+      "evidence": "L142 `if (action === 'degrade' || action === 'degraded_no_findings') { this.markDegraded(); }`；PipelineStrategy.ts L808-813 把 `gateResult.action === 'degrade' || gateResult.action.startsWith('degraded_')` 都当作降级终态，L642 产生 'degraded_budget_exhausted'。",
+      "failureScenario": "现有 PipelineStrategy 在每个降级点都显式调用 markDegraded()（L531、L575、L614、L649），所以当前结果正确。但 recordGateFailure 暗示自己负责降级标记，新调用方（例如 AgentRunCoordinator 的 gate 投影，或另一个策略）若只调用 recordGateFailure(stage, 'degraded_budget_exhausted') 而不显式标记，diagnostics.degraded 会保持 false。宿主 AgentRunProjections L251 与 jobs.ts L872 按 diagnostics.degraded 判定降级，会把这次运行显示为未降级。",
+      "suggestedFix": "把判定改为 `action === 'degrade' || action.startsWith('degraded_')`，与 PipelineStrategy 使用同一谓词；更好的做法是把该谓词提成共享函数（例如 isDegradeGateAction），由两处共同引用。不改变公开面；对现有调用方结果不变。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U24-F10",
+      "file": "src/agent/runtime/ExitController.ts",
+      "line": 4,
+      "severity": "low",
+      "category": "doc-drift",
+      "title": "ExitController 文件头与配置注释描述的是已不存在的迁移期设计",
+      "evidence": "L4-16：`合并散落在 AgentRuntime 各处的 13 条退出路径为单一检查点`、`向后兼容：AgentRuntime 可逐步迁移到 ExitController`、`@module core/ExitController`；L52 `Effective timeout = min(stage budget, policy timeout)`；L109、L119、L130、L153 的优先级标注依次为 P0、P2、P1、P3，与实际执行顺序（abort、timeout、tracker、policy）不对应。实际上 AI 错误、toolChoice 违规、文本终答这几条退出路径仍由 AgentRuntime 内联处理（见 U24-F6），工厂只传入阶段超时（见 U24-F2）。",
+      "failureScenario": "维护者按文件头的说法认为所有退出路径都已集中，修改退出逻辑时只改 ExitController，结果 AI 错误和 toolChoice 违规路径没有跟着变。也会有人按 L52 的说法以为策略超时已计入 effectiveTimeoutMs。",
+      "suggestedFix": "改写文件头：写明实际接线的三个检查点、仍由 AgentRuntime 内联处理的路径，模块路径改为 agent/runtime/ExitController。L52 改为“阶段超时；策略超时经 validateDuring 处理”，或在修复 U24-F2 后保持 min 的语义。优先级标注按执行顺序重新编号。只改注释，不影响公开面。",
+      "confidence": "high",
+      "scope": "local"
+    }
+  ],
+  "crossFileNotes": [
+    "退出逻辑分在三处：ExitController（迭代前检查、空响应、工具轮上限）、AgentRuntime 内联（#handleAiError 的熔断与连续两次错误、toolChoice 违规、#processTextResponse 的终答）、ExplorationTracker.shouldExit（tracker 自己的 grace 与硬上限）。ExitController 返回的 needsSummary 没有被使用，#finalize 是否做摘要只取决于 ctx.lastReply 加 #getForcedSummarySuppression，所以“是否摘要”的决定实际由 finalize 的抑制清单承担。建议在决定②之后二选一：让 ExitSignal 真正驱动 finalize，或者删除这些字段。",
+    "会话预算有三个执行者，规则互不一致：BudgetPolicy.validateDuring（策略层字段）、createExitController 的屏蔽包装（只看阶段的 maxSessionInputTokens）、BudgetController（只执行阶段的 maxSessionInputTokens 预检，maxSessionTokens 字段收下后不用）。insightPreset 的注释写明“Session token 限制由 BudgetController 统一管理”，但 BudgetPolicy 与 AgentProfileCompiler 仍接受 session 字段。建议定下唯一的执行者（见 U24-F1）。",
+    "DiagnosticsCollector 的“isEmpty() 后再 merge(result.diagnostics)”是一种身份启发式（AgentRuntime L394、FanOutStrategy L145），用来避免同一收集器的快照被重复合并。如果调用方传入的是已有内容的 seed（例如 AgentService 的 execution.diagnostics 快照），而自定义策略返回的是另一份独立诊断，这份结果会被丢弃。更稳妥的做法是给收集器加 id 或 generation，merge 时按来源去重。",
+    "HookSystem.#hookErrors 按实例累计，从不进入运行级的 AgentDiagnostics；运行时会经 config.hookSystem 这条未类型化的隐式通道（AgentRuntime L243 的 `(config as { hookSystem?: HookSystem }).hookSystem`）注入共享 HookSystem。若多个 runtime 共享同一个 HookSystem，registerDefaultHooks 会为每个 runtime 重复注册总线桥接，每次 llm 事件会按多个 agentId 各发布一次。目前没有调用方使用这条通道，建议在决定②时一并删除，或改为显式类型化的配置项。",
+    "ToolRuntimeCallContext.diagnostics（src/tools/kernel/context.ts L161）与 runtimeBridge L99 的接线，在 LightweightRouter 删除后已是空通道，应与 U24-F5 一起处理（tools 层单元）。",
+    "ExitController.checkAfterLLM 与 checkToolChoiceViolation 把终结阶段写死为 'SUMMARIZE'。当前所有 ExplorationStrategies 的最后阶段都是 SUMMARIZE，所以结果正确；但 ExplorationTracker 自己用 phases 的最后一项判定终结阶段。若将来新增终结阶段名不同的策略，两边会不一致。建议让 tracker 暴露 isTerminalPhase 供这里使用。"
+  ]
+}

@@ -1,0 +1,297 @@
+import type { ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
+
+export type PluginToolSurfaceOwner = 'codex-local' | 'plugin-embedded-core';
+
+export type PluginToolHandlerOwner =
+  | 'HostMcpServer.local'
+  | 'McpServer.host-agent-bootstrap'
+  | 'McpServer.host-agent-dimension-completion'
+  | 'McpServer.host-agent-evolution'
+  | 'McpServer.host-agent-rescan'
+  | 'McpServer.agent-public-tools'
+  | 'McpServer.knowledge-consolidation'
+  | 'McpServer.tool-router'
+  | 'McpServer.knowledge-admin';
+
+export interface PluginToolGatewayStaticMapping {
+  action: string;
+  resource: string;
+}
+
+export interface PluginToolGatewayMappingEntry {
+  action?: string;
+  resource?: string;
+  resolver?: (args: Record<string, unknown>) => PluginToolGatewayStaticMapping | null;
+}
+
+export interface PluginToolSurfaceEntry {
+  annotations: ToolAnnotations;
+  gateway: PluginToolGatewayMappingEntry | null;
+  handlerOwner: PluginToolHandlerOwner;
+  name: string;
+  owner: PluginToolSurfaceOwner;
+  schema: string;
+}
+
+type ToolLike = {
+  annotations?: ToolAnnotations;
+  name: string;
+};
+
+function readOnlyTool(title: string): ToolAnnotations {
+  return {
+    title,
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  };
+}
+
+function localWriteTool(title: string, idempotentHint = false): ToolAnnotations {
+  return {
+    title,
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint,
+    openWorldHint: false,
+  };
+}
+
+function aiBackedWriteTool(title: string): ToolAnnotations {
+  return {
+    title,
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: false,
+    openWorldHint: true,
+  };
+}
+
+function destructiveTool(title: string, idempotentHint = false): ToolAnnotations {
+  return {
+    title,
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint,
+    openWorldHint: false,
+  };
+}
+
+function catalogEntry(entry: PluginToolSurfaceEntry): PluginToolSurfaceEntry {
+  return entry;
+}
+
+// Plugin-visible tool metadata lives here so annotations, gateway mappings, and
+// handler ownership cannot drift across the list and router.
+export const PLUGIN_TOOL_SURFACE_CATALOG = {
+  // MTC-4: merged alembic_health + alembic_mcp_status + alembic_codex_diagnostics.
+  // Listed once and handled by the request-scoped Host server.
+  alembic_status: catalogEntry({
+    name: 'alembic_status',
+    owner: 'codex-local',
+    handlerOwner: 'HostMcpServer.local',
+    schema: 'StatusInput',
+    annotations: readOnlyTool('Check Alembic Status'),
+    gateway: null,
+  }),
+  alembic_init: catalogEntry({
+    name: 'alembic_init',
+    owner: 'codex-local',
+    handlerOwner: 'HostMcpServer.local',
+    schema: 'CodexInitInput',
+    annotations: localWriteTool('Initialize Alembic Codex Workspace', true),
+    gateway: null,
+  }),
+  // MTC-7: alembic_mcp_bootstrap_job + alembic_mcp_rescan_job + alembic_codex_job
+  // merged into the single alembic_job route (op=bootstrap/rescan/status). It can
+  // start jobs (op=bootstrap/rescan), so it keeps the AI-backed write annotation.
+  alembic_job: catalogEntry({
+    name: 'alembic_job',
+    owner: 'codex-local',
+    handlerOwner: 'HostMcpServer.local',
+    schema: 'CodexJobInput',
+    annotations: aiBackedWriteTool('Run Or Read Recoverable Alembic Job'),
+    gateway: null,
+  }),
+  // MTC-7: alembic_codex_stop + alembic_codex_cleanup merged into the single
+  // alembic_runtime route (action=stop/cleanup). cleanup can delete runtime
+  // state, so the merged tool keeps the destructive annotation.
+  alembic_runtime: catalogEntry({
+    name: 'alembic_runtime',
+    owner: 'codex-local',
+    handlerOwner: 'HostMcpServer.local',
+    schema: 'CodexRuntimeInput',
+    annotations: destructiveTool('Control Alembic Daemon Runtime'),
+    gateway: null,
+  }),
+  alembic_recipe_map: catalogEntry({
+    name: 'alembic_recipe_map',
+    owner: 'plugin-embedded-core',
+    handlerOwner: 'McpServer.tool-router',
+    schema: 'RecipeMapInput',
+    annotations: readOnlyTool('Map Alembic Recipes Onto ProjectContext'),
+    gateway: null,
+  }),
+  alembic_search: catalogEntry({
+    name: 'alembic_search',
+    owner: 'plugin-embedded-core',
+    handlerOwner: 'McpServer.tool-router',
+    schema: 'SearchInput',
+    annotations: readOnlyTool('Search Or Expand Alembic Knowledge'),
+    gateway: null,
+  }),
+  alembic_graph: catalogEntry({
+    name: 'alembic_graph',
+    owner: 'plugin-embedded-core',
+    handlerOwner: 'McpServer.tool-router',
+    schema: 'GraphInput',
+    annotations: readOnlyTool('Query Alembic Project Graph'),
+    gateway: null,
+  }),
+  alembic_plan: catalogEntry({
+    name: 'alembic_plan',
+    owner: 'plugin-embedded-core',
+    handlerOwner: 'McpServer.tool-router',
+    schema: 'PlanInput',
+    annotations: aiBackedWriteTool('Draft Or Confirm Stateless Alembic Plan Selection'),
+    gateway: null,
+  }),
+  alembic_submit_knowledge: catalogEntry({
+    name: 'alembic_submit_knowledge',
+    owner: 'plugin-embedded-core',
+    handlerOwner: 'McpServer.tool-router',
+    schema: 'SubmitKnowledgeInput',
+    annotations: aiBackedWriteTool('Submit Alembic Knowledge Candidate'),
+    gateway: { action: 'knowledge:create', resource: 'knowledge' },
+  }),
+  alembic_project_skill: catalogEntry({
+    name: 'alembic_project_skill',
+    owner: 'plugin-embedded-core',
+    handlerOwner: 'McpServer.tool-router',
+    schema: 'ProjectSkillInput',
+    annotations: localWriteTool('Deliver Alembic Project Skills To Host Runtime'),
+    gateway: {
+      resolver: (args: Record<string, unknown>) =>
+        (
+          ({
+            create: { action: 'create:skills', resource: 'skills' },
+            update: { action: 'update:skills', resource: 'skills' },
+            delete: { action: 'delete:skills', resource: 'skills' },
+            export: { action: 'update:skills', resource: 'skills' },
+          }) as Record<string, PluginToolGatewayStaticMapping>
+        )[args?.operation as string] || null,
+    },
+  }),
+  alembic_bootstrap: catalogEntry({
+    name: 'alembic_bootstrap',
+    owner: 'plugin-embedded-core',
+    handlerOwner: 'McpServer.host-agent-bootstrap',
+    schema: 'GenerateInput',
+    annotations: aiBackedWriteTool('Run Codex Host-Agent Bootstrap'),
+    gateway: null,
+  }),
+  alembic_rescan: catalogEntry({
+    name: 'alembic_rescan',
+    owner: 'plugin-embedded-core',
+    handlerOwner: 'McpServer.host-agent-rescan',
+    schema: 'RescanInput',
+    annotations: aiBackedWriteTool('Run Codex Host-Agent Rescan'),
+    gateway: { action: 'knowledge:bootstrap', resource: 'knowledge' },
+  }),
+  alembic_evolve: catalogEntry({
+    name: 'alembic_evolve',
+    owner: 'plugin-embedded-core',
+    handlerOwner: 'McpServer.host-agent-evolution',
+    schema: 'EvolveInput',
+    annotations: destructiveTool('Apply Alembic Evolution Decision'),
+    gateway: { action: 'knowledge:evolve', resource: 'knowledge' },
+  }),
+  alembic_consolidate: catalogEntry({
+    name: 'alembic_consolidate',
+    owner: 'plugin-embedded-core',
+    handlerOwner: 'McpServer.knowledge-consolidation',
+    schema: 'ConsolidateInput',
+    annotations: localWriteTool('Review Alembic Consolidation Decision'),
+    gateway: { action: 'knowledge:consolidate', resource: 'knowledge' },
+  }),
+  alembic_dimension_complete: catalogEntry({
+    name: 'alembic_dimension_complete',
+    owner: 'plugin-embedded-core',
+    handlerOwner: 'McpServer.host-agent-dimension-completion',
+    schema: 'DimensionCompleteInput',
+    annotations: localWriteTool('Complete Alembic Dimension Analysis'),
+    gateway: { action: 'knowledge:bootstrap', resource: 'knowledge' },
+  }),
+  alembic_prime: catalogEntry({
+    name: 'alembic_prime',
+    owner: 'plugin-embedded-core',
+    handlerOwner: 'McpServer.agent-public-tools',
+    schema: 'PrimeInput',
+    annotations: readOnlyTool('Prime Agent Knowledge Context'),
+    gateway: null,
+  }),
+  // MTC-7: merged the former split work lifecycle into the phase-routed alembic_work
+  // tool (still a local write surface).
+  alembic_work: catalogEntry({
+    name: 'alembic_work',
+    owner: 'plugin-embedded-core',
+    handlerOwner: 'McpServer.agent-public-tools',
+    schema: 'WorkInput',
+    annotations: localWriteTool('Track Agent Work (start/finish)'),
+    gateway: null,
+  }),
+  alembic_code_guard: catalogEntry({
+    name: 'alembic_code_guard',
+    owner: 'plugin-embedded-core',
+    handlerOwner: 'McpServer.agent-public-tools',
+    schema: 'CodeGuardInput',
+    annotations: localWriteTool('Run Scoped Agent Code Guard'),
+    gateway: null,
+  }),
+  alembic_knowledge_lifecycle: catalogEntry({
+    name: 'alembic_knowledge_lifecycle',
+    owner: 'plugin-embedded-core',
+    handlerOwner: 'McpServer.knowledge-admin',
+    schema: 'KnowledgeLifecycleInput',
+    annotations: localWriteTool('Request Alembic Knowledge Reactivation'),
+    gateway: { action: 'knowledge:update', resource: 'knowledge' },
+  }),
+} as const satisfies Record<string, PluginToolSurfaceEntry>;
+
+export const TOOL_GATEWAY_MAP = Object.fromEntries(
+  Object.entries(PLUGIN_TOOL_SURFACE_CATALOG)
+    .filter(([, entry]) => entry.gateway)
+    .map(([name, entry]) => [name, entry.gateway])
+) as Record<string, PluginToolGatewayMappingEntry>;
+
+export function getPluginToolSurfaceEntry(name: string): PluginToolSurfaceEntry | null {
+  return (PLUGIN_TOOL_SURFACE_CATALOG as Record<string, PluginToolSurfaceEntry>)[name] ?? null;
+}
+
+export function getPluginToolAnnotations(name: string): ToolAnnotations | null {
+  return getPluginToolSurfaceEntry(name)?.annotations ?? null;
+}
+
+export function withPluginToolAnnotations<T extends ToolLike>(
+  tool: T
+): T & { annotations?: ToolAnnotations } {
+  const annotations = getPluginToolAnnotations(tool.name);
+  if (!annotations) {
+    return tool;
+  }
+  return {
+    ...tool,
+    annotations: {
+      ...annotations,
+      ...tool.annotations,
+    },
+  };
+}
+
+export function listPluginToolSurfaceCatalog(): PluginToolSurfaceEntry[] {
+  return Object.values(PLUGIN_TOOL_SURFACE_CATALOG).map((entry) => ({
+    ...entry,
+    annotations: { ...entry.annotations },
+  }));
+}

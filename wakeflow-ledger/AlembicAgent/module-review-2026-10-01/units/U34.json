@@ -1,0 +1,399 @@
+{
+  "unitId": "U34",
+  "moduleSummary": "U34 覆盖 agent/context 下的对话持久化（ConversationStore）、探索阶段状态机编排器（ExplorationTracker）与 context 子路径 barrel（index.ts）。ExplorationTracker 是生产主路径（宿主 DimensionRuntimeBuilder analyst 维度、PipelineStrategy 阶段、Scan 管线）上的阶段机，核心问题集中在文本轮：同一文本轮可连跳两个阶段（VERIFY 被零轮跳过，已探针复现）、文本触发的非终结转换吞掉转换 nudge（已探针复现）、终结阶段文本 nudge 与 NudgeGenerator 三处重复且 analyst 版缺少 note_finding 约束、scan PRODUCE 文本轮无 nudge 无日志、rollbackTick 在同 tick 转换后使 phaseRounds 变负。ConversationStore 生产上只被宿主 POST /api/v1/ai/chat 用 create/load/append：按创建顺序淘汰会删除仍活跃对话的历史文件、索引损坏或解析失败会被静默重置并永久丢失全部条目、客户端提供的未知 conversationId 会生成永不清理的孤儿文件、多个 catch 静默吞错；summarize 截断提示词会丢失未摘要的消息，但 summarize/list/delete/cleanup 在生产中无调用方。index.ts 是纯 barrel，健康。",
+  "files": [
+    {
+      "path": "src/agent/context/ConversationStore.ts",
+      "readCompletely": true,
+      "lines": 509,
+      "responsibility": "拥有对话 JSONL 文件（.asd/conversations/{id}.jsonl 或 WriteZone runtime/conversations）与 index.json 元数据索引的读写、按 token 预算裁剪历史（保留摘要+最新消息+截断标记）、可选的 AI 摘要压缩与过期清理。不拥有 AI 调用策略、对话语义、宿主 HTTP 会话与上下文窗口压缩（ContextWindow）。",
+      "interface": [
+        {
+          "name": "ConversationStore",
+          "kind": "class（具名导出 + default 导出）",
+          "contract": "constructor(projectRoot: string, wz?: WriteZone)：目录取 wz.runtime('conversations') 或 projectRoot/.asd/conversations，构造时调用 pathGuard.assertProjectWriteSafe，不安全时同步抛 Error（宿主 try/catch 静默降级）。"
+        },
+        {
+          "name": "ConversationStore#create",
+          "kind": "method",
+          "contract": "create({category='user', title=''}) → string(UUID)。头插索引；索引超过 100 条时按数组尾部（最早创建）截断并删除对应 JSONL。写索引失败只记 warn，不抛错。"
+        },
+        {
+          "name": "ConversationStore#append",
+          "kind": "method",
+          "contract": "append(id, {role, content}) → void。追加一行 {role,content,ts}；索引中找到条目时更新 updatedAt/messageCount/空标题；id 非法或 IO 失败只记 warn，不抛错；id 不在索引中时仍写文件但不登记（孤儿）。"
+        },
+        {
+          "name": "ConversationStore#load",
+          "kind": "method",
+          "contract": "load(id, {tokenBudget=12000}) → Array<{role, content}>。逐行校验 JSON 形状，丢弃无效行（汇总 warn）；超预算时保留 [对话摘要] 首条（若放得下）+ 最新消息，必要时截断最新一条，插入 role=system 的 [上下文截断] 标记；Infinity 不裁剪；任何异常静默返回 []。"
+        },
+        {
+          "name": "ConversationStore#list",
+          "kind": "method",
+          "contract": "list({category?, limit=20}) → ConversationEntry[]，按索引顺序（创建时间倒序），索引损坏时返回 []。"
+        },
+        {
+          "name": "ConversationStore#delete",
+          "kind": "method",
+          "contract": "delete(id) → void。删除文件（失败静默）并从索引移除。"
+        },
+        {
+          "name": "ConversationStore#summarize",
+          "kind": "async method",
+          "contract": "summarize(id, {aiProvider}) → Promise<boolean>。消息不少于 6 条时把除最后 4 条外的消息（提示词截到前 4000 字符）交给 aiProvider.chat 生成摘要；生成期间文件变化则放弃（info 日志）；成功后重写文件为 [摘要, 最近 4 条] 并更新索引；失败记 warn 返回 false，不抛错，无取消参数。"
+        },
+        {
+          "name": "ConversationStore#cleanup",
+          "kind": "method",
+          "contract": "cleanup({maxAgeDays=30, category?}) → {deleted:number}。按 updatedAt 删除过期条目及文件；updatedAt 无法解析时永远保留。"
+        },
+        {
+          "name": "ConversationStore#estimateTokens",
+          "kind": "method",
+          "contract": "estimateTokens(text) → number，委托 shared/tokenUtils.estimateTokens（CJK 0.5 token/字符，其余 0.25）。"
+        }
+      ],
+      "consumers": [
+        "src/agent/context/index.ts（具名再导出，构成 @alembic/agent/context 子路径公开面）",
+        "src/index.ts（根 facade export * 再导出）",
+        "src/agent/memory/MemoryCoordinator.ts（结构化 ConversationStoreLike 端口 conversationLog + onConversationUpdated 自动摘要；生产中无人注入 conversationLog，onConversationUpdated 无调用方）",
+        "../Alembic/lib/http/routes/ai.ts:512-556（POST /api/v1/ai/chat：new ConversationStore(dataRoot) 后 create/load/append 持久化 Dashboard 对话；不传 WriteZone）"
+      ],
+      "dependencies": [
+        "node:crypto / node:fs / node:path",
+        "@alembic/core/io（WriteZone 类型、pathGuard）",
+        "@alembic/core/logging（Logger）",
+        "#shared/observers.js（observeSafely）",
+        "src/shared/tokenUtils.ts（estimateTokens、truncateToTokenBudget）"
+      ],
+      "failureHandling": "设计为“静默降级”：append/summarize/#saveIndex 捕获错误记 warn；load、#loadIndex（JSON 解析失败）、#deleteConversationFile 用空 catch 完全无日志地返回 []/忽略；构造函数 pathGuard 失败同步抛出。summarize 用“生成后重读比较”防止覆盖并发追加（同进程同步写下有效），无取消/超时参数，aiProvider 的超时由调用方负责。所有写入为非原子 writeFileSync/appendFileSync，崩溃中途会留下截断的 index.json。",
+      "testCoverage": "test/memory-context.test.ts 的 describe('ConversationStore')（963-1022：路径逃逸 id、摘要期间并发追加不被覆盖、索引持久化与无效 JSONL 行过滤）及 1274-1320（WriteZone 读写同一 data zone、畸形 JSON 形状、畸形索引形状恢复、0/1/20/60 预算下含截断标记不超预算）；test/entrypoint-effects.test.ts:166（只写入 projectRoot/.asd）。本机 memory-context 因 better-sqlite3 ABI 有环境性失败。缺口：无 MAX_CONVERSATIONS 淘汰（活跃对话被淘汰）用例；索引 JSON 解析失败（截断写）后旧条目丢失与孤儿文件无用例（现有用例反而断言重置后只剩新条目）；append 未知 id 无用例；summarize 超过 4000 字符的提示词截断无用例；cleanup 无用例。",
+      "layerFit": "放在 agent/context 偏离职责：它实际是宿主 Dashboard HTTP 对话的文件持久化（JSONL+索引、淘汰、清理），唯一生产消费者是宿主路由，Agent 运行时本身不读它（MemoryCoordinator 端口未接线）。按仓库规则持久化归 Core 或宿主，是否迁移属跨仓边界决定；分层 lint 上合法（只依赖 shared 与 @alembic/core 子路径）。",
+      "verdict": "needs-fix"
+    },
+    {
+      "path": "src/agent/context/ExplorationTracker.ts",
+      "readCompletely": true,
+      "lines": 812,
+      "responsibility": "系统源（source=system）Agent 循环的探索生命周期编排器：持有阶段状态机（策略 phases/transitions）、轮次/提交/证据/发现计数、graceful exit 与硬上限、文本轮的终结判定与 nudge，并把信号检测、nudge 文本、计划跟踪委托给 SignalDetector/NudgeGenerator/PlanTracker。不拥有推理链数据（ActiveContext）、上下文压缩（ContextWindow）、工具执行与预算策略（BudgetController/ExitController 只调用它）。",
+      "interface": [
+        {
+          "name": "ExplorationTracker",
+          "kind": "class（具名导出 + default 导出）",
+          "contract": "constructor(strategy: ExplorationStrategy, budget: BudgetInput)：默认 maxIterations=24/searchBudget=18/searchBudgetGrace=10/maxSubmits=10/softSubmitLimit=8/idleRoundsToExit=3，pipelineType 显式传入优先，否则按 strategy.name 推断（非 analyst/producer 一律 bootstrap）；signalBus 可选。不抛错。"
+        },
+        {
+          "name": "ExplorationTracker.resolve",
+          "kind": "static method",
+          "contract": "resolve({source, strategy, dimensionMeta}, budget) → ExplorationTracker | null。source!=='system' 返回 null；strategy 'analyst'/'producer' 取内置策略，其余任意值（含拼写错误）静默落到 createGenerateStrategy(dimensionMeta.outputType==='skill')。"
+        },
+        {
+          "name": "tick / rollbackTick",
+          "kind": "method",
+          "contract": "tick() 递增 iteration/phaseRounds 并标记 ticked；rollbackTick() 仅在 ticked 时把两者各减 1（不感知 tick 后发生的阶段转换）。"
+        },
+        {
+          "name": "shouldExit",
+          "kind": "method",
+          "contract": "() → boolean。scan 终结阶段立即 true；终结阶段 phaseRounds>=3 true；iteration>=maxIterations+2 true；iteration>=maxIterations 且非终结时强制转入终结阶段并进入 graceful exit 返回 false。退出时若有 signalBus 发 exit 信号。"
+        },
+        {
+          "name": "getNudge / getPhaseContext / getToolChoice",
+          "kind": "method",
+          "contract": "getNudge(trace) → nudge|null（终结与 RECORD 阶段 null，否则委托 NudgeGenerator，再委托 PlanTracker 规划 nudge）；getPhaseContext() → 系统提示尾部状态行；getToolChoice() → graceful exit 时 'none'，否则策略决定 'required'|'auto'|'none'。"
+        },
+        {
+          "name": "recordToolCall",
+          "kind": "method",
+          "contract": "(toolName, args, result) → {isNew}。totalToolCalls 恒 +1；observation 失败只 debug 日志并返回 isNew=false；成功时计证据调用、信号新颖性、搜索轮标记、持久化提交数、note_finding 计数（verified/深度槽）。"
+        },
+        {
+          "name": "endRound",
+          "kind": "method",
+          "contract": "({hasNewInfo, submitCount, toolNames, skipped}) → {type:'phase_transition', text}|null。更新轮次级指标，检查 metrics 驱动的下一阶段转换；发生转换时返回转换 nudge（scan 进入终结阶段时返回 null）。skipped=true 直接返回 null。"
+        },
+        {
+          "name": "onTextResponse",
+          "kind": "method",
+          "contract": "(text) → {isFinalAnswer, needsDigestNudge, shouldContinue, nudge}。先检查文本驱动转换；终结阶段未转换→最终答案；刚转入终结阶段→按管线返回摘要 nudge（scan 直接最终答案）；非终结阶段按 EXPLORE/VERIFY/PRODUCE/RECORD 返回继续或 nudge；返回值不含“本轮是否发生转换”。"
+        },
+        {
+          "name": "forceTerminal",
+          "kind": "method",
+          "contract": "(reason) → void。非终结时强制转入终结阶段并进入 graceful exit（token 预算宽限使用）。"
+        },
+        {
+          "name": "noteLedgerStats / recordTruncatedCalls / updatePlanProgress / getPlanProgress / getQualityMetrics",
+          "kind": "method",
+          "contract": "台账 distinctFiles 写入（RECORD 配额钳制）；截断工具调用告警；计划进度委托 PlanTracker（enablePlanning=false 时 updatePlanProgress 为空操作）。"
+        },
+        {
+          "name": "isGracefulExit / isHardExit / phase / iteration / totalSubmits / strategyName / submitToolName / pipelineType / metrics / getMetrics",
+          "kind": "getter / method",
+          "contract": "只读状态投影；getMetrics 返回不含 Set 的计数快照（不含 searchRoundsInPhase/consecutiveIdleRounds/roundsSinceSubmit/ledgerDistinctFiles）。"
+        }
+      ],
+      "consumers": [
+        "src/agent/service/SystemRunContextFactory.ts:49（createSystemContext 用 resolve 建 tracker，ScanAgentRun 传 analyst）",
+        "src/agent/strategies/PipelineStrategy.ts:1244-1290（#resolveStageTracker 为后续阶段按 produce→producer、其余→analyst 重建 tracker，透传 pipelineType/submitToolName；strict 生产上下文返回 null）",
+        "src/agent/runtime/ExitController.ts:100-169（tick/shouldExit/forceTerminal/isGracefulExit/isHardExit）",
+        "src/agent/runtime/AgentRuntime.ts:915-972,1297,1364,1424,1700-1900（getNudge/getToolChoice/getPhaseContext/rollbackTick/recordTruncatedCalls/updatePlanProgress/endRound/onTextResponse）",
+        "src/agent/runtime/toolPipeline/observations.ts:40-84（noteLedgerStats/recordToolCall）",
+        "src/agent/runtime/LLMInputAssembly.ts:441（getPlanProgress）",
+        "src/agent/runtime/BudgetController.ts / LoopContext.ts / SystemRunContext.ts（类型引用）",
+        "src/agent/context/index.ts（公开再导出）",
+        "../Alembic/lib/recipe-pipeline/generate/execution/DimensionRuntimeBuilder.ts:272（宿主 bootstrap 维度 analyst tracker：resolve({source:'system', strategy:'analyst'}, computedBudget)）"
+      ],
+      "dependencies": [
+        "src/agent/utils/toolOutcomes.ts（readToolObservation、isPersistedSubmission）",
+        "@alembic/core/events（SignalBus 类型）",
+        "@alembic/core/logging（Logger）",
+        "#shared/observers.js（observeSafely）",
+        "src/tools/runtime/registry.ts（DEPTH_SLOT_KEYS；agent→tools 合法）",
+        "./exploration/ExplorationStrategies.ts、NudgeGenerator.ts、PlanTracker.ts、SignalDetector.ts"
+      ],
+      "failureHandling": "纯内存状态机，不做 IO，不抛错。失败工具结果只计 totalToolCalls 并 debug 日志，不计证据/新颖性。取消与超时由 ExitController/AgentRuntime 负责；本类只提供 rollbackTick（AI 失败/空响应时撤销计数）与 forceTerminal（token 宽限）。阶段转换有 info 日志与可选 SignalBus 信号（SignalBus 内部已吞监听器异常）。文本轮的短路分支（scan PRODUCE 无 nudge、文本转换吞转换 nudge）没有诊断事件。",
+      "testCoverage": "test/ExplorationStrategies.test.ts（提交计数只认持久化回执、SCAN→EXPLORE、无证据时文本不能离开 EXPLORE、证据后推进、发现收敛、producer 目标覆盖与完成文本、失败批读不计新颖、终结阶段 2 轮宽限等）；test/agent-lifecycle.test.ts、test/llm-input-layering.test.ts、test/llm-input-correctness.test.ts、test/ActiveContext.test.ts、test/runtime-efficiency.test.ts 经运行时覆盖。缺口：没有“一个文本轮内 endRound 转换后 onTextResponse 再次转换”（VERIFY 被跳过）用例；没有文本触发 EXPLORE→VERIFY 后 nudge 为空的用例；没有 scan PRODUCE 文本轮行为用例；没有 shouldExit/forceTerminal 后 rollbackTick 的 phaseRounds 用例；signalBus 与 endRound(skipped) 无覆盖；VERIFY 保留只断言 phases 数组字面量（test 888-890）。",
+      "layerFit": "放在 agent/context 可以接受但命名偏差：它是运行时循环控制器（阶段机+退出控制），与 runtime/ExitController、BudgetController 协作更紧，而不是“上下文”。分层依赖合法。终结阶段 nudge 文本在本类、NudgeGenerator、AgentRuntime 三处各写一份，文本生成职责未完全委托给 NudgeGenerator。",
+      "verdict": "needs-fix"
+    },
+    {
+      "path": "src/agent/context/index.ts",
+      "readCompletely": true,
+      "lines": 19,
+      "responsibility": "@alembic/agent/context 子路径 barrel：具名再导出 ContextWindow/limitToolResult、ConversationStore、ExplorationTracker、NudgeGenerator、PlanTracker、SignalDetector 系列、l4MemoryPackage 系列，并 export * ExplorationStrategies。不含逻辑。",
+      "interface": [
+        {
+          "name": "ContextWindow, limitToolResult, ConversationStore, ExplorationTracker, NudgeGenerator, PlanTracker, isSearchAction, SEARCH_TOOLS, SignalDetector, buildL4MemoryPackage, formatL4MemorySummary, renderL4MemoryPackage, validateL4Summary, L4MemoryPackage(type), L4MemoryPackageInput(type)",
+          "kind": "re-export",
+          "contract": "原样再导出各源模块符号，受 config/agent-public-api-signatures.json 冻结。"
+        },
+        {
+          "name": "export * from './exploration/ExplorationStrategies.js'",
+          "kind": "re-export（通配）",
+          "contract": "ExplorationStrategies 的全部导出（STRATEGY_ANALYST/STRATEGY_PRODUCER/createGenerateStrategy/targetMemoryFindingCount 等及类型）都进入公开面；新增导出会自动扩大公开面，由签名冻结检查拦截。"
+        }
+      ],
+      "consumers": [
+        "src/index.ts:1（根 facade export *）",
+        "package.json exports './context' → dist/agent/context/index.js",
+        "../Alembic/lib/http/routes/ai.ts:13（ConversationStore）",
+        "../Alembic/lib/recipe-pipeline/generate/execution/DimensionRuntimeBuilder.ts:1（ExplorationTracker）"
+      ],
+      "dependencies": [
+        "./ContextWindow.js、./ConversationStore.js、./ExplorationTracker.js、./exploration/*、./l4MemoryPackage.js"
+      ],
+      "failureHandling": "无运行时逻辑。",
+      "testCoverage": "公开面由签名冻结检查（config/agent-public-api-signatures.json）与各模块测试间接覆盖；无专门测试，也不需要。",
+      "layerFit": "合适。仅 export * 通配使 ExplorationStrategies 的内部辅助函数（如 targetProducerSubmitCount）也成为公开面，宿主实际只用 ConversationStore 与 ExplorationTracker 两个符号，收窄与否属于公开面决定②。",
+      "verdict": "healthy"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U34-F1",
+      "file": "src/agent/context/ExplorationTracker.ts",
+      "line": 471,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "同一文本轮可连续转换两个阶段，analyst 的 VERIFY 阶段被零轮跳过",
+      "evidence": "AgentRuntime 文本路径先调用 tracker.endRound({hasNewInfo:false, submitCount:0, toolNames:[]})（AgentRuntime.ts:1812）再调用 onTextResponse；endRound 在 444 行 `this.#checkMetricsTransition();` 可能已把 EXPLORE 推到 VERIFY，而 onTextResponse 第 471 行 `const transitioned = this.#checkTextTransition();` 不知道本轮已转换过，又按 VERIFY→RECORD 的文本规则（`onTextResponse: (m) => m.evidenceToolCallCount >= 2 || m.memoryFindingCount > 0`）继续转换。",
+      "failureScenario": "analyst 维度（宿主 DimensionRuntimeBuilder 生产路径），EXPLORE 中已有 2 次 code read（evidenceToolCallCount=2）、iteration 未到 40%：模型连续两轮只回文本。第二轮 endRound 因 consecutiveIdleRounds>=2 转入 VERIFY，紧接着 onTextResponse 因 evidence>=2 又转入 RECORD。探针复现：`EXPLORE -endRound-> VERIFY (nudge phase_transition) -onText-> RECORD`。VERIFY 阶段零轮，endRound 返回的 VERIFY 转换 nudge 被 AgentRuntime 文本路径丢弃，模型在未做证据校验的情况下被要求 note_finding，违背策略注释“EXPLORE→VERIFY→RECORD 保留验证阶段”的设计。",
+      "suggestedFix": "在 #transitionTo 中记录 `#transitionedAtIteration = this.#metrics.iteration`（tick 不清），onTextResponse 中若本 iteration 已发生转换则跳过 #checkTextTransition（并 info 日志说明跳过原因）；补一条“两次文本轮不得跳过 VERIFY”的回归用例。不改公开签名；改变的是模型可见的阶段序列（宿主看到的阶段日志/进度事件多出 VERIFY 轮）。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U34-F2",
+      "file": "src/agent/context/ExplorationTracker.ts",
+      "line": 472,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "文本触发的非终结阶段转换吞掉转换 nudge，返回值也不暴露“已转换”",
+      "evidence": "`const transitioned = this.#checkTextTransition(); if (transitioned) { this.#justTransitioned = false; }`（471-474）清掉了转换标记，但非终结分支只对 EXPLORE(无证据)/VERIFY(证据<2 且无发现)/PRODUCE/RECORD 给出各自 nudge，其他情况落到 567 行 `{ ..., shouldContinue: true, nudge: null }`；NudgeGenerator.buildTransitionNudge 中 VERIFY 的“只校验已发现的文件路径…确认后立即调用 note_finding”指令永远不会在文本转换时发出。",
+      "failureScenario": "analyst EXPLORE 阶段 evidenceToolCallCount>=2、iteration>=40%（例如 maxIterations=20 第 9 轮）时模型回文本：onTextResponse 把阶段推到 VERIFY 并返回 nudge=null（探针复现 `EXPLORE -onText-> VERIFY nudge=null`）。AgentRuntime 只追加模型自己的文本继续下一轮，模型收不到“进入证据验证、不要泛搜索、确认后 note_finding”的指令，常见后果是继续泛搜索或重复输出分析正文直到 metrics 再把它推到 RECORD。",
+      "suggestedFix": "在 onTextResponse 中，若 transitioned 且新阶段非终结且按阶段分支得到的 nudge 为 null，则回退使用 `this.#nudgeGenerator.buildTransitionNudge(this.#buildNudgeState())`（同时记录 diagnostics/日志区分“文本触发转换”）；或在返回对象中增加可选字段 `transitionNudge`。前者不改公开签名，仅改变模型可见的 nudge；后者为返回形状新增可选字段，需同步 AgentRuntime。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U34-F3",
+      "file": "src/agent/context/ExplorationTracker.ts",
+      "line": 492,
+      "severity": "medium",
+      "category": "duplication",
+      "title": "终结阶段文本 nudge 与 NudgeGenerator/AgentRuntime 三处重复，analyst 版缺少 note_finding 约束",
+      "evidence": "492-496 行 analyst 文本：`请**停止调用工具**，直接输出你的完整分析报告。用 Markdown 格式，包含具体文件路径、类名和代码模式，至少涵盖 3 个核心发现。`；而 NudgeGenerator.buildTransitionNudge 的 analyst SUMMARIZE 文本和 AgentRuntime.ts:1826-1830 的 digestNudge 都要求“核心「已确认」章节只能来自已记录的 note_finding”。producer 版（497-499）也缺少“不要从 Analyst 最终 Markdown 摘要里新增候选主题”。",
+      "failureScenario": "analyst 在 RECORD 阶段已记录足够发现后回文本，RECORD→SUMMARIZE 由 onTextResponse 文本规则触发，走 482-508 分支：模型拿到的是不含 grounding 约束、还要求“至少涵盖 3 个核心发现”的旧指令，可能把未 note_finding 的模式写进核心章节；而经 metrics 转换进入 SUMMARIZE 的同类维度拿到的是严格版指令。同一阶段因触发路径不同得到不同的产出约束，下游 insight 质量门/分析产物不一致。",
+      "suggestedFix": "删除 492-502 的内联文本，改为 `const nudge = this.#nudgeGenerator.buildTransitionNudge(this.#buildNudgeState())`（此时 phase 已是终结阶段、transitionFromPhase 已设置，能得到按 pipelineType 区分的唯一文本）；AgentRuntime.ts:1826 的第三份副本在其所属单元一并收敛。不改公开面，改变模型可见提示词文本。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U34-F4",
+      "file": "src/agent/context/ConversationStore.ts",
+      "line": 101,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "超过 100 个对话时按创建顺序淘汰，会删除仍在使用的对话历史文件",
+      "evidence": "create 中 `index.unshift(entry); if (index.length > MAX_CONVERSATIONS) { const removed = index.splice(MAX_CONVERSATIONS); for (const old of removed) { this.#deleteConversationFile(old.id); } }`（98-107）；append 只更新 updatedAt（136-137），从不调整条目在索引中的位置。",
+      "failureScenario": "Dashboard 用户长期在对话 A 中聊天（A 创建得早但 updatedAt 最新），期间其他不带 conversationId 的请求又创建了 100 个新对话：A 被当作“最旧”从索引截掉并删除 A.jsonl。用户下一次用 A 的 conversationId 请求时，宿主 ai.ts:519 的 `convStore.load(effectiveConvId)` 因文件不存在静默返回 []，模型丢失全部上下文；随后 append 写出一个不在索引里的新 A.jsonl（见 F6），对话从列表中消失。",
+      "suggestedFix": "淘汰前按 updatedAt 降序排序（或 append 时把条目移到索引头部，实现 LRU），只淘汰最久未更新的条目，并对每个被淘汰的对话记 info 日志（id、updatedAt）。list 顺序会随之变为最近活跃优先——这是宿主可见行为变化，需在回填中说明。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U34-F5",
+      "file": "src/agent/context/ConversationStore.ts",
+      "line": 486,
+      "severity": "medium",
+      "category": "error-handling",
+      "title": "索引 JSON 解析失败被静默当作空索引，下一次写入永久丢失全部条目并留下孤儿文件",
+      "evidence": "`} catch { /* corrupt — reset */ } return [];`（486-489）对 JSON.parse 失败不记任何日志；471-484 的过滤器也静默丢弃不合规条目；随后 create/append 以 `fs.writeFileSync(this.#indexPath, JSON.stringify(index, null, 2), 'utf-8')`（501）非原子覆盖写回。cleanup/淘汰只遍历索引（303-318、101-107）。",
+      "failureScenario": "进程在写 index.json 时崩溃或被杀（writeFileSync 非原子），文件只剩前半截；或两个宿主进程（如 HTTP 服务与另一入口）对同一 dataRoot 做读-改-写。下一次 create：#loadIndex 返回 []，写回只含新条目的索引。探针复现：截断索引后再 create，`list → ['B']`，而旧对话 A 的 JSONL 仍在磁盘。此后所有旧对话从 list 中消失、永远不会被 cleanup/淘汰删除，且全程没有一条日志能定位原因。",
+      "suggestedFix": "解析失败时记 warn（含错误信息），先把损坏文件改名为 index.json.corrupt-<ts> 保留，再从目录中的 *.jsonl 重建条目（id=文件名、updatedAt=mtime、messageCount=行数）；过滤掉的无效条目计数记 warn；写索引改为写临时文件后 rename。现有测试 'recovers a malformed index shape' 断言重置后只剩新条目，需要同步更新。宿主可见行为：损坏后旧对话会重新出现在列表中。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U34-F6",
+      "file": "src/agent/context/ConversationStore.ts",
+      "line": 134,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "append 对不在索引中的 conversationId 照写文件但不登记，产生永不清理的孤儿文件且无日志",
+      "evidence": "append 先无条件写文件（125-130），再 `const entry = index.find(...); if (entry) { ... this.#saveIndex(index); }`（134-143），找不到条目时没有任何分支或日志。宿主 ai.ts:519-520 对请求体中 `conversationId: z.string().optional()`（http-requests.ts:349）不做存在性校验直接 load+append。",
+      "failureScenario": "前端传入一个已被淘汰/删除或伪造的 conversationId（如 'client-made-id'）：load 返回 []，append 在 conversations/ 下创建 client-made-id.jsonl（探针复现 orphan=true、list 长度不变）。每个不同的 id 都新增一个文件，list 不可见、cleanup 与淘汰都不会删除，目录无界增长；宿主还会把这个 id 当作有效会话返回给前端，用户以为对话已保存但列表中永远看不到。",
+      "suggestedFix": "append 找不到条目时显式选择一条路径并记日志：要么自动登记新条目（category 'user'，title 取首条 user 消息，并触发与 create 相同的淘汰逻辑），要么拒绝写入并 warn。若选择拒绝，宿主 /api/v1/ai/chat 需在 id 不存在时改走 create（宿主可见行为变化，需宿主仓库配合，属 cross-repo 改动）。",
+      "confidence": "high",
+      "scope": "cross-repo"
+    },
+    {
+      "id": "U34-F7",
+      "file": "src/agent/context/ConversationStore.ts",
+      "line": 237,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "summarize 只把前 4000 字符交给模型，却丢弃全部待摘要消息",
+      "evidence": "`toSummarize.map((m) => `[${m.role}] ${m.content}`).join('\\n').substring(0, 4000)`（234-237）保留最早的内容，而 258-261 行重写文件时 `newMessages = [摘要, ...toKeep]` 删除了所有 toSummarize 消息。",
+      "failureScenario": "对话有 10 条各约 900 字符的消息时调用 summarize：探针显示提示词只含 M0-M4，M5 被整体丢弃却没进摘要，重写后的文件只剩 [摘要, M6..M9]，M5 中的决策/偏好永久丢失；越长的对话丢得越多，而且丢的是待摘要部分中最近的消息。当前生产无调用方（MemoryCoordinator.onConversationUpdated 无人调用、conversationLog 从未注入），但它是 @alembic/agent/context 公开方法，下一个调用方会直接触发。",
+      "suggestedFix": "提示词改为从最新往前按预算截取（保留现有 [对话摘要] 首条），并把未进入提示词的较早消息合并进摘要或保留在文件中；或者分块逐段摘要。不改签名，改变持久化结果。是否保留 summarize（以及 MemoryCoordinator 的自动摘要端口）取决于公开面收窄决定②；若决定删除，则随 F12 一并移除。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U34-F8",
+      "file": "src/agent/context/ExplorationTracker.ts",
+      "line": 540,
+      "severity": "medium",
+      "category": "observability",
+      "title": "scan 管线 PRODUCE 阶段的纯文本轮返回“继续”却不给 nudge、不记日志",
+      "evidence": "`const nudge = this.#pipelineType !== 'scan' ? `请继续调用 ${this.#submitToolName} ...` : null; return { isFinalAnswer: false, needsDigestNudge: false, shouldContinue: true, nudge };`（540-544）；#hasRemainingProducerSubmits 对非 producer 管线恒为 false（758-761），stageBuilders.ts:144 的 scan produce 阶段由 PipelineStrategy 以 STRATEGY_PRODUCER + pipelineType 'scan' 建 tracker。",
+      "failureScenario": "Scan 管线 produce 阶段模型直接回文本而没有提交（submitCount=0），文本也不含完成语句：每轮 onTextResponse 返回 shouldContinue 且 nudge=null，AgentRuntime 只把模型文本塞回历史就进入下一轮；PRODUCE→SUMMARIZE 要等 consecutiveIdleRounds>=searchBudgetGrace（默认 10）或 maxIterations，最多白烧约 10 次 LLM 调用且没有任何日志说明“scan 文本轮被跳过 nudge”。",
+      "suggestedFix": "为 scan 提供明确的 nudge（如“请调用 knowledge({action:'submit'}) 提交候选；若确无可提交内容，请说明原因”），或至少在返回 null 时 info 日志记录 pipelineType/phase/submitCount 以满足“跳过必须可定位”的仓库规则。仅改变模型可见 nudge，不改公开面。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U34-F9",
+      "file": "src/agent/context/ExplorationTracker.ts",
+      "line": 209,
+      "severity": "low",
+      "category": "correctness",
+      "title": "rollbackTick 不感知同一 tick 内的阶段转换，phaseRounds 变为负数",
+      "evidence": "`rollbackTick() { if (this.#ticked) { this.#metrics.iteration--; this.#metrics.phaseRounds--; ... } }`（209-215），而 #transitionTo 已把 `this.#metrics.phaseRounds = 0`（725）。ExitController.ts:132-133 先 tick 再 shouldExit（可能强制转入终结阶段），随后 AgentRuntime.ts:1364 在 AI 调用失败时 rollbackTick。",
+      "failureScenario": "iteration 达到 maxIterations 时 shouldExit 强制进入 SUMMARIZE（phaseRounds=0），本轮 AI 调用失败触发 rollbackTick：探针显示 `phase: 'SUMMARIZE', phaseRounds: -1`。终结阶段 grace（phaseRounds>=3）因此多给一轮，getMetrics/阶段状态行对外暴露 -1；forceTerminal（token 宽限）后同轮失败同理。",
+      "suggestedFix": "tick 时记下 `#phaseAtTick`，rollbackTick 仅在阶段未变时递减 phaseRounds（或 Math.max(0, …)），并补回归用例。不改公开面。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U34-F10",
+      "file": "src/agent/context/ConversationStore.ts",
+      "line": 175,
+      "severity": "low",
+      "category": "observability",
+      "title": "load/索引读取/删除文件三处空 catch，宿主对话历史丢失时无任何诊断",
+      "evidence": "load：`} catch { return []; }`（175-177），文件不存在 `return [];`（163-165）也无日志；#deleteConversationFile：`} catch { /* ignore */ }`（458-460）；#loadIndex 解析失败同 F5。文件头注释声明“静默降级”，但仓库规则要求降级/跳过必须有可定位日志。",
+      "failureScenario": "宿主 POST /api/v1/ai/chat 传入有效 conversationId，但 JSONL 因权限（EACCES）、被淘汰或路径是目录（EISDIR）而读不到：load 返回 []，Agent 在无历史的情况下回答，日志里没有任何一行能说明“历史为空是因为读取失败”；删除失败同样留下文件且无痕。",
+      "suggestedFix": "三处改为 `catch (err: unknown)` 并通过 #log('warn', …) 输出 conversationId 与错误信息；load 对“文件不存在”记 info（区分新对话与丢失）。不改公开面与返回值。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U34-F11",
+      "file": "src/agent/context/ExplorationTracker.ts",
+      "line": 186,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "resolve 对未知 strategy 名静默回退到 bootstrap 生成策略，该策略在生产中无调用方",
+      "evidence": "`if (strategyName === 'analyst') {...} else if (strategyName === 'producer') {...} else { const isSkillOnly = dimensionMeta?.outputType === 'skill'; resolvedStrategy = createGenerateStrategy(isSkillOnly); }`（186-193），无日志；SystemRunContextFactory 的 trackerStrategy 类型是 string（SystemRunContextFactory.ts:13）。src 与宿主中所有 resolve 调用都显式传 'analyst' 或 'producer'，没有人传 dimensionMeta，createGenerateStrategy / pipelineType 'bootstrap' 的 dimensionDigest nudge（500-502）只在测试中可达。",
+      "failureScenario": "调用方把 trackerStrategy 写成 'analyze' 或 'scan'：得到的是 EXPLORE/PRODUCE/SUMMARIZE 的 bootstrap 策略，终结阶段要求输出 dimensionDigest JSON，运行时行为与预期的 analyst 完全不同，却没有任何日志提示回退。",
+      "suggestedFix": "未知 strategy 名记 warn（含传入值与回退目标），或在类型上收窄为 'analyst' | 'producer' | 'bootstrap'。是否删除 bootstrap 生成策略、dimensionMeta 参数及 dimensionDigest 分支，取决于决定④（旧 insight 链与 strict 链收敛）和公开面决定②（createGenerateStrategy 经 export * 公开）；在决定前只补日志。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U34-F12",
+      "file": "src/agent/context/ConversationStore.ts",
+      "line": 208,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "summarize/list/delete/cleanup/estimateTokens 以及 MemoryCoordinator 的 conversationLog 端口在生产中无消费者",
+      "evidence": "宿主只调用 create/load/append（ai.ts:517-555）；MemoryCoordinator 的 `conversationLog?: ConversationStoreLike`（MemoryCoordinator.ts:63）在 src 与宿主所有 `new MemoryCoordinator(...)` 中都未注入（SystemRunContextFactory.ts:41、RuntimeInitializer.ts:100），`onConversationUpdated`（MemoryCoordinator.ts:693）无调用方。",
+      "failureScenario": "这些方法只被测试使用，承载了 F7 这类持久化缺陷却没有生产信号；维护者会以为“对话自动摘要”已生效（文件头第 8 行也这么写），而实际上 Dashboard 长对话只靠 load 截断。",
+      "suggestedFix": "按公开面收窄决定②处理：若保留，则在宿主或 MemoryCoordinator 真实接线并补端到端用例；若收窄，则删除 summarize/cleanup/delete/list/estimateTokens 与 MemoryCoordinator 的 conversationLog/onConversationUpdated，并更新 config/agent-public-api-signatures.json。两者都属公开面变更，需用户决定。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U34-F13",
+      "file": "src/agent/context/ExplorationTracker.ts",
+      "line": 414,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "signalBus 选项与 endRound 的 skipped 参数无人传入，skipped 分支还会把搜索标记泄漏到下一轮",
+      "evidence": "`this.#signalBus = budget.signalBus ?? null;`（160）及 257-263、741-747 的信号发射：src、宿主、测试中没有任何 resolve/构造传入 signalBus。endRound 的 `if (skipped) { return null; }`（414-416）在重置 `this.#currentRoundHasSearch = false`（434）之前返回；所有调用方（AgentRuntime.ts:1703、1812）都不传 skipped。",
+      "failureScenario": "目前不触发；若将来有调用方用 skipped=true 结束一个含搜索的轮次，#currentRoundHasSearch 会残留到下一轮，使 searchRoundsInPhase 多计一次并提前触发 searchBudget 相关的阶段转换。signalBus 分支是无人验证的观测面。",
+      "suggestedFix": "删除 skipped 参数（或在早返回前同样重置 #currentRoundHasSearch）；signalBus 若无接线计划则删除，否则在宿主接线并补测试。BudgetInput 是构造参数类型，删除 signalBus 字段属公开面变更，依赖决定②。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U34-F14",
+      "file": "src/agent/context/ConversationStore.ts",
+      "line": 8,
+      "severity": "low",
+      "category": "doc-drift",
+      "title": "文件头注释声称超限自动摘要、token 估算比例与实现不符",
+      "evidence": "第 8 行 `Token 预算: 超限时自动生成摘要压缩旧轮次`，但 load 超预算时只做截断（341-396），摘要只在显式调用 summarize 时发生；第 12 行 `1 token ≈ 3.5 字符中文 / ≈ 4 字符英文`，实际委托的 tokenUtils.estimateTokens 是 CJK 每字符 0.5 token（约 2 字符/ token）。",
+      "failureScenario": "维护者据注释判断“长对话会自动摘要”或按 3.5 字符/ token 设置预算，导致对中文对话的预算判断偏差近一倍。",
+      "suggestedFix": "改写头注释：说明 load 只做预算截断并插入截断标记、summarize 需显式调用（当前无生产调用方）、估算口径以 shared/tokenUtils 为准。纯注释改动。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U34-F15",
+      "file": "src/agent/context/ConversationStore.ts",
+      "line": 58,
+      "severity": "low",
+      "category": "boundary-layering",
+      "title": "宿主 Dashboard 对话的文件持久化放在 Agent 的 context 层",
+      "evidence": "ConversationStore 直接用 node:fs 管理 JSONL 与 index.json、淘汰与过期清理（58-507），唯一生产消费者是宿主 ai.ts 的 HTTP 路由；Agent 运行时自身不读取它（MemoryCoordinator 端口未接线）。仓库规则：repository/持久化属 Core，Dashboard/宿主交付壳不属于本仓库。",
+      "failureScenario": "宿主需要的对话持久化缺陷（F4-F6）必须在 Agent 仓修改并发布，而它的语义（Dashboard 会话列表、淘汰、标题）是宿主/产品层的；Agent 的 context 公开面因此携带一个与 Agent 运行时无关的 IO 类。",
+      "suggestedFix": "记录边界判断，待用户决定：迁往宿主（Alembic lib）或 Core 持久化层，Agent 仅保留历史预算裁剪（#fitWithinBudget 可作为纯函数留在 shared）。属 cross-repo 与公开面变更（决定②），本单元不擅自迁移。",
+      "confidence": "medium",
+      "scope": "cross-repo"
+    }
+  ],
+  "crossFileNotes": [
+    "AgentRuntime.ts:1812 的文本路径调用 tracker.endRound(...) 却丢弃其返回的 phase_transition nudge；与 ExplorationTracker.onTextResponse 471-474 吞转换标记叠加，使所有在文本轮发生的非终结转换（EXPLORE→VERIFY、VERIFY→RECORD、bootstrap EXPLORE→PRODUCE）都拿不到 NudgeGenerator 的转换指令（F1/F2）。修复应在 tracker 内统一提供“本轮转换 nudge”，AgentRuntime 文本路径消费它，属 AgentRuntime 所在单元的配套改动。",
+    "终结阶段摘要指令有三份：ExplorationTracker.onTextResponse 492-502、NudgeGenerator.buildTransitionNudge 181-218、AgentRuntime.ts:1826-1830（仅 analyst）。应只保留 NudgeGenerator 一份（F3）。",
+    "“是否还有剩余 producer 提交”有两个实现：ExplorationTracker.#hasRemainingProducerSubmits（758-764，非 producer 管线恒 false）与 ExplorationStrategies 模块内 hasRemainingProducerSubmits（不看 pipelineType）。scan 管线用 STRATEGY_PRODUCER 时两者对 targetSubmits>0 的预算会给出相反答案；当前 scan 预算未设 targetSubmits 所以未触发，建议合并为一个以 pipelineType 为显式参数的函数。",
+    "isEvidenceToolCall（ExplorationTracker 798-810）与 onTextResponse/NudgeGenerator 中硬编码的 code/graph/terminal/note_finding 工具名，和 SignalDetector 的 SEARCH_TOOLS 分类是同一份“工具语义目录”的多处副本；d7f58e3 已在系统提示里注明宿主未接线工具，但这些 nudge 文本仍无条件引导模型调用 graph({action:'query'})，若宿主未接 graph 会产生被拒的调用。建议工具语义分类集中到 tools/catalog 并让 nudge 文本按可用工具生成。",
+    "ConversationStore 的 [对话摘要] 与 [上下文截断] 标记以 role='system' 返回，而 AgentRuntime #initLoop（AgentRuntime.ts:679-685）把所有非 assistant 历史都作为 user 消息追加：标记被模型当作用户发言，且截断标记后紧跟的 user 消息形成连续 user 轮。若保留 ConversationStore，建议两侧约定标记的角色语义。",
+    "宿主 ai.ts 在 agentService.run 之前就 append 了 user 消息，run 失败或 reply 为空时 JSONL 末尾留下无回复的 user 消息，下次 load 会出现连续 user 轮；这是宿主侧问题，若 F6 选择让 append 拒绝未知 id，需要宿主同时调整。",
+    "index.ts 的 `export * from './exploration/ExplorationStrategies.js'` 让策略内部辅助函数自动进入公开面；宿主生产只用 ConversationStore 与 ExplorationTracker，收窄属决定②。"
+  ]
+}

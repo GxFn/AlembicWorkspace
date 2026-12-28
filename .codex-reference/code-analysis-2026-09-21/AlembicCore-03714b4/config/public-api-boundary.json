@@ -1,0 +1,1232 @@
+{
+  "schemaVersion": 1,
+  "description": "AlembicCore public API boundary policy. Exact stable and provisional exports are intentional; wildcard exports are migration-only.",
+  "expectedCounts": {
+    "stable-public": 31,
+    "provisional-public": 8,
+    "transitional-internal": 29,
+    "internal-only": 0,
+    "forbidden": 0
+  },
+  "wildcardExportStatus": "transitional-internal",
+  "closeout": {
+    "schemaVersion": 1,
+    "description": "Wave 3A closeout inventory. Manual categories override consumer-derived categories; remaining consumed transitional/wildcard exports are consumer-replace-first, and remaining unconsumed exports are no-consumer-deprecate-candidate.",
+    "maxCounts": {
+      "transitional-internal": 29,
+      "wildcardExports": 7
+    },
+    "manualCategories": {
+      "promote-to-stable": [],
+      "keep-provisional": [
+        "./core",
+        "./core/analysis",
+        "./core/discovery",
+        "./domain/knowledge",
+        "./infrastructure/database",
+        "./repository",
+        "./workflows",
+        "./workflows/surfaces",
+        "./workflows/surfaces/host-agent",
+        "./workflows/surfaces/persistence",
+        "./workflows/surfaces/planning/dimensions",
+        "./workflows/surfaces/planning/knowledge",
+        "./workflows/surfaces/presentation",
+        "./workflows/cold-start",
+        "./workflows/knowledge-rescan",
+        "./workflows/shared"
+      ],
+      "must-keep-transitional": [
+        "./core/ast",
+        "./core/ast/*",
+        "./infrastructure/database/drizzle",
+        "./infrastructure/database/drizzle/*",
+        "./infrastructure/database/migrations/*",
+        "./repository/base",
+        "./repository/base/*",
+        "./repository/bootstrap",
+        "./repository/bootstrap/*",
+        "./repository/code",
+        "./repository/code/*",
+        "./repository/sync",
+        "./repository/sync/*"
+      ]
+    },
+    "facadeReadiness": {
+      "schemaVersion": 1,
+      "description": "Wave 3B / CO-5B readiness map for shared/config/types/candidate deep imports and test-only AST/discovery/project-analysis migration. This does not delete wildcard exports; it tells consumers which exact facade can replace each deep specifier.",
+      "groups": {
+        "./repository/sync/*": {
+          "decision": "consumer-ready-stable",
+          "targetFacade": "./repositories",
+          "reason": "The stable repositories facade now exposes the sync repository adapter consumed by knowledge sync CLI/runtime code."
+        },
+        "./core/ast/*": {
+          "decision": "keep-transitional",
+          "targetFacade": "./test-fixtures",
+          "reason": "Language-specific AST modules are still kept for grammar registration compatibility. CO-5B exposes named language plugin fixtures from ./test-fixtures so downstream parser tests can migrate away from lang-* deep imports before any route shrink."
+        },
+        "./infrastructure/database/drizzle/*": {
+          "decision": "keep-transitional",
+          "targetFacade": "./infrastructure/database/drizzle",
+          "reason": "Drizzle schema files are database infrastructure internals used by repository tests and local stores; they are not promoted to a stable facade in this wave."
+        },
+        "./infrastructure/database/migrations/*": {
+          "decision": "keep-transitional",
+          "targetFacade": "./infrastructure/database/migrations/*",
+          "reason": "Migration modules are fixture-like schema boundaries for database tests and migrations; consumers must not treat them as stable product API."
+        },
+        "./repository/base/*": {
+          "decision": "keep-transitional",
+          "targetFacade": "./repositories",
+          "reason": "Base repository plumbing stays transitional (must-keep); any future consumer routes through the stable repositories facade."
+        },
+        "./repository/bootstrap/*": {
+          "decision": "keep-transitional",
+          "targetFacade": "./repositories",
+          "reason": "Bootstrap repository plumbing stays transitional (must-keep); route is the stable repositories facade."
+        },
+        "./repository/code/*": {
+          "decision": "keep-transitional",
+          "targetFacade": "./repositories",
+          "reason": "Code repository plumbing stays transitional (must-keep); route is the stable repositories facade."
+        }
+      },
+      "specifiers": {
+        "@alembic/core/infrastructure/config/ConfigLoader": {
+          "decision": "consumer-ready-provisional",
+          "targetFacade": "./config",
+          "symbols": [
+            "ConfigLoader",
+            "default"
+          ],
+          "reason": "Default and named ConfigLoader are available from the config facade."
+        },
+        "@alembic/core/infrastructure/config/Defaults": {
+          "decision": "consumer-ready-provisional",
+          "targetFacade": "./config",
+          "symbols": [
+            "CANDIDATES_DIR",
+            "RECIPES_DIR",
+            "ConfigDefaults"
+          ],
+          "reason": "Frequently used default constants are direct facade exports; namespace consumers can use ConfigDefaults."
+        },
+        "@alembic/core/infrastructure/config/Paths": {
+          "decision": "consumer-ready-provisional",
+          "targetFacade": "./config",
+          "symbols": [
+            "getProjectSkillsPath",
+            "ConfigPaths"
+          ],
+          "reason": "Frequently used path helpers are direct facade exports; namespace consumers can use ConfigPaths."
+        },
+        "@alembic/core/service/candidate/CandidateAggregator": {
+          "decision": "consumer-ready-provisional",
+          "targetFacade": "./service/candidate",
+          "symbols": [
+            "aggregateCandidates"
+          ],
+          "reason": "Candidate aggregation is exported by the candidate facade."
+        },
+        "@alembic/core/service/candidate/SimilarityService": {
+          "decision": "consumer-ready-provisional",
+          "targetFacade": "./service/candidate",
+          "symbols": [
+            "findSimilarRecipes"
+          ],
+          "reason": "Candidate similarity is exported by the candidate facade."
+        },
+        "@alembic/core/core/AstAnalyzer": {
+          "decision": "consumer-ready-stable",
+          "targetFacade": "./test-fixtures",
+          "symbols": [
+            "analyzeFile",
+            "analyzeProject",
+            "analyzeSourceFile",
+            "isAvailable",
+            "parseToTree"
+          ],
+          "reason": "CO-5B exposes real AST test helpers through ./test-fixtures for downstream parser/project-analysis tests; product project-information queries still route through ./project-context."
+        },
+        "@alembic/core/core/analysis": {
+          "decision": "consumer-ready-stable",
+          "targetFacade": "./test-fixtures",
+          "symbols": [
+            "CallGraphAnalyzer",
+            "CallEdgeResolver",
+            "DataFlowInferrer",
+            "ImportPathResolver",
+            "ImportRecord",
+            "SymbolTableBuilder"
+          ],
+          "reason": "CO-5B exposes analysis classes through the test-only fixture facade so focused CallGraphAnalyzer tests can stop importing the transitional core/analysis route."
+        },
+        "@alembic/core/core/ast": {
+          "decision": "consumer-ready-stable",
+          "targetFacade": "./test-fixtures",
+          "symbols": [
+            "CORE_GRAMMAR_RESOURCE_FILES",
+            "ensureProjectGrammarResources",
+            "prepareProjectAnalysisTestFixtures",
+            "reloadProjectAstPlugins"
+          ],
+          "reason": "CO-5B exposes grammar/resource preparation helpers through ./test-fixtures for test migrations; project-information answers route through ./project-context."
+        },
+        "@alembic/core/core/discovery": {
+          "decision": "consumer-ready-stable",
+          "targetFacade": "./test-fixtures",
+          "symbols": [
+            "detectConflict",
+            "getDiscovererRegistry",
+            "loadPreference",
+            "parseGradleProject",
+            "resetDiscovererRegistry",
+            "savePreference"
+          ],
+          "reason": "CO-5B exposes discoverer registry and parser helpers through ./test-fixtures, and CO-5D adds the real DiscovererPreference helpers for the last Plugin preference-test residual. Downstream tests can migrate away from the transitional core/discovery route without changing production discovery behavior."
+        },
+        "@alembic/core/project-intelligence": {
+          "decision": "consumer-ready-stable",
+          "targetFacade": "./test-fixtures",
+          "symbols": [
+            "buildEntityGraphInput",
+            "materializeCallGraph",
+            "resolveProjectAnalysisMaterialization",
+            "runPhase1_7_CallGraph",
+            "runPhase2_DependencyGraph"
+          ],
+          "reason": "The retired project-intelligence aggregate remains absent as a package export. CO-5D exposes only the real Core-backed materialization and phase-runner helpers through the test-only ./test-fixtures facade so downstream ProjectAnalysisMaterialization tests can preserve behavior without resurrecting the old route."
+        },
+        "@alembic/core/service/evolution/ContentImpactAnalyzer": {
+          "decision": "consumer-ready-stable",
+          "targetFacade": "./evolution",
+          "symbols": [
+            "assessDiffImpact",
+            "assessFileImpact",
+            "assessImpactUnified",
+            "extractRecipeTokens",
+            "tokenizeIdentifiers"
+          ],
+          "reason": "Content impact helpers are already exported by the stable evolution facade; consumers should use the functional facade contract instead of the deep service path."
+        },
+        "@alembic/core/shared/WorkspaceSettingsStore": {
+          "decision": "consumer-ready-provisional",
+          "targetFacade": "./shared",
+          "symbols": [
+            "PROVIDER_KEY_ENV",
+            "WorkspaceSettingsStore"
+          ],
+          "reason": "Workspace settings are shared runtime support, not a workspace-project facade contract yet."
+        },
+        "@alembic/core/shared/concurrency": {
+          "decision": "consumer-ready-provisional",
+          "targetFacade": "./shared",
+          "symbols": [
+            "cpuLimit",
+            "createLimit",
+            "ioLimit"
+          ],
+          "reason": "Concurrency limiters are exported by the shared facade."
+        },
+        "@alembic/core/shared/constants": {
+          "decision": "consumer-ready-provisional",
+          "targetFacade": "./shared",
+          "symbols": [
+            "KNOWLEDGE_CONFIDENCE"
+          ],
+          "reason": "Shared constants are exported by the shared facade."
+        },
+        "@alembic/core/shared/content-hash": {
+          "decision": "consumer-ready-provisional",
+          "targetFacade": "./shared",
+          "symbols": [
+            "computeContentHash"
+          ],
+          "reason": "Content hash utility is exported by the shared facade."
+        },
+        "@alembic/core/shared/developer-identity": {
+          "decision": "consumer-ready-provisional",
+          "targetFacade": "./shared",
+          "symbols": [
+            "getDeveloperIdentity"
+          ],
+          "reason": "Developer identity helper is exported by the shared facade; downstream tests can mock the facade entrypoint."
+        },
+        "@alembic/core/shared/diff-parser": {
+          "decision": "consumer-ready-provisional",
+          "targetFacade": "./shared",
+          "symbols": [
+            "parseDiffHunks",
+            "tokenizeDiffLines"
+          ],
+          "reason": "Diff parsing helpers are exported by the shared facade."
+        },
+        "@alembic/core/shared/errors/BaseError": {
+          "decision": "consumer-ready-provisional",
+          "targetFacade": "./shared",
+          "symbols": [
+            "ConstitutionViolation",
+            "InternalError",
+            "PermissionDenied"
+          ],
+          "reason": "Error classes are exported through the shared errors index and shared facade."
+        },
+        "@alembic/core/shared/errors/index": {
+          "decision": "consumer-ready-provisional",
+          "targetFacade": "./shared",
+          "symbols": [
+            "NotFoundError",
+            "ValidationError"
+          ],
+          "reason": "Error classes are exported through the shared facade."
+        },
+        "@alembic/core/shared/errors/taxonomy": {
+          "decision": "consumer-ready-stable",
+          "targetFacade": ".",
+          "symbols": [
+            "DivergenceError",
+            "PersistenceError"
+          ],
+          "reason": "SD-5 phase-2 (B2=re-point): the CO3 taxonomy error classes are re-pointed onto the ROOT facade @alembic/core; the frozen ./shared facade stays at its seven-class CO1 budget."
+        },
+        "@alembic/core/shared/OutputBudget": {
+          "decision": "consumer-ready-stable",
+          "targetFacade": ".",
+          "symbols": [
+            "CORE_CONTENT_SLICE_BUDGETS",
+            "CORE_TOOL_OUTPUT_BUDGETS",
+            "applyOutputBudget",
+            "assertDestructiveResetHasArchive"
+          ],
+          "reason": "SD-5 phase-2 (B2=re-point): the MT2 output-budget mechanism is adopted through the ROOT facade @alembic/core, not the deep ./shared/* path removed in phase-2."
+        },
+        "@alembic/core/shared/folder-names": {
+          "decision": "consumer-ready-stable",
+          "targetFacade": "./workspace",
+          "symbols": [
+            "DEFAULT_FOLDER_NAMES",
+            "validateFolderNameSegment"
+          ],
+          "reason": "Folder names are already part of the stable workspace facade."
+        },
+        "@alembic/core/shared/isOwnDevRepo": {
+          "decision": "consumer-ready-provisional",
+          "targetFacade": "./shared",
+          "symbols": [
+            "isExcludedProject"
+          ],
+          "reason": "Development repository helpers remain shared support and are exported by the shared facade."
+        },
+        "@alembic/core/shared/markdown-utils": {
+          "decision": "consumer-ready-provisional",
+          "targetFacade": "./shared",
+          "symbols": [
+            "extractCodeBlocksFromMarkdown"
+          ],
+          "reason": "Markdown utilities are exported by the shared facade."
+        },
+        "@alembic/core/shared/schemas/common": {
+          "decision": "consumer-ready-provisional",
+          "targetFacade": "./shared",
+          "symbols": [
+            "PaginationSchema"
+          ],
+          "reason": "Common schemas are exported by the shared schema index and shared facade."
+        },
+        "@alembic/core/shared/schemas/config": {
+          "decision": "consumer-ready-provisional",
+          "targetFacade": "./shared",
+          "symbols": [
+            "AppConfigSchema",
+            "ConstitutionSchema"
+          ],
+          "reason": "Config schemas are exported by the shared schema index and shared facade."
+        },
+        "@alembic/core/shared/similarity": {
+          "decision": "consumer-ready-stable",
+          "targetFacade": "./search",
+          "symbols": [
+            "jaccardSimilarity"
+          ],
+          "reason": "Similarity helpers are already stabilized on the search facade."
+        },
+        "@alembic/core/shared/test-mode": {
+          "decision": "consumer-ready-provisional",
+          "targetFacade": "./shared",
+          "symbols": [
+            "applyTestDimensionFilter",
+            "getTestModeConfig"
+          ],
+          "reason": "Test-mode helpers are exported by the shared facade; downstream tests can mock the facade entrypoint."
+        },
+        "@alembic/core/shared/token-utils": {
+          "decision": "consumer-ready-provisional",
+          "targetFacade": "./shared",
+          "symbols": [
+            "estimateTokens"
+          ],
+          "reason": "Token utilities are exported by the shared facade."
+        },
+        "@alembic/core/types/reactive-evolution": {
+          "decision": "consumer-ready-provisional",
+          "targetFacade": "./types",
+          "symbols": [
+            "FileChangeEvent",
+            "FileChangeEventSource",
+            "ImpactLevel"
+          ],
+          "reason": "Reactive evolution contracts are type-only exports from the types facade."
+        },
+        "@alembic/core/types/snapshot-views": {
+          "decision": "consumer-ready-provisional",
+          "targetFacade": "./types",
+          "symbols": [
+            "PipelineFillView"
+          ],
+          "reason": "Snapshot view contracts are type-only exports from the types facade."
+        },
+        "@alembic/core/types/workflows": {
+          "decision": "consumer-ready-provisional",
+          "targetFacade": "./types",
+          "symbols": [
+            "IncrementalPlan",
+            "McpContext",
+            "WorkflowDatabaseLike",
+            "WorkflowSkillHooks"
+          ],
+          "reason": "Workflow contracts are type-only exports from the types facade; Wave 3B-Core-2 keeps these as type-only facade exports."
+        }
+      }
+    },
+    "removedExports": {
+      "./domain": {
+        "removedAt": "2026-06-12",
+        "replacementFacade": "./knowledge",
+        "note": "Domain aggregate root removed; use per-capability stable facades ./knowledge, ./evolution, ./dimensions.",
+        "scanEvidence": "CO1 fresh 5-repo exact-specifier scan, 0 consumers (Alembic, AlembicAgent, AlembicPlugin, AlembicDashboard, AlembicCore); state-root evidence/raw/co1-removal-scans.txt"
+      },
+      "./infrastructure": {
+        "removedAt": "2026-06-12",
+        "replacementFacade": "./config",
+        "note": "Infrastructure aggregate root removed; use per-capability stable facades ./config, ./events, ./io, ./logging, ./database.",
+        "scanEvidence": "CO1 fresh 5-repo exact-specifier scan, 0 consumers (Alembic, AlembicAgent, AlembicPlugin, AlembicDashboard, AlembicCore); state-root evidence/raw/co1-removal-scans.txt"
+      },
+      "./service": {
+        "removedAt": "2026-06-12",
+        "replacementFacade": "./knowledge",
+        "note": "Service aggregate root removed; use stable facades ./knowledge, ./evolution, ./search, ./guard or the exact provisional ./service/<area> facades.",
+        "scanEvidence": "CO1 fresh 5-repo exact-specifier scan, 0 consumers (Alembic, AlembicAgent, AlembicPlugin, AlembicDashboard, AlembicCore); state-root evidence/raw/co1-removal-scans.txt"
+      },
+      "./infrastructure/config": {
+        "removedAt": "2026-06-12",
+        "replacementFacade": "./config",
+        "note": "ConfigLoader, namespaces, and path/default helpers are exported by the provisional ./config facade.",
+        "scanEvidence": "CO1 fresh 5-repo exact-specifier scan, 0 consumers (Alembic, AlembicAgent, AlembicPlugin, AlembicDashboard, AlembicCore); state-root evidence/raw/co1-removal-scans.txt"
+      },
+      "./infrastructure/event": {
+        "removedAt": "2026-06-12",
+        "replacementFacade": "./events",
+        "note": "EventBus and event contracts are exported by the stable ./events facade.",
+        "scanEvidence": "CO1 fresh 5-repo exact-specifier scan, 0 consumers (Alembic, AlembicAgent, AlembicPlugin, AlembicDashboard, AlembicCore); state-root evidence/raw/co1-removal-scans.txt"
+      },
+      "./infrastructure/io": {
+        "removedAt": "2026-06-12",
+        "replacementFacade": "./io",
+        "note": "IO primitives (WriteZone etc.) are exported by the stable ./io facade.",
+        "scanEvidence": "CO1 fresh 5-repo exact-specifier scan, 0 consumers (Alembic, AlembicAgent, AlembicPlugin, AlembicDashboard, AlembicCore); state-root evidence/raw/co1-removal-scans.txt"
+      },
+      "./infrastructure/logging": {
+        "removedAt": "2026-06-12",
+        "replacementFacade": "./logging",
+        "note": "Logger and logging contracts are exported by the stable ./logging facade.",
+        "scanEvidence": "CO1 fresh 5-repo exact-specifier scan, 0 consumers (Alembic, AlembicAgent, AlembicPlugin, AlembicDashboard, AlembicCore); state-root evidence/raw/co1-removal-scans.txt"
+      },
+      "./infrastructure/signal": {
+        "removedAt": "2026-06-12",
+        "replacementFacade": "./events",
+        "note": "Signal bus, aggregator, bridge, and trace writer contracts are exported by the stable ./events facade.",
+        "scanEvidence": "CO1 fresh 5-repo exact-specifier scan, 0 consumers (Alembic, AlembicAgent, AlembicPlugin, AlembicDashboard, AlembicCore); state-root evidence/raw/co1-removal-scans.txt"
+      },
+      "./domain/knowledge/values": {
+        "removedAt": "2026-06-12",
+        "replacementFacade": "./knowledge",
+        "note": "Knowledge value objects are exported by the stable ./knowledge facade.",
+        "scanEvidence": "CO1 fresh 5-repo exact-specifier scan, 0 consumers (Alembic, AlembicAgent, AlembicPlugin, AlembicDashboard, AlembicCore); state-root evidence/raw/co1-removal-scans.txt"
+      },
+      "./domain/source-graph": {
+        "removedAt": "2026-06-12",
+        "replacementFacade": "./project-context",
+        "note": "Variant facade removed; public project-information queries route through ./project-context while source graph implementation remains internal to domain/repository/service paths.",
+        "scanEvidence": "CO1 fresh 5-repo exact-specifier scan, 0 consumers (Alembic, AlembicAgent, AlembicPlugin, AlembicDashboard, AlembicCore); state-root evidence/raw/co1-removal-scans.txt"
+      },
+      "./repository/source-graph": {
+        "removedAt": "2026-06-12",
+        "replacementFacade": "./project-context",
+        "note": "Variant facade removed; public project-information queries route through ./project-context while source graph implementation remains internal to domain/repository/service paths.",
+        "scanEvidence": "CO1 fresh 5-repo exact-specifier scan, 0 consumers (Alembic, AlembicAgent, AlembicPlugin, AlembicDashboard, AlembicCore); state-root evidence/raw/co1-removal-scans.txt"
+      },
+      "./service/source-graph": {
+        "removedAt": "2026-06-12",
+        "replacementFacade": "./project-context",
+        "note": "Variant facade removed; public project-information queries route through ./project-context while source graph implementation remains internal to domain/repository/service paths.",
+        "scanEvidence": "CO1 fresh 5-repo exact-specifier scan, 0 consumers (Alembic, AlembicAgent, AlembicPlugin, AlembicDashboard, AlembicCore); state-root evidence/raw/co1-removal-scans.txt"
+      },
+      "./source-graph": {
+        "removedAt": "2026-06-15",
+        "replacementFacade": "./project-context",
+        "note": "Public project-information answers now route through ./project-context; source graph DTOs, repositories and services stay available only through Core internal implementation paths.",
+        "scanEvidence": "PCU-4 AlembicCore pre/post import scan and public boundary tests; state-root evidence/target-pcu4-core-consumer-replacement-public-deletion-evidence-2026-06-15.md"
+      },
+      "./project-intelligence": {
+        "removedAt": "2026-06-15",
+        "replacementFacade": "./project-context",
+        "note": "Public project-information answers now route through ./project-context; generic AST, grammar and discovery utilities are exposed through ./core, ./core/ast, ./core/discovery and ./shared instead of a project-information facade.",
+        "scanEvidence": "PCI-1B retry consumer gate: npm run lint:consumer-core-imports passed; production rg over Alembic/lib, Alembic/bin and AlembicPlugin/lib found no retired Core project-information imports."
+      },
+      "./service/panorama": {
+        "removedAt": "2026-06-15",
+        "replacementFacade": "./project-context",
+        "note": "Panorama is no longer a public project-information query route; surviving module/map facts route through ./project-context while service/panorama implementation remains internal to Core.",
+        "scanEvidence": "PCI-1B retry consumer gate: npm run lint:consumer-core-imports passed; production rg over Alembic/lib, Alembic/bin and AlembicPlugin/lib found no @alembic/core/service/panorama imports."
+      },
+      "./workflows/capabilities/project-intelligence": {
+        "removedAt": "2026-06-15",
+        "replacementFacade": "./host-agent-workflows",
+        "note": "The old public project scan runner route is withdrawn; ProjectContext-backed host-agent producer contracts are exposed through ./host-agent-workflows and project facts route through ./project-context.",
+        "scanEvidence": "PCI-1B retry consumer gate: npm run lint:consumer-core-imports passed; production rg over Alembic/lib, Alembic/bin and AlembicPlugin/lib found no @alembic/core/workflows/capabilities/project-intelligence imports."
+      },
+      "./core/capability": {
+        "removedAt": "2026-06-21",
+        "replacementFacade": "./capability",
+        "note": "CO-4 retired the legacy CapabilityProbe package route after CO-3A/CO-3B moved current consumers to ./capability or ./test-fixtures; the implementation remains Core-internal.",
+        "scanEvidence": "CO-4 fresh consumer scan: rg -n -P --glob '!**/vendor/**' \"@alembic/core/(?:core/(?:enhancement|capability)|recipe-context(?!-capabilities))\" ../Alembic ../AlembicPlugin ../AlembicAgent returned zero matches."
+      },
+      "./core/enhancement": {
+        "removedAt": "2026-06-21",
+        "replacementFacade": "./enhancement",
+        "note": "CO-4 retired the legacy framework enhancement package route after CO-3A/CO-3B moved current consumers to ./enhancement; the registry stays Core-internal.",
+        "scanEvidence": "CO-4 fresh consumer scan: rg -n -P --glob '!**/vendor/**' \"@alembic/core/(?:core/(?:enhancement|capability)|recipe-context(?!-capabilities))\" ../Alembic ../AlembicPlugin ../AlembicAgent returned zero matches."
+      },
+      "./recipe-context": {
+        "removedAt": "2026-06-21",
+        "replacementFacade": "./recipe-context-capabilities",
+        "note": "CO-4 retired the old RecipeContext public route after CO-3B moved MCP handlers to the clean capability facade; detail/search/prime/relations handlers remain implemented and are not reclassified here.",
+        "scanEvidence": "CO-4 fresh consumer scan: rg -n -P --glob '!**/vendor/**' \"@alembic/core/(?:core/(?:enhancement|capability)|recipe-context(?!-capabilities))\" ../Alembic ../AlembicPlugin ../AlembicAgent returned zero matches."
+      },
+      "./service/evolution": {
+        "removedAt": "2026-06-12",
+        "replacementFacade": "./evolution",
+        "note": "Evolution services, diff impact helpers, planner and gateway contracts are exported by the stable ./evolution facade.",
+        "scanEvidence": "CO1 fresh 5-repo exact-specifier scan, 0 consumers (Alembic, AlembicAgent, AlembicPlugin, AlembicDashboard, AlembicCore); state-root evidence/raw/co1-removal-scans.txt"
+      },
+      "./service/knowledge": {
+        "removedAt": "2026-06-12",
+        "replacementFacade": "./knowledge",
+        "note": "Knowledge services, sync/path/source-ref helpers, and gateway contracts are exported by the stable ./knowledge facade.",
+        "scanEvidence": "CO1 fresh 5-repo exact-specifier scan, 0 consumers (Alembic, AlembicAgent, AlembicPlugin, AlembicDashboard, AlembicCore); state-root evidence/raw/co1-removal-scans.txt"
+      },
+      "./*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./core/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./core/analysis/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./core/capability/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./core/discovery/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./core/discovery/parsers/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./core/enhancement/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./daemon/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./domain/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./domain/dimension": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./domain/dimension/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./domain/evolution/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./domain/knowledge/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./domain/knowledge/values/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./domain/snippet/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./infrastructure/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./infrastructure/config/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./infrastructure/database/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./infrastructure/event/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./infrastructure/io/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./infrastructure/logging/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./infrastructure/report/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./infrastructure/signal/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./infrastructure/vector": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./infrastructure/vector/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./repository/evolution": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./repository/evolution/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./repository/guard": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./repository/guard/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./repository/knowledge": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./repository/knowledge/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./repository/memory": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./repository/memory/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./repository/search": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./repository/search/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./repository/session": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./repository/session/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./repository/sourceref": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./repository/sourceref/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./repository/token": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./repository/token/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./service/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./service/bootstrap/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./service/candidate/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./service/evolution/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./service/guard": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./service/guard/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./service/knowledge/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./service/panorama/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./service/quality/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./service/recipe/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./service/search": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./service/search/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./service/vector": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./service/vector/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./shared/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface. MT2 OutputBudget + CO3 errors re-pointed onto the root facade in RW1 (7777dcb).",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./types/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./workflows/capabilities/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./workflows/capabilities/host-agent/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./workflows/capabilities/persistence/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./workflows/capabilities/planning/dimensions/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./workflows/capabilities/planning/knowledge/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./workflows/capabilities/presentation/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./workflows/capabilities/project-intelligence/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./workflows/cold-start/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./workflows/knowledge-rescan/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      },
+      "./workflows/shared/*": {
+        "removedAt": "2026-06-13",
+        "replacementFacade": ".",
+        "note": "SD-5 phase-2 deletion (0.3.0 release wave RW2); zero consumers; future needs route through the 18 stable / 10 provisional facades via the root surface.",
+        "scanEvidence": "RW0 fresh re-scan 2026-06-13 (4 repos, mocks included, most-specific export-key resolution): 0 consumers. Evidence: alembic-0.3.0-release-wave/evidence/raw/rw0-rescan-2026-06-13.json"
+      }
+    },
+    "transitionalOwnership": {
+      "./*": {
+        "owner": "AlembicCore window",
+        "consumer": "none (frozen census 2026-06-12: 0 references in Alembic/AlembicAgent/AlembicPlugin/AlembicDashboard)",
+        "cleanupTrigger": "SD-5 phase-2 release-aligned deletion (target 0.3.0), gated on the post-CKG AlembicPlugin vendor refresh",
+        "note": "Root catch-all; kept only so unforeseen migration stragglers fail loudly at review, not silently at runtime."
+      },
+      "./domain/*": {
+        "owner": "AlembicCore window",
+        "consumer": "none (frozen census 2026-06-12: 0 references in Alembic/AlembicAgent/AlembicPlugin/AlembicDashboard)",
+        "cleanupTrigger": "SD-5 phase-2 release-aligned deletion (target 0.3.0), gated on the post-CKG AlembicPlugin vendor refresh",
+        "note": "Domain catch-all compatibility surface."
+      },
+      "./core/*": {
+        "owner": "AlembicCore window",
+        "consumer": "none (frozen census 2026-06-12: 0 references in Alembic/AlembicAgent/AlembicPlugin/AlembicDashboard)",
+        "cleanupTrigger": "SD-5 phase-2 release-aligned deletion (target 0.3.0), gated on the post-CKG AlembicPlugin vendor refresh",
+        "note": "Core catch-all compatibility surface."
+      },
+      "./infrastructure/*": {
+        "owner": "AlembicCore window",
+        "consumer": "none (frozen census 2026-06-12: 0 references in Alembic/AlembicAgent/AlembicPlugin/AlembicDashboard)",
+        "cleanupTrigger": "SD-5 phase-2 release-aligned deletion (target 0.3.0), gated on the post-CKG AlembicPlugin vendor refresh",
+        "note": "Infrastructure catch-all compatibility surface."
+      },
+      "./service/*": {
+        "owner": "AlembicCore window",
+        "consumer": "none (frozen census 2026-06-12: 0 references in Alembic/AlembicAgent/AlembicPlugin/AlembicDashboard)",
+        "cleanupTrigger": "SD-5 phase-2 release-aligned deletion (target 0.3.0), gated on the post-CKG AlembicPlugin vendor refresh",
+        "note": "Service catch-all compatibility surface."
+      },
+      "./domain/snippet/*": {
+        "owner": "AlembicCore window",
+        "consumer": "none (frozen census 2026-06-12: 0 references in Alembic/AlembicAgent/AlembicPlugin/AlembicDashboard)",
+        "cleanupTrigger": "SD-5 phase-2 release-aligned deletion (target 0.3.0), gated on the post-CKG AlembicPlugin vendor refresh",
+        "note": "Snippet entity; no stable facade home in this wave."
+      },
+      "./repository/guard/*": {
+        "owner": "AlembicCore window",
+        "consumer": "none (frozen census 2026-06-12: 0 references in Alembic/AlembicAgent/AlembicPlugin/AlembicDashboard)",
+        "cleanupTrigger": "SD-5 phase-2 release-aligned deletion (target 0.3.0), gated on the post-CKG AlembicPlugin vendor refresh",
+        "note": "Guard repository implementation; route ./repositories."
+      },
+      "./repository/search/*": {
+        "owner": "AlembicCore window",
+        "consumer": "none (frozen census 2026-06-12: 0 references in Alembic/AlembicAgent/AlembicPlugin/AlembicDashboard)",
+        "cleanupTrigger": "SD-5 phase-2 release-aligned deletion (target 0.3.0), gated on the post-CKG AlembicPlugin vendor refresh",
+        "note": "Search repository implementation; route ./repositories."
+      },
+      "./repository/session/*": {
+        "owner": "AlembicCore window",
+        "consumer": "none (frozen census 2026-06-12: 0 references in Alembic/AlembicAgent/AlembicPlugin/AlembicDashboard)",
+        "cleanupTrigger": "SD-5 phase-2 release-aligned deletion (target 0.3.0), gated on the post-CKG AlembicPlugin vendor refresh",
+        "note": "Session repository implementation; route ./repositories."
+      },
+      "./repository/base/*": {
+        "owner": "AlembicCore window",
+        "consumer": "Core internal tests; must-keep-transitional per Wave 3A manual decision",
+        "cleanupTrigger": "review-by 2026-09-12, then SD-5 phase-2 alignment",
+        "note": "Base repository plumbing."
+      },
+      "./repository/bootstrap/*": {
+        "owner": "AlembicCore window",
+        "consumer": "Core internal tests; must-keep-transitional per Wave 3A manual decision",
+        "cleanupTrigger": "review-by 2026-09-12, then SD-5 phase-2 alignment",
+        "note": "Bootstrap repository plumbing."
+      },
+      "./repository/code/*": {
+        "owner": "AlembicCore window",
+        "consumer": "Core internal tests; must-keep-transitional per Wave 3A manual decision",
+        "cleanupTrigger": "review-by 2026-09-12, then SD-5 phase-2 alignment",
+        "note": "Code repository plumbing."
+      },
+      "plugin-keep-alive": {
+        "owner": "AlembicPlugin window",
+        "consumer": "AlembicPlugin via file:../AlembicCore live link — remaining frozen specifiers include core/ast/lang-*, infrastructure/database/drizzle{,/schema}, and infrastructure/database/migrations/*; public source-graph replacement is completed by PCU-4.",
+        "cleanupTrigger": "post-CKG AlembicPlugin migration to stable facades + vendor refresh (SD-5 phase 2); the keep-alive list may only shrink via Plugin-side commits",
+        "note": "Hard constraint: every listed specifier stays importable and behavior-identical; zero AlembicPlugin edits from Core-side waves."
+      }
+    },
+    "deprecations": {
+      "schemaVersion": 1,
+      "deprecatedAt": "2026-06-12",
+      "removalRelease": "0.3.0 — SD-5 phase 2 EXECUTED (RW2, 2026-06-13): the 67 marks were removed; see closeout.removedExports.",
+      "note": "Phase-1 marks only (RC6 SD-5): these zero-consumer transitional/wildcard exports are scheduled for deletion; phase-2 deletion is out of CO1 scope. A fresh consumer scan before deletion remains mandatory.",
+      "exportPaths": []
+    },
+    "reviewBy": {
+      "schemaVersion": 1,
+      "note": "SD-5 phase-1 review-by dates for must-keep-transitional and keep-provisional entries; review decides promote / keep / deprecate.",
+      "dates": {
+        "./core/ast": "2026-09-12",
+        "./core/ast/*": "2026-09-12",
+        "./infrastructure/database/drizzle": "2026-09-12",
+        "./infrastructure/database/drizzle/*": "2026-09-12",
+        "./infrastructure/database/migrations/*": "2026-09-12",
+        "./repository/base": "2026-09-12",
+        "./repository/base/*": "2026-09-12",
+        "./repository/bootstrap": "2026-09-12",
+        "./repository/bootstrap/*": "2026-09-12",
+        "./repository/code": "2026-09-12",
+        "./repository/code/*": "2026-09-12",
+        "./repository/sync": "2026-09-12",
+        "./repository/sync/*": "2026-09-12",
+        "./core": "2026-09-12",
+        "./core/analysis": "2026-09-12",
+        "./core/discovery": "2026-09-12",
+        "./domain/knowledge": "2026-09-12",
+        "./infrastructure/database": "2026-09-12",
+        "./repository": "2026-09-12",
+        "./workflows": "2026-09-12",
+        "./workflows/surfaces": "2026-09-12",
+        "./workflows/surfaces/host-agent": "2026-09-12",
+        "./workflows/surfaces/persistence": "2026-09-12",
+        "./workflows/surfaces/planning/dimensions": "2026-09-12",
+        "./workflows/surfaces/planning/knowledge": "2026-09-12",
+        "./workflows/surfaces/presentation": "2026-09-12",
+        "./workflows/cold-start": "2026-09-12",
+        "./workflows/knowledge-rescan": "2026-09-12",
+        "./workflows/shared": "2026-09-12"
+      }
+    },
+    "duplicateRoutes": {
+      "schemaVersion": 1,
+      "note": "A7: transitional duplicates of stable facades. The transitional duplicate carries a deprecate mark (zero-consumer) or a review-by date (manual keep); the stable facade is the named route.",
+      "pairs": {
+        "./domain/dimension": {
+          "stableRoute": "./dimensions",
+          "disposition": "deprecated 2026-06-12 (zero consumers)"
+        },
+        "./infrastructure/vector": {
+          "stableRoute": "./vector",
+          "disposition": "deprecated 2026-06-12 (zero consumers)"
+        },
+        "./service/search": {
+          "stableRoute": "./search",
+          "disposition": "deprecated 2026-06-12 (zero consumers)"
+        },
+        "./service/vector": {
+          "stableRoute": "./vector",
+          "disposition": "deprecated 2026-06-12 (zero consumers)"
+        },
+        "./service/guard": {
+          "stableRoute": "./guard",
+          "disposition": "deprecated 2026-06-12 (zero consumers)"
+        },
+        "./repository": {
+          "stableRoute": "./repositories",
+          "disposition": "keep-provisional, review-by 2026-09-12"
+        },
+        "./infrastructure/database": {
+          "stableRoute": "./database",
+          "disposition": "keep-provisional, review-by 2026-09-12"
+        },
+        "./domain/knowledge": {
+          "stableRoute": "./knowledge",
+          "disposition": "keep-provisional, review-by 2026-09-12"
+        }
+      }
+    },
+    "narrowness": {
+      "schemaVersion": 1,
+      "measuredAt": "2026-06-29",
+      "note": "Shrink-only runtime-symbol budgets for provisional facades: a provisional facade may not re-export more runtime symbols than its frozen baseline (narrowness vs its transitional predecessors as of the CO1 freeze). Lower a baseline when a facade narrows; raising one requires a controller decision recorded in this file. The ./shared baseline was raised 189 -> 190 for the controller-authorized native ProjectScope registry loader surface in alembic-plan-space-membership-scoping-2026-06-29 P0/P1. The ./shared baseline was raised 190 -> 192 for the W2 cross-repo Core-consolidation of shared/shutdown (dual-host byte-identical implementation unified into Core, commit 0802eb0; workspace unification 2026-07-02, user-authorized batch).",
+      "baselines": {
+        "./config": 47,
+        "./infrastructure/report": 1,
+        "./service/bootstrap": 1,
+        "./service/candidate": 2,
+        "./service/quality": 2,
+        "./service/recipe": 2,
+        "./shared": 192,
+        "./types": 6
+      }
+    },
+    "trend": {
+      "schemaVersion": 1,
+      "note": "Shrink-only trend: transitional/wildcard/provisional counts and maxCounts may never exceed the last recorded entry. Append entries with check-public-api-boundary --record-trend after intentional shrink waves.",
+      "history": [
+        {
+          "date": "2026-06-12",
+          "exports": 126,
+          "stable-public": 18,
+          "provisional-public": 10,
+          "transitional-internal": 98,
+          "wildcardExports": 61,
+          "maxCounts": {
+            "transitional-internal": 98,
+            "wildcardExports": 61
+          },
+          "note": "CO1 freeze: 14 curated zero-consumer exports removed (140 -> 126)."
+        },
+        {
+          "date": "2026-06-13",
+          "exports": 59,
+          "stable-public": 18,
+          "provisional-public": 10,
+          "transitional-internal": 31,
+          "wildcardExports": 7,
+          "maxCounts": {
+            "transitional-internal": 31,
+            "wildcardExports": 7
+          }
+        },
+        {
+          "date": "2026-06-15",
+          "exports": 56,
+          "stable-public": 17,
+          "provisional-public": 10,
+          "transitional-internal": 29,
+          "wildcardExports": 7,
+          "maxCounts": {
+            "transitional-internal": 29,
+            "wildcardExports": 7
+          },
+          "note": "PCI-1B retry: retired public project-information routes ./project-intelligence, ./service/panorama, and ./workflows/capabilities/project-intelligence after consumer/import gates passed."
+        },
+        {
+          "date": "2026-06-21",
+          "exports": 60,
+          "stable-public": 23,
+          "provisional-public": 8,
+          "transitional-internal": 29,
+          "wildcardExports": 7,
+          "maxCounts": {
+            "transitional-internal": 29,
+            "wildcardExports": 7
+          },
+          "note": "CO-4: retired cleared legacy public routes ./core/capability, ./core/enhancement, and ./recipe-context after CO-3 consumer migrations and fresh zero scans."
+        }
+      ]
+    }
+  },
+  "stablePublicExports": [
+    ".",
+    "./capability",
+    "./daemon",
+    "./database",
+    "./dimensions",
+    "./enhancement",
+    "./events",
+    "./evolution",
+    "./sustain",
+    "./guard",
+    "./host-agent-workflows",
+    "./infrastructure/cache",
+    "./io",
+    "./knowledge",
+    "./logging",
+    "./memory",
+    "./plans",
+    "./project-context",
+    "./project-context-foundation",
+    "./project-context-capabilities",
+    "./production",
+    "./recipe-context-capabilities",
+    "./report",
+    "./repositories",
+    "./search",
+    "./service/planFacts",
+    "./test-fixtures",
+    "./types/graph-shared",
+    "./types/search-wire",
+    "./vector",
+    "./workspace"
+  ],
+  "provisionalPublicExports": [
+    "./config",
+    "./infrastructure/report",
+    "./service/bootstrap",
+    "./service/candidate",
+    "./service/quality",
+    "./service/recipe",
+    "./shared",
+    "./types"
+  ],
+  "transitionalInternalExports": [
+    "./core",
+    "./core/analysis",
+    "./core/ast",
+    "./core/discovery",
+    "./domain/knowledge",
+    "./infrastructure/database",
+    "./infrastructure/database/drizzle",
+    "./repository",
+    "./repository/base",
+    "./repository/bootstrap",
+    "./repository/code",
+    "./repository/sync",
+    "./workflows",
+    "./workflows/surfaces",
+    "./workflows/cold-start",
+    "./workflows/knowledge-rescan",
+    "./workflows/shared",
+    "./workflows/surfaces/host-agent",
+    "./workflows/surfaces/persistence",
+    "./workflows/surfaces/planning/dimensions",
+    "./workflows/surfaces/planning/knowledge",
+    "./workflows/surfaces/presentation"
+  ]
+}

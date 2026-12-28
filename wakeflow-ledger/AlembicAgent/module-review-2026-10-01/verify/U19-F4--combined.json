@@ -1,0 +1,11 @@
+{
+  "verdict": "confirmed",
+  "reasoning": "当前代码 src/agent/coordination/AgentRunCoordinator.ts:199-205 的 shouldAbort() 直接 await input.execution?.shouldAbort?.()，没有与 abortSignal 或期限竞速；它在 runOneChild（L108、L112）和 tiered 层前检查（L145）被调用。AgentService.run（L59-84）对可协调 profile 直接进入协调器，完全跳过 L85 起的 runOperation preflight，因此协调路径上协调器是唯一的取消闸门，而非协调路径的同一个 hook 被 runOperation 以 signal/timeoutMs 约束（L91-98，test/agent-lifecycle.test.ts:1888、1923 有对应测试）。现有协调测试（agent-surface-floor.test.ts『rechecks an external AbortSignal after an async cancellation hook returns false』）只验证 hook 释放后再读 signal，没有覆盖 hook 永不返回；上一轮台账 R05 对该文件无相关有意决定。探针复现：协调器在 hook 永不 resolve、abortSignal 已触发、且父 execution.timeoutMs=50 的情况下 300ms 内仍未结束；同一 hook 走非协调 AgentService.run 则按 aborted 返回。可达性：唯一宿主 ../Alembic/lib/recipe-pipeline/generate/execution/SessionExecutionBuilder.ts:228 的 shouldAbort 是同步布尔表达式，不可能挂起，所以当前生产路径不触发；公开契约 AgentRunContracts.ts:173 允许 Promise<boolean>，属于下一个调用方会踩的契约漂移，维持 medium。",
+  "reachable": "no",
+  "realCallChain": "宿主 SessionExecutionBuilder 构建 bootstrap 父输入（execution.shouldAbort 同步）→ AgentService.run → canCoordinate=true → AgentRunCoordinator.run → runChildren → tiered 层前 shouldAbort(parentInput)（L145）/ runOneChild 内 shouldAbort（L108、L112）→ await input.execution.shouldAbort()。当前宿主 hook 同步，不会挂起；只有异步且挂起的 hook 才触发。",
+  "probe": "tmp/review-probes/U19-F4/hanging-should-abort.probe.test.ts：①协调器 + 永不 resolve 的 shouldAbort + 10ms 后 controller.abort() + timeoutMs=50，race 300ms 结果 settled=false（hook 已进入）；②同一 hook 走非协调 AgentService.run，300ms 内 settled=true。命令 npx vitest run --config tmp/review-probes/vitest.probe.config.mts --maxWorkers=1 U19-F4，2/2 通过（即复现成立）。",
+  "adjustedSeverity": "medium",
+  "fixGuidance": "在协调器 shouldAbort 内复用 '#shared/operation.js' 的 runOperation 包裹宿主 hook，传入 parentInput.execution.abortSignal 和有效的 execution.timeoutMs；status 为 aborted/timeout 时返回 true 并记录可定位日志（触发条件、childId/tierIndex），status 为 error 时抛出 Error 交给现有 catch（runOneChild 产生 error 结果、层前检查走 fail('shouldAbort')）。不改公开类型；补一条协调路径挂起 hook 的回归测试。注意 timeoutMs 是父 run 的整体期限语义，若只想约束单次检查需另行确认是否引入单独的检查期限。",
+  "behaviorChange": "internal",
+  "contractRisk": "公开类型不变；仅在异步 hook 挂起时由“永久挂起”变为“按取消/超时结束子任务并聚合为 aborted”。当前唯一宿主的同步 hook 行为不变。"
+}

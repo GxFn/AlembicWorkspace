@@ -1,0 +1,256 @@
+{
+  "region": "R13",
+  "scope": "Read-only schema query modern output validation, selection narrowing, snapshot ownership and actual Runtime/Main consumers",
+  "baselineHead": "c27fae37fb4b9aba072f6295f7142c3b22787131",
+  "reviewedAt": "2026-09-27T05:18:32.605714+00:00",
+  "noCommitReason": "Root owns all formal source/test/docs/commits. Reviewer wrote ignored fixed references/probes/report only; no build/fullcheck, real provider key, neighbor mutation or subagents.",
+  "scopeRead": {
+    "full": [
+      "src/tools/catalog/schemaQuery.ts",
+      "src/tools/kernel/toolSchema.ts",
+      "src/tools/kernel/toolSelection.ts",
+      "test/tool-schema-projection.test.ts (767 baseline lines, 47 expanded tests)"
+    ],
+    "consumerSeams": [
+      "AgentRuntime #initLoop/#queryToolSchemas/#getIterationToolSchemas and tool action gates",
+      "RuntimeCapabilityCatalog -> actual registry view/projection",
+      "CapabilityCatalog/UnifiedToolCatalog returned parameter ownership and flat/lazy/model compatibility",
+      "Main AgentModule capabilityCatalog injection and HTTP capability listing"
+    ]
+  },
+  "confirmedFindings": [
+    {
+      "id": "R13-SCHEMA-01",
+      "priority": "P2",
+      "title": "Modern output fields can change between validation and use",
+      "status": "fixed-baseline RED confirmed; root notified",
+      "file": "src/tools/catalog/schemaQuery.ts",
+      "evidenceCases": [
+        {
+          "case": "result.schemas getter",
+          "observed": "First read yields a schema with Record parameters; later reads yield string parameters. Existing isSchemas validation accepts the first value, but actual Runtime provider receives invalid-after-validation."
+        },
+        {
+          "case": "schema entry parameters getter",
+          "observed": "Entry parameters passes the Record check once, then is reread as a string during projection/provider dispatch."
+        },
+        {
+          "case": "schema entry name getter",
+          "observed": "Entry name passes string check once, then a boxed String value coerces to the same selected key but reaches the provider as object, bypassing the existing name type check."
+        },
+        {
+          "case": "host allowedTools.code getter",
+          "observed": "First read is explicit [] (disabled), later reads become null. The current intersection rereads the external allowlist and grants code.read; actual Runtime enters the injected host router once."
+        }
+      ],
+      "actualChain": "Host ToolSchemaQueryPort -> queryToolSchemas validation/intersection -> AgentRuntime schema and allowedToolActions setup -> model request and allowlistGate -> injected ToolRouterContract.",
+      "existingContractOnly": "Parameters must already be a Record and name must already be string under isSchemas; [] already means disabled under toolSchema/toolSelection and formal tests. No new JSON Schema semantic, description or uniqueness requirement is introduced.",
+      "impactLimit": "Controlled JS host getter fixtures reproduce a boundary inconsistency. This does not claim malicious persisted JSON can execute accessors, or that Main builtin catalog currently returns such accessors; supported injected query ports are the reachable seam.",
+      "minimumRepair": "Read external DTO fields into a local declaration snapshot before validating or projecting them. Use the same captured schema-entry name/parameters and allowlist values throughout this call."
+    },
+    {
+      "id": "R13-SCHEMA-02",
+      "priority": "P2",
+      "title": "Sparse schema arrays bypass the existing member validator",
+      "status": "fixed-baseline RED confirmed; root notified",
+      "file": "src/tools/catalog/schemaQuery.ts:isSchemas",
+      "observed": "[validSchema, hole] is accepted because Array.every skips holes; projection silently drops the invalid slot and invokes the model. [validSchema, undefined] correctly rejects with Invalid ToolSchemaQueryPort result.",
+      "contract": "The issue is consistency of existing per-member object/name/parameters validation, not a new schema property rule.",
+      "minimumRepair": "Snapshot with Array.from (or equivalent dense iteration) so missing members remain undefined and fail the current validator. Apply the same existing member validation after snapshot."
+    }
+  ],
+  "finalRedMatrix": {
+    "log": "tmp/agent-schema-query-2026-09-27/schema-query-complete-red.log",
+    "tests": 7,
+    "failed": 5,
+    "passed": 2,
+    "exitCode": 1,
+    "controls": [
+      "Dense undefined schema entry rejects before model/host",
+      "Static non-record parameters rejects before model"
+    ],
+    "fixtureQuality": "Actual AgentRuntime and ReadCapability are used. Host execution fixture returns a complete valid envelope with diagnostics/trust; no file/network side effect. Fixed schemaQuery is selected by exact Vitest alias for Runtime; final probe reads [] on the first host action getter call, so simply validating then rereading cannot pass."
+  },
+  "minimalSnapshotBoundary": {
+    "modernResult": "Read schemas, allowedTools and unavailable once into local variables; do not continue using original result property getters after validation.",
+    "schemaArray": "Create dense local members with Array.from before per-member validation; this exposes holes as invalid undefined values.",
+    "schemaEntries": "Shallow snapshot the entry so name and parameters are ordinary local values, then apply the existing shape predicate. Preserve arbitrary extension values by reference where appropriate; do not structuredClone the entire schema or reject optional/opaque metadata.",
+    "allowlist": "Read Object.entries once from the external allowedTools object and capture action arrays with dense iteration before applying existing string-list validation/intersection. Avoid using a validator that reads getters and then reading the original object again.",
+    "unavailable": "Preserve its existing optional shape. A local snapshot of the array/rows can keep the same current tool/reason/action/operation checks; do not promote diagnostics into permissions.",
+    "noNewDeepTrustFramework": "The repair is a bounded declaration snapshot for fields actually consumed at this seam. No recursive malicious-JS sandbox, universal JSON-schema validation, name uniqueness gate or all-metadata structuredClone is required.",
+    "authority": "Original incoming selection snapshot still bounds all outputs. Modern allowedTools is a complete action set and must be intersected; legacy output has no such set and retains selection-only compatibility. Do not conflate missing modern tool keys with sparse host availability semantics.",
+    "architecture": "Root proposed single-file separation of modern read/validation and legacy method resolution with one shared final authorization projection is appropriate. No new forwarding class/module or merge of generic and builtin catalogs is needed."
+  },
+  "retainedContractsFromOwner": [
+    "Missing/null selection selects registered tools; []/{} means none; entry null/undefined means all actions; [] disables a tool.",
+    "Flat generic schemas do not need builtin action envelope; custom action words remain permitted vocabulary and no action argument is invented.",
+    "Missing description in older schema fixtures remains allowed by the current runtime validator.",
+    "Modern and legacy query ports are synchronous; Promise results reject while late rejection is observed safely.",
+    "Original stage selection cannot be widened by modern/legacy/diagnostic input mutations; runtime active resources retain identity.",
+    "Legacy explicit full prefers available full methods; mixed-only keeps best-effort results with legacy_mode_degraded, and onLegacy receives the actual method name.",
+    "Default/mixed legacy method order and generic first-round/expanded lazy behavior remain.",
+    "Full modelRef and explicit apiModelId support model overrides; bare IDs containing colons are not split by catalogs.",
+    "Builtin registry views clone/freeze declaration data without cloning/freezing handlers. Generic projections own nested input schema copies, while getDefinition/getHandler keep original identities.",
+    "No V1 retirement or public contract deletion is implied by this cleanup."
+  ],
+  "realConsumers": [
+    {
+      "file": "src/agent/runtime/AgentRuntime.ts",
+      "role": "Private #queryToolSchemas loads capabilityCatalog after ledger preparation, sends mixed/model/apiModelId/current runtime resources; #initLoop derives both model schemas and allowed action sets from the result. The later gate enforces allowed actions before external host entry."
+    },
+    {
+      "file": "../Alembic/lib/injection/modules/AgentModule.ts",
+      "role": "Main binds RuntimeCapabilityCatalog availability to ToolContextFactory.getAvailability(runtime), using the same real host capability source as ToolRouterAdapter."
+    },
+    {
+      "file": "../Alembic/lib/http/routes/ai.ts",
+      "role": "Main HTTP capability listing calls catalog.querySchemas({runtime:{}}) directly when available, with legacy toToolSchemas fallback. Empty runtime honestly lacks dimension ledger/coordinator; no neighbor change is required."
+    }
+  ],
+  "ownershipAssessment": {
+    "knownSafeBuiltinPath": "RuntimeCapabilityCatalog uses fresh registry projections and cloned action parameters; CapabilityCatalog/UnifiedToolCatalog copy JSON input schema for normal output. No demonstrated global registered-schema mutation in those builtin paths.",
+    "boundaryGap": "queryToolSchemas accepts external synchronous port results but validates and then repeatedly reads those objects. The confirmed issue concerns consistency of that existing validation and captured authorization, not requiring new blanket immutable outputs.",
+    "runtimeReferences": "Ledger, coordinator and sharedState remain active references in portQuery.runtime. The repair must not structuredClone these resources.",
+    "notPromoted": [
+      "Duplicate tool names without an existing uniqueness rule",
+      "Description strictness changes",
+      "Stricter generic flat action schemas",
+      "All nested JSON-schema property semantics",
+      "Date/Map/prototype rejection without a reachable widening or declared requirement"
+    ]
+  },
+  "validation": [
+    {
+      "command": "PATH=\"$PWD/tmp/npm-cache/_npx/52027bd8fc0022aa/node_modules/.bin:$PATH\" node node_modules/vitest/vitest.mjs run --config tmp/agent-schema-query-2026-09-27/schema-query-baseline.config.ts --maxWorkers=1",
+      "log": "tmp/agent-schema-query-2026-09-27/schema-query-complete-red.log",
+      "files": 1,
+      "failed": 5,
+      "passed": 2,
+      "exitCode": 1
+    },
+    {
+      "command": "PATH=\"$PWD/tmp/npm-cache/_npx/52027bd8fc0022aa/node_modules/.bin:$PATH\" node node_modules/vitest/vitest.mjs run --config tmp/agent-schema-query-2026-09-27/baseline-owner.config.ts --maxWorkers=1",
+      "log": "tmp/agent-schema-query-2026-09-27/schema-owner-baseline-green.log",
+      "files": 1,
+      "passed": 47,
+      "failed": 0,
+      "exitCode": 0,
+      "method": "Exact c27fae3 owner copied to ignored tmp with relative source imports adjusted and its query import fixed to baseline schemaQuery. Exact alias also fixes the Runtime query dependency. No formal tests modified by reviewer."
+    }
+  ],
+  "testOwnerRecommendation": "Promote only meaningful regression cases into existing tool-schema-projection.test.ts modern query-port describe, preferably table-driven entry-field cases. Keep its legacy/full/flat/lazy/model/resource controls. Scratch fixed baseline and full copied owner stay ignored; no new permanent mirrored suite.",
+  "sources": [
+    {
+      "path": "src/tools/catalog/schemaQuery.ts",
+      "baselineSha256": "fe406df4edf7fd22a5df218619efadf5029ba9700fa3fa101ec0821149104cd2",
+      "currentSha256": "c6bfd11775c359f97626b7e059843fe0e9f46e1e5bf8981e5e12842ae7c727cc"
+    },
+    {
+      "path": "src/tools/kernel/toolSchema.ts",
+      "baselineSha256": "880f99b3b3ef012045cee796f2933b1c17c28b4e3eff285e77451e514193b60e",
+      "currentSha256": "880f99b3b3ef012045cee796f2933b1c17c28b4e3eff285e77451e514193b60e"
+    },
+    {
+      "path": "src/tools/kernel/toolSelection.ts",
+      "baselineSha256": "e0489b397d5e717c9061404baeb439b642fe2e5e64315f6388304c1713f7bb85",
+      "currentSha256": "e0489b397d5e717c9061404baeb439b642fe2e5e64315f6388304c1713f7bb85"
+    },
+    {
+      "path": "src/agent/runtime/AgentRuntime.ts",
+      "baselineSha256": "f5fc1c32f127f072511c00cc4c54cb632465ad8a4eae0478b57ad015762c489e",
+      "currentSha256": "f5fc1c32f127f072511c00cc4c54cb632465ad8a4eae0478b57ad015762c489e"
+    },
+    {
+      "path": "src/tools/runtime/adapter/RuntimeCapabilityCatalog.ts",
+      "baselineSha256": "9185d2674a83f3d4067cace5a75428c850f9f55ed46d132e35ecca495bf15504",
+      "currentSha256": "9185d2674a83f3d4067cace5a75428c850f9f55ed46d132e35ecca495bf15504"
+    },
+    {
+      "path": "src/tools/runtime/selection.ts",
+      "baselineSha256": "ebb59da5b35b1962b3c477b07c2a23a7ee582d356c6611d8c23d15a07bc212ec",
+      "currentSha256": "ebb59da5b35b1962b3c477b07c2a23a7ee582d356c6611d8c23d15a07bc212ec"
+    },
+    {
+      "path": "src/tools/runtime/registry.ts",
+      "baselineSha256": "132a8c0de9c65d2d328ebbcb6e43405ef2991903298202cbc87473c1cd47aa94",
+      "currentSha256": "132a8c0de9c65d2d328ebbcb6e43405ef2991903298202cbc87473c1cd47aa94"
+    },
+    {
+      "path": "src/tools/catalog/CapabilityCatalog.ts",
+      "baselineSha256": "f2c4690495d3d9ff85af0bffa7b694818b12c3a6b590c9c65dfd96ee8b58aaf4",
+      "currentSha256": "f2c4690495d3d9ff85af0bffa7b694818b12c3a6b590c9c65dfd96ee8b58aaf4"
+    },
+    {
+      "path": "src/tools/catalog/UnifiedToolCatalog.ts",
+      "baselineSha256": "d31b18cecf294bff54469960dde27b6f4269ce226129b92b8a34db19d174f3d6",
+      "currentSha256": "d31b18cecf294bff54469960dde27b6f4269ce226129b92b8a34db19d174f3d6"
+    },
+    {
+      "path": "test/tool-schema-projection.test.ts",
+      "baselineSha256": "8547cf350317f89563311db352c65e39c04b985cfccfa13fa7a2eb9cb1952e09",
+      "currentSha256": "28a92e7bcace7477899c9942f876893b41ecae6256de18dd32edd6fe3f09304b"
+    },
+    {
+      "path": "docs/tool-host-integration.md",
+      "baselineSha256": "d54b3fb44694c2b43fcbbce121613facb51a14ca609cef1577f2d82d410f123b",
+      "currentSha256": "d54b3fb44694c2b43fcbbce121613facb51a14ca609cef1577f2d82d410f123b"
+    }
+  ],
+  "neighborHashes": [
+    {
+      "path": "../Alembic/lib/injection/modules/AgentModule.ts",
+      "sha256": "0c9c0c75731f2d322e712713228b7d79d036578f93e6927ca708c3656ffa8ebb"
+    },
+    {
+      "path": "../Alembic/lib/http/routes/ai.ts",
+      "sha256": "859bb2c28e4b18191a19db85868018305f013798466c580be8a1e87f2a09f33c"
+    }
+  ],
+  "evidenceHashes": [
+    {
+      "path": "tmp/agent-schema-query-2026-09-27/baseline-schemaQuery.ts",
+      "sha256": "f76548703a236d330d0c7bb868a4c847dd3922e204181551e0ac61fa84b674f3"
+    },
+    {
+      "path": "tmp/agent-schema-query-2026-09-27/schema-query-baseline-snapshot.json",
+      "sha256": "77c147672d3b3c24549a2c0e86d380f92989996e4ca0fd52f7a640288c886820"
+    },
+    {
+      "path": "tmp/agent-schema-query-2026-09-27/schema-query-probe.test.ts",
+      "sha256": "f60d139e1878588836b59069e674946122ed4e81b96e4ea017e29892a74b4b61"
+    },
+    {
+      "path": "tmp/agent-schema-query-2026-09-27/schema-query-baseline.config.ts",
+      "sha256": "9666b51de476c8793d1c3d083ede7d7aea84a34667e248ac6cba5fff4f6e4cd5"
+    },
+    {
+      "path": "tmp/agent-schema-query-2026-09-27/schema-query-current.config.ts",
+      "sha256": "fea5c4220ebe72166f6698e507b1b11f98ac6854e798823bdb3626fac6cb264c"
+    },
+    {
+      "path": "tmp/agent-schema-query-2026-09-27/schema-query-red.log",
+      "sha256": "b331e2876af1477923d742726383fbfd4cd5e4d0f15238efa8e20d9deedf6100"
+    },
+    {
+      "path": "tmp/agent-schema-query-2026-09-27/schema-query-expanded-red.log",
+      "sha256": "0c732b1b92b63af2878d6686990cd46ce80daa888918ebb771537cb534413421"
+    },
+    {
+      "path": "tmp/agent-schema-query-2026-09-27/schema-query-complete-red.log",
+      "sha256": "5d579bdd115bd1af8479fd18fe77450fa38d9f19cdc7eddc8b017d1212209060"
+    },
+    {
+      "path": "tmp/agent-schema-query-2026-09-27/baseline-owner.test.ts",
+      "sha256": "d991e5eb470a7b7c42520705feb01a9cc47208a7449498706db6996009335f6c"
+    },
+    {
+      "path": "tmp/agent-schema-query-2026-09-27/baseline-owner.config.ts",
+      "sha256": "d3b99863674ea2d6ab27da75aa21fb64beace44c11bf12d1974e6c5664304b5d"
+    },
+    {
+      "path": "tmp/agent-schema-query-2026-09-27/schema-owner-baseline-green.log",
+      "sha256": "b805177384c10405ce6b8187a4fd10837183adac87dc718489156f7956de94a4"
+    }
+  ],
+  "nextStep": "RED investigation is complete. Root implements bounded snapshot/validation and single-file consolidation, then requests same-entry GREEN and compatibility cross. All reviewer dynamic processes have finished; no build performed."
+}

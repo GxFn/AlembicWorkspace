@@ -1,0 +1,44 @@
+{
+  "verdicts": [
+    {
+      "findingId": "U52-F5",
+      "verdict": "confirmed",
+      "reasoning": "ScopedModuleMiningProfile.ts:13-16、43-46 只声明 persona.system。全仓库 persona 唯一的提示读取点是 SystemPromptBuilder.ts:100-101 的 persona.description；rg 'persona?.system' 在 src 和 ../Alembic/lib 中都没有命中。AgentProfileCompiler 和 getPreset 只是把 persona 原样合并后传给 AgentRuntime，再交给 SystemPromptBuilder，所以 system 键没有任何消费者。文本里写的“不得写 repository”，和 generateDimensionPipeline produce 阶段提交候选的语义也确实矛盾。这只是误导性死声明，不影响运行，因此定为 low。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "删除两处 persona.system，模块边界改由 AgentRunCoordinator 注入的 promptContext/dimConfig 表达，必要时在 partition 处补一行中文注释。如果要保留给维护者看的说明，改成 profile 旁的代码注释，并修正“不得写 repository”的措辞。不要改成 persona.description：这会改变无 systemPrompt 阶段的提示，而且当前也没有这样的阶段。",
+      "behaviorChange": "none"
+    },
+    {
+      "findingId": "U52-F6",
+      "verdict": "confirmed",
+      "reasoning": "rg 'signal-analysis' 只命中 signal.profile.ts:5 和 AgentProfileCompiler.ts:210 的特判；test、../Alembic/lib、../Alembic/bin 都没有调用者。'suggest_skills|create_skill' 在 src/tools 和宿主中都没有注册，所以 auto 模式授予的是两个不存在的工具 id。上一轮台账 R08 对该文件没有记录发现，也没有说明这是有意保留。删除它会改变 BUILTIN_PROFILES 的数组内容（公开值），需要和待决事项②（公开面收窄）一起处理。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "依赖待决事项②（公开面收窄）的决定。获批后，按删除规则准备扫描结果、确认无替代入口需求、补测试证据，再删除 signal.profile.ts、definitions/index.ts 中的展开和 AgentProfileCompiler.ts:210-212 的特判；同时检查 BUILTIN_PROFILES 相关测试和快照。决定之前不要擅自删除；如果需要先止血，只删除指向不存在工具的 auto 特判，并在中文注释里说明原因。",
+      "behaviorChange": "public-api"
+    },
+    {
+      "findingId": "U52-F7",
+      "verdict": "confirmed",
+      "reasoning": "compileStrategy 在 AgentProfileCompiler.ts:176-177 对 fanout 模板直接返回 undefined，strategy 里的 childProfile/partitioner/merge 都被丢弃。AgentRunCoordinator.ts:50-58 只读 concurrency.partitioner/merge；rg 'abortPolicy' 只命中两处声明和类型定义。实际取消语义是：runOneChild 在启动前调用 shouldAbort（等同 stop-new），而 partition 原样传下 input.execution，父级 abortSignal 会直接取消正在运行的 child（等同 cancel-running）。这与声明的 finish-tier 不符。现在没有错误输出，但声明会误导人，属于契约漂移，定为 low。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "两种做法任选其一。(a) 删除两个 profile 中的 abortPolicy；在 AgentRunContracts 的 abortPolicy 字段或 AgentConcurrencyPlan 注释中写明协调器的实际语义（停止派发新 child，父级 signal 透传取消运行中的 child）；同时把 fanout 模板收窄为标记，或注释说明 fanout 编排只读 concurrency。(b) 在协调器中真正实现 abortPolicy，并补取消测试。做法 (b) 会改变宿主冷启动取消行为，需要另行确认。收窄 AgentStrategyTemplate 的 fanout 字段属于类型变化，要先确认它不在冻结的公开签名中。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U52-F8",
+      "verdict": "confirmed",
+      "reasoning": "insightPreset.ts:36 写的是“三态 pass/retry/degrade”，但 PipelineStrategy.ts:459-681 还处理 analysis_retry、record_repair、summary_rewrite、degraded_no_findings、degraded_budget_exhausted、retry_exhausted、aborted 等动作。:40 引用的 bootstrap-dimension 在 src 中已不存在，现在是 generate-dimension/module-mining-dimension。:41/:99 说 onToolCall 由 orchestrator 按维度注入，但 rg 只找到 PipelineStrategy.ts:1074 读取 stage.onToolCall，没有任何代码给 stage 设置它；runtime 级 onToolCall 来自 AgentService 的 execution.onToolCall。presets/index.ts:8 写的宿主行号 ai.ts:716+，实际 PRESETS 的消费在 ../Alembic/lib/http/routes/ai.ts:731。:68 的 '@returns }' 也是残缺的。全部属于注释漂移。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "只改注释：列出当前门动作集合，或改为指向 PipelineStrategy 门动作处理处；把 profile 名改成 generate-dimension/module-mining-dimension；删除 stage 级 onToolCall 的注入说明，改为说明 runtime 级 onToolCall 经 AgentService execution.onToolCall 传入；宿主引用去掉行号，改成 'ai.ts 的 PRESETS 投影'；补全 getPreset 的 @returns 说明。",
+      "behaviorChange": "none"
+    },
+    {
+      "findingId": "U52-F9",
+      "verdict": "confirmed",
+      "reasoning": "types.ts:42-44 的 single/pipeline/fanOut 三个字段确实没有读取者（rg 没有命中 .fanOut、.single、.pipeline 的读取），这部分属实。拼写不一致这条论据要打折扣：AgentProfileOverride.strategy 的类型是 Record<string, unknown>，表示的是运行时 StrategyConfig 词汇（'fan_out'，与 FanOutStrategy.name 一致），而不是 AgentStrategyTemplate 的模板词汇（'fanout'），两套词汇本来就分层。把模板 {type:'fanout'} 传给 override 会显式抛出 'Unknown strategy type'，不会静默出错。类似地，{type:'pipeline', factory} 模板经 override 传入时会得到 stages 为空的 PipelineStrategy，这是同一类“override 不认模板”的问题，而且更隐蔽，当前没有调用方走这条路径。整体属于死字段加文档或契约澄清，定为 low。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "删除 StrategyConfig 的三个无用字段（只是类型，先确认它们不在冻结签名中）。在 #compileOverride 或 AgentProfileOverride.strategy 注释中写明它接受运行时 StrategyConfig 词汇（single/pipeline 含 stages/fan_out），不接受 profile 模板（fanout/pipeline+factory）。可选：在 #compileOverride 检测到模板形态（带 factory 或 type==='fanout'）时抛出明确的 Error 并记录诊断。",
+      "behaviorChange": "internal"
+    }
+  ]
+}

@@ -1,0 +1,264 @@
+{
+  "unitId": "U17",
+  "moduleSummary": "L4-tools-runtime 的 knowledge handler 子模块（authoring/contracts/input/management/operation，共 1320 行）。五个文件自 2026-09-21 R04 审阅后字节未变（sha256 与台账 currentSha256 一致），R04 的 K04-1/2/5 修复仍在。本轮按当前代码重新追踪到 Core（RecipeProductionGateway、styleWaiver、gateRules、ProposalGateway、EvolutionPolicy、KnowledgeService.update）与宿主（Alembic/lib/tools/ToolContextFactory.ts 注入 knowledgeManagement/recipeGateway/stagingManager/proposalGateway）的真实调用链。主要新问题：(1) knowledge.manage 没有操作级权限，唯一暴露 manage 的 Evolution 能力可以在生产中直接调用 approve/publish/update/reject，绕过提案观察窗口和人工复核；(2) 风格修复子调用只按“违规条数减少”采纳，可能把本可带 advisory 入库的候选变成硬拒，或把超过 1800 字的 markdown 截断后入库；(3) 维度运行强制使用 allowedKnowledgeTypes[0]，静默覆盖模型给出的合法 knowledgeType；(4) 去项目名前缀的正则没有词边界，会改坏标题；(5) 拒绝止损只统计最终门禁拒绝。operation.ts 本轮没有新问题。三个测试套件（SubmissionSanitize、recipe-production-profile-adapter、tool-system）在本机实测 214 条全部通过。",
+  "files": [
+    {
+      "path": "src/tools/runtime/handlers/knowledge/authoring.ts",
+      "readCompletely": true,
+      "lines": 409,
+      "responsibility": "knowledge.submit 写入前的准备流水线，依次执行：同标题硬止损、台账 evidenceRefs 展开与回推、EVIDENCE_REFS_REQUIRED 核心保证、来源净化、Core production prepare（剥除不安全 coreCode）、Core 权威门禁评估、graphRefs 注入、软规则 waiver、风格修复子调用、软违规转 advisory、硬拒反馈与拒绝止损。它不持有生产写口（createOrStage 由 submission.ts 调用），也不实现 Core 门禁规则本身。",
+      "interface": [
+        {
+          "name": "prepareSubmission",
+          "kind": "async function",
+          "contract": "输入为 (params, ctx: Pick<ToolContext,'projectRoot'|'runtime'|'abortSignal'>)。返回 {status:'rejected', result: ToolResult(fail)}，或 {status:'ready', item, effectiveItem, preparedProduction, effectiveDimensionId, isBootstrap}。所有拒绝都折叠成 fail 字符串，不抛错（buildSubmissionInput、门禁或修复内部抛出的异常由 submission.ts 外层 catch 处理）。取消只在风格修复之后和返回之前检查，命中时返回 rejected+aborted。会改写 sharedState._sessionCounters 里的计数（标题尝试、waiver、修复预算、拒绝 streak/total、submitRepairStats）。"
+        }
+      ],
+      "consumers": [
+        "src/tools/runtime/handlers/knowledge/submission.ts（handleSubmit 在 validateSubmitParams 之后调用，ready 时用 effectiveItem 调 Core createOrStage）",
+        "宿主不直接 import；生产链路为 Alembic/lib/tools/ToolContextFactory.ts 注入 recipeGateway → ToolRouterAdapter → knowledge.submit"
+      ],
+      "dependencies": [
+        "@alembic/core/knowledge（applyStyleWaiver, isSoftAuthoringViolation, getImperativeVerbAllowlist, STYLE_WAIVER_SESSION_LIMIT）",
+        "@alembic/core/logging",
+        "#tools/kernel/registry.js（fail, ToolContext）",
+        "../recipeAuthoringGate.js、../recipeProductionAdapter.js、../submitEvidenceExpansion.js",
+        "./input.js、./operation.js、./sessionState.js、./sources.js"
+      ],
+      "failureHandling": "门禁、展开、证据拒绝都会打 warn 日志并返回 fail 字符串；修复子调用失败或没有改进时打 warn，再走原拒绝或 advisory 路径；取消只在修复之后和最终返回之前检查。拒绝止损的 streak/total 只在最终门禁拒绝分支累加，前置拒绝（展开失败、EVIDENCE_REFS_REQUIRED、同标题硬止损）不计入（见 U17-F5）。没有部分结果语义。",
+      "testCoverage": "test/SubmissionSanitize.test.ts 覆盖 EVIDENCE_REFS_REQUIRED、refs 回推、advisory、修复子调用单元；test/recipe-production-profile-adapter.test.ts 覆盖修复取消后不落库(731)、修复后重新 prepare(917)、跨投影共享修复预算(958)、第 4 次同标题止损(995)、Core 硬违规矩阵；test/recipe-authoring-inprocess-flatten.test.ts 覆盖 waiver 单源。缺口：修复采纳后引入硬违规或截断 markdown（F2）、拒绝止损 3/12 档位与前置拒绝计数（F5）、waiver 与 advisory 的交互（F10）都没有用例。",
+      "layerFit": "层级合适：属于 tools 层的 handler 编排，只依赖 shared/kernel 与 Core 包子路径。文件较长，但各阶段顺序耦合，不建议机械拆分。",
+      "verdict": "needs-fix"
+    },
+    {
+      "path": "src/tools/runtime/handlers/knowledge/contracts.ts",
+      "readCompletely": true,
+      "lines": 37,
+      "responsibility": "知识 handler 内部使用的类型别名与来源常量：AGENT_RUNTIME_SOURCE、LEGACY_IDE_AGENT_SOURCE、DimensionMetaLike、SearchResult/SearchEngineLike（kernel 端口别名）、RecipeGatewayLike（Core RecipeProductionPort 别名），以及已废弃的 KnowledgeRepoLike。不包含运行时逻辑。",
+      "interface": [
+        { "name": "AGENT_RUNTIME_SOURCE", "kind": "const 'alembic-agent'", "contract": "Agent 生产写入的 source/userId 标签，同时是进化提案 source 的默认值。" },
+        { "name": "LEGACY_IDE_AGENT_SOURCE", "kind": "const 'ide-agent'", "contract": "仍被接受的旧进化提案 source。" },
+        { "name": "DimensionMetaLike", "kind": "interface", "contract": "{id, outputType?, allowedKnowledgeTypes?}，即 runtime.dimensionMeta 的最小形状。" },
+        { "name": "SearchResult / SearchEngineLike", "kind": "type alias", "contract": "kernel KnowledgeSearchResult/KnowledgeSearchPort 的别名。" },
+        { "name": "RecipeGatewayLike", "kind": "type alias", "contract": "即 Core RecipeProductionPort（createOrStage/evaluateReadiness/publish）。" },
+        { "name": "KnowledgeRepoLike", "kind": "interface (@deprecated)", "contract": "旧组合读取/管理端口；src、test 与宿主中都没有消费者。" }
+      ],
+      "consumers": [
+        "knowledge/input.ts（AGENT_RUNTIME_SOURCE, DimensionMetaLike）",
+        "knowledge/management.ts（来源常量, RecipeGatewayLike）",
+        "knowledge/submission.ts（AGENT_RUNTIME_SOURCE, RecipeGatewayLike）",
+        "knowledge/submissionResult.ts（RecipeGatewayLike）",
+        "knowledge/queries.ts（SearchEngineLike, SearchResult）",
+        "宿主无直接引用"
+      ],
+      "dependencies": ["@alembic/core（RecipeProductionPort 类型）", "#tools/kernel/knowledge.js"],
+      "failureHandling": "纯类型/常量文件，不涉及失败处理。",
+      "testCoverage": "没有直接测试，由各 handler 测试间接覆盖类型使用。",
+      "layerFit": "合适。KnowledgeRepoLike 是没有消费者的兼容残留（F9）。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/tools/runtime/handlers/knowledge/input.ts",
+      "readCompletely": true,
+      "lines": 285,
+      "responsibility": "knowledge 工具输入的廉价结构校验与字段归一化：manage 输入校验（含 update 可编辑字段白名单，对齐 Core KnowledgeService.update 的 UPDATABLE）、submit 存在性前检、候选 item 组装（去项目名前缀、来源归一、默认 usageGuide、knowledgeType/category/language 默认值、维度 tags、source 标记）。不执行查询、AI 调用或持久化。",
+      "interface": [
+        { "name": "validateManagementInput", "kind": "function", "contract": "(params) → 错误字符串或 null。检查 id 必填（review-queue 除外）、data 必须为对象、limit 为正安全整数、score 为有限数、进化 confidence 在 [0,1]、update 字段白名单（含 symbol 键）。不抛错。" },
+        { "name": "validateSubmitParams", "kind": "function", "contract": "(params) → 用 '; ' 连接的错误字符串或 null。只校验存在性与结构，长度类阈值交给 Core 门禁；接受 reasoning.sources 或 evidenceRefs 二者之一。" },
+        { "name": "buildSubmissionInput", "kind": "function", "contract": "(params, ctx) → {item, effectiveDimensionId, isBootstrap}。副作用：原地改写 params.title（去项目名前缀）。knowledgeType 在维度运行中强制取 allowedKnowledgeTypes[0]（F3）。" },
+        { "name": "pickString / stringValue / numberValue / recordValue / uniqueStrings", "kind": "function", "contract": "小型归一化工具。pickString 会 trim，stringValue 不 trim；uniqueStrings 去重时不 trim 元素。" }
+      ],
+      "consumers": [
+        "knowledge/submission.ts（validateSubmitParams, pickString, uniqueStrings）",
+        "knowledge/authoring.ts（buildSubmissionInput, pickString, recordValue）",
+        "knowledge/management.ts（validateManagementInput 及 value 工具）",
+        "knowledge/sessionState.ts（numberValue）"
+      ],
+      "dependencies": ["node:path", "@alembic/core/dimensions（dimensionTags）", "#tools/kernel/registry.js（类型）", "./contracts.js"],
+      "failureHandling": "校验函数返回错误字符串，不抛错。buildSubmissionInput 假定前检已通过（content 被直接 cast）。默认值替换（knowledgeType、category、language、confidence 0.75、usageGuide 模板）都不打日志。",
+      "testCoverage": "test/recipe-production-profile-adapter.test.ts 的 manage confidence/字段白名单用例间接覆盖 validateManagementInput；submit 前检由 SubmissionSanitize/profile-adapter 间接覆盖。缺口：stripProjectNamePrefix 的边界（F4）和 allowedKnowledgeTypes 覆盖规则（F3）没有用例。",
+      "layerFit": "合适。MANAGEMENT_EDITABLE_FIELDS 复制了 Core 未导出的 UPDATABLE 列表，属已记录的跨仓重复（见 crossFileNotes）。",
+      "verdict": "needs-fix"
+    },
+    {
+      "path": "src/tools/runtime/handlers/knowledge/management.ts",
+      "readCompletely": true,
+      "lines": 541,
+      "responsibility": "knowledge.manage 的全部操作分派。approve/publish 走 Core readiness 加 RecipeProductionPort.publish；reject/update/score/validate 走宿主注入的 knowledgeManagement（无显式端口时用 legacy knowledgeRepo）；review/review-queue 走 StagingManager；evolve/deprecate/skip_evolution 走 ProposalGateway。同时负责端口缺失、写入失败（partial/unknown/readiness-blocked）的结构化投影。生命周期规则与再验证不在这里，属于 Core。",
+      "interface": [
+        { "name": "handleManage", "kind": "async function", "contract": "(params, ctx: ToolContext) → ToolResult。非法 operation 或校验失败返回 fail；端口缺失返回 ok:false + data.status 'port-unavailable'；写入异常返回 ok:false + writeState(partial|unknown|not-started) + requiresReadback，requiresReadback 时带 degraded meta。只读操作（readiness、review-queue、validate）用 runOperation 响应取消；写操作一旦发出就等待真实回执，取消后完成的写入通过 completedMutationMeta 标记 degraded。没有操作级权限检查（F1）。" }
+      ],
+      "consumers": [
+        "src/tools/runtime/handlers/knowledge.ts（action 'manage' 分派）→ src/tools/runtime/registry.ts → ToolRouter",
+        "唯一暴露 knowledge.manage 的能力：src/tools/runtime/toolsets/Evolution.ts（allowedTools.knowledge 包含 'manage'）；src/agent/runs/evolution/EvolutionAgentRun.ts 写入 sharedState.evolutionProposalSource",
+        "宿主：Alembic/lib/tools/ToolContextFactory.ts:158-162 注入 recipeGateway/knowledgeManagement/stagingManager/proposalGateway；Alembic/lib/recipe-pipeline/generate/incremental/IncrementalRescanWorkflow.ts:450 传 proposalSource 'rescan-evolution'",
+        "下游计数：src/agent/utils/toolOutcomes.ts、evolution handoff 读取 data.status/outcome"
+      ],
+      "dependencies": ["@alembic/core/sustain（EvolutionDecision, EvolutionResult, ProposalGateway, StagingManager 类型）", "#shared/operation.js（runOperation）", "#tools/kernel/registry.js", "./contracts.js、./input.js、./operation.js"],
+      "failureHandling": "managementFailure 根据 Core error code/details 推导 partial/unknown/not-started，不声称已回滚；publish 回执为 null 时抛 KNOWLEDGE_WRITE_RECEIPT_UNAVAILABLE，进入 unknown+requiresReadback。进化 outcome 为 'error' 时一律按 writeStarted=true 处理，因此 Core 明确未写入的 'Recipe not found' 也会被报成 unknown+requiresReadback+degraded（F6）。confidence/source 的默认值替换不打日志（F7）。",
+      "testCoverage": "test/recipe-production-profile-adapter.test.ts 覆盖 review/review-queue 取消与拒绝、进化 outcome→status 映射、confidence 越界、readiness block 与 publish 异常、真实 Core readiness；test/tool-system.test.ts 覆盖显式端口优先、legacy 回落、partial-write、取消后的已确认写入；test/agent-surface-floor.test.ts 与 test/generate-evolution-handoff.test.ts 覆盖下游计数。缺口：Evolution 能力调用 approve/publish/update/reject 应被拒绝（F1）没有用例；'Recipe not found' 的 writeState（F6）没有用例。",
+      "layerFit": "放在 tools handler 合适；但操作级权限（哪个能力可调哪些 operation）目前在任何层都没有承载（F1）。",
+      "verdict": "needs-fix"
+    },
+    {
+      "path": "src/tools/runtime/handlers/knowledge/operation.ts",
+      "readCompletely": true,
+      "lines": 48,
+      "responsibility": "知识操作的取消辅助：abortedKnowledgeResult 在下一步开始前把已取消的调用折叠成 fail；completedMutationMeta 给取消后才完成的已确认写入附上 degraded 与 KNOWLEDGE_MUTATION_COMPLETED_AFTER_ABORT 警告。日志通过 observeSafely 与结果隔离。不负责回滚。",
+      "interface": [
+        { "name": "abortedKnowledgeResult", "kind": "function", "contract": "(ctx, stage) → 未取消时返回 null，已取消时返回 fail('Knowledge <stage> aborted before the next operation')；日志失败不影响返回值。ToolRouterAdapter 会把 !ok 且已 abort 的结果映射为 envelope.status 'aborted'。" },
+        { "name": "completedMutationMeta", "kind": "function", "contract": "(ctx, stage) → 未取消时返回 undefined，已取消时返回 {degraded:true, diagnosticWarnings:[KNOWLEDGE_MUTATION_COMPLETED_AFTER_ABORT]}。" }
+      ],
+      "consumers": [
+        "src/tools/runtime/handlers/knowledge.ts（入口取消检查）",
+        "knowledge/queries.ts、knowledge/authoring.ts、knowledge/submission.ts、knowledge/management.ts"
+      ],
+      "dependencies": ["@alembic/core/logging", "#shared/observers.js（observeSafely）", "#tools/kernel/registry.js"],
+      "failureHandling": "日志同步抛错或返回 rejected Promise 都由 observeSafely 吞掉，结果保持不变（K04-2 修复）。",
+      "testCoverage": "test/tool-system.test.ts 覆盖已确认写入后取消，以及 sync/async 日志失败两种情况；test/recipe-production-profile-adapter.test.ts 覆盖 review-queue 取消。",
+      "layerFit": "合适。",
+      "verdict": "healthy"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U17-F1",
+      "file": "src/tools/runtime/handlers/knowledge/management.ts",
+      "line": 249,
+      "severity": "high",
+      "category": "security",
+      "title": "knowledge.manage 没有操作级权限：Evolution 智能体可直接 approve/publish/update/reject 任意 Recipe",
+      "evidence": "management.ts:249 `if (!operation || !VALID_OPERATIONS.has(operation as ManageOperation))` 只检查 operation 名称是否合法；随后 :327-338 直接分派到 `handleActiveTransition`（gateway.publish）或 `ctx[port][operation]`。权限只做到 action 级：src/tools/runtime/router.ts 的 `isToolActionAllowed(capabilityActions, call.tool, call.action)`；availability.ts:133-145 的 branches('knowledge','manage','operation', …) 只看端口方法是否存在。src/tools/runtime/toolsets/Evolution.ts:44 声明 `knowledge: ['search', 'detail', 'manage']`，提示词只允许 evolve/deprecate/skip_evolution；registry.ts:405-417 的 schema enum 却向模型公开了 approve/publish/update/reject/score/review。phaseGates.ts 的 evolutionDecisionGate 只在 `_evolutionDecisionOnly===true` 的补写阶段生效。宿主 Alembic/lib/tools/ToolContextFactory.ts:158-160 在生产中注入了 recipeGateway 和 knowledgeManagement。",
+      "failureScenario": "在 Evolution 主阶段（非 decision-only 补写），模型认为某个 pending 候选“已验证有效”，调用 knowledge({action:'manage', params:{operation:'approve', id}})。只要 Core readiness 为 ready，gateway.publish 就把这条等待 Dashboard 人工复核的候选直接设为 active。同样，operation:'update' 可以立即改写 active Recipe 的 content/coreCode/reasoning.sources：既不经过 submit 的证据门禁，也不进入 ProposalGateway 的观察窗口。operation:'reject' 可以拒掉别人的候选。这些写入都会返回 ok:true，没有任何拦截或诊断。",
+      "suggestedFix": "增加操作级 allowlist，不要只依赖提示词。最小改法：在 RuntimeCapability 上增加可选声明（例如 manageOperations），Evolution 声明 ['evolve','deprecate','skip_evolution']（是否包含 review/review-queue 由用户决定 staging 复核是否交给 in-process agent）；router 在 action 允许后再按 params.operation 检查，或由 handleManage 读取 ctx.runtime 投影的 allowlist，拒绝时返回 blocked 并打诊断日志。补测试：Evolution 能力下 approve/publish/update/reject 返回 blocked，且端口零调用。影响：Evolution 智能体不能再执行越权操作，宿主可见行为会变；如果新字段加在公开的 RuntimeCapability 类型上，属于 public-api 类型面变更（运行时绑定不变）。",
+      "confidence": "high",
+      "scope": "cross-layer"
+    },
+    {
+      "id": "U17-F2",
+      "file": "src/tools/runtime/handlers/knowledge/authoring.ts",
+      "line": 288,
+      "severity": "high",
+      "category": "correctness",
+      "title": "风格修复只按“违规条数减少”采纳：可能把本可带 advisory 入库的候选变成硬拒，或截断超过 1800 字的 markdown 后入库",
+      "evidence": "authoring.ts:257 `if (gateViolations.length > 0 && isStyleRepairable(gateViolations))`。REPAIRABLE_STYLE_CODES（submitEvidenceExpansion.ts:322-328）基本都是 Core 软规则（styleWaiver.ts:16-23），这类候选不修复也会在 :314 转为 advisory 并通过。:288 `if (reVerified.length < gateViolations.length) {` 只比较条数，不检查 reVerified 是否全为软规则，也不检查内容是否被删减。repairStyleViolations 只给 LLM 发送 `markdown: markdown.slice(0, 1800)`（submitEvidenceExpansion.ts:378），返回的 markdown 会整体替换 `content: { ...content, markdown: nextMarkdown }`。Core hasRelationshipClaim（gateRules.ts:280-287）会扫描 content.markdown 中的“调用方/调用链/caller”，命中后产生硬违规 GRAPH_REF_INVALID。",
+      "failureScenario": "(a) 截断入库：候选 markdown 长 3000 字，违规为 {DO_CLAUSE_NON_IMPERATIVE, CONTENT_CONTRAST_MISSING}（全为软规则，不修复也会带 advisory 完整入库）。修复子调用按模板返回“前 1800 字 + 对比块”，违规 2→0，被采纳；后 1200 字（常含代码块和来源标注）随 effectiveItem 写进 Core，原文静默丢失。(b) 通过变硬拒：同一候选修复后 markdown 写入“❌ 错误：绕过调用方直接…”，违规变为 {GRAPH_REF_INVALID}，1<2 被采纳；该违规不是软规则，在 :327 硬拒，原本可以入库的候选被拒并计入止损 streak。",
+      "suggestedFix": "收紧采纳条件，只在 reVerified 全为软规则（reVerified.every(v => isSoftAuthoringViolation(v.code))）且条数减少时采纳；原候选全为软违规时，还要求修复后不引入新 code。同时拒绝内容缩短的修复：原 markdown 超过发送窗口时，不接受模型返回的 markdown，或要求返回值包含原文全文（该截断位于 submitEvidenceExpansion.ts，需要与 U 单元协调）。补测试：长 markdown 和引入硬违规两种修复都不被采纳，候选保持原文并带 advisory。影响：只改变 Agent 内部采纳判定，不改公开面；入库内容不再被截断。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U17-F3",
+      "file": "src/tools/runtime/handlers/knowledge/input.ts",
+      "line": 236,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "维度运行强制使用 allowedKnowledgeTypes[0]，静默覆盖模型给出的合法 knowledgeType",
+      "evidence": "input.ts:235-237 `const allowedKnowledgeType = normalizeStringArray(dimMeta?.allowedKnowledgeTypes)[0]; const effectiveKnowledgeType = allowedKnowledgeType ?? pickString(params.knowledgeType) ?? 'code-pattern';`。Core DimensionRegistry.ts 中多数维度声明了多个类型（如 :28 ['architecture','module-dependency','boundary-constraint']，:128 ['call-chain','data-flow','event-and-data-flow']）；Producer 提示词（insightProducer.ts:214）向模型列出“允许的 knowledgeType: …”。Core RecipeProductionGateway 原样写入 item.knowledgeType。",
+      "failureScenario": "architecture 维度的冷启动中，模型提交 knowledgeType:'boundary-constraint'（在允许列表内）。buildSubmissionInput 把它改成 'architecture' 后写入 Core，没有日志。所有维度的所有候选都只会得到列表第一个类型，第二、第三个类型实际上永远不会出现，按 knowledgeType 检索或统计的结果因此失真。",
+      "suggestedFix": "改为：模型给出的 knowledgeType 在 allowedKnowledgeTypes 内时采用它；不在列表内或缺失时，回落到 allowed[0]，并打一条带原值与替换值的诊断日志（仓库规则要求 fallback 可观测）。补测试：允许列表内的值保留，列表外的值被替换并留下日志。影响：会改变入库的 knowledgeType 分布（宿主或 Dashboard 可见），不改变公开 API。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U17-F4",
+      "file": "src/tools/runtime/handlers/knowledge/input.ts",
+      "line": 102,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "去项目名前缀的正则没有词边界，会改坏以项目名开头的普通单词，且原地改写 params、不留日志",
+      "evidence": "input.ts:102-107 `new RegExp(`^${projectName...}\\s*[的—–-]?\\s*`, 'i')`，项目名后面没有要求词边界或分隔符；projectName 取 path.basename(projectRoot)，只排除长度小于 2 的名称。:216-218 `params.title = stripProjectNamePrefix(String(params.title), ctx.projectRoot);` 直接改写调用方传入的 params。",
+      "failureScenario": "projectRoot 为 …/web 时，标题 'WebSocket 重连退避策略' 变成 'Socket 重连退避策略'；项目名为 'api' 时，'Apis 分页约定' 变成 's 分页约定'；项目名为 'Alembic' 时，'AlembicCore 包入口约束' 变成 'Core 包入口约束'。被改坏的标题写入 Core，同时作为同标题止损计数的 key（authoring.ts:72）。整个过程没有日志，无法回溯。",
+      "suggestedFix": "要求前缀后面紧跟非字母数字字符或串尾，例如 `^${escaped}(?=$|[\\s的—–:：-])\\s*[的—–:：-]?\\s*`；改写发生时打 info 日志；改为纯投影（在 item 上设置 title，不改 params）。补测试：WebSocket/Apis 不被截断，'web 的路由约定' 仍被去前缀。影响：入库标题变化（宿主可见），公开面不变。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U17-F5",
+      "file": "src/tools/runtime/handlers/knowledge/authoring.ts",
+      "line": 357,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "拒绝止损只统计最终门禁拒绝，前置证据拒绝不计入 streak/total，也不附 STOP 指令",
+      "evidence": "authoring.ts:357-376 只在 `if (gateViolations.length > 0)` 的最终门禁分支累加 `gateRejectStreak`/`gateRejectTotal`。:129-134（expansion 失败，如 EVIDENCE_STALE 或无效 ref）、:147-158（EVIDENCE_REFS_REQUIRED）、:85-95（同标题硬止损）这三处都直接 `return { status: 'rejected', result: fail(...) }`，既不累加计数，也不重置 streak。注释 :352-354 说明该止损用于防止 F3 中“拒绝→重试”烧穿 900s 的阶段预算。",
+      "failureScenario": "维度运行中，模型持续提交没有台账引用的候选，每次换一个标题（EVIDENCE_REFS_REQUIRED 消息本身就警告“改标题重提不会通过”）。每次都在 :147 被拒：同标题止损按标题计数，换标题即可绕过；gateRejectTotal 不增长，12 次上限和连续 3 次的 STOP 指令都不会触发。模型会一直重试到 maxSubmits 或 stage_timeout，正是 F3 所述的失效模式。此外，如果中间穿插一次门禁通过，streak 还会被重置。",
+      "suggestedFix": "把止损计数提取为局部函数 recordRejectAndDirective()，在 :133、:153 两个证据类拒绝分支调用，并把返回的 stopDirective 拼进消息。同标题硬止损是否计入 total 由维护者决定，建议计入。补测试：连续 3 次 EVIDENCE_REFS_REQUIRED 后消息包含 STOP，第 12 次拒绝出现预算上限指令。影响：只改变拒绝文案与计数，公开面不变。",
+      "confidence": "medium",
+      "scope": "local"
+    },
+    {
+      "id": "U17-F6",
+      "file": "src/tools/runtime/handlers/knowledge/management.ts",
+      "line": 436,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "进化 outcome:'error' 一律当作“已开始写入”，Core 明确未写入的 'Recipe not found' 也会报成 unknown+requiresReadback+degraded",
+      "evidence": "management.ts:436-443 `if (result.outcome === 'error') { return managementFailure(operation, id, new Error(result.error || ...), true); }`，第四个参数 writeStarted=true 使 managementFailure 计算出 `requiresReadback = partial || (writeStarted && !readinessBlocked)`，结果为 true，writeState 为 'unknown' 并带 degraded meta。Core ProposalGateway.ts:86-89 在任何写入之前就返回 `{ outcome: 'error', error: 'Recipe not found' }`，:102 未知 action 也一样；只有 :180-183 immediateDeprecate 的 catch 才可能处于写入中途。",
+      "failureScenario": "Evolution 模型对已被删除或打错的 id 调用 operation:'evolve'。Core 没有做任何写入，工具结果却声明 writeState:'unknown'、requiresReadback:true、degraded:true，并附 diagnosticWarnings。运行诊断会把一次普通的找不到记录计为降级或未知写入，误导复盘，也可能触发不必要的读回。",
+      "suggestedFix": "依赖 Core 给出结构化信号，属于跨仓变更：在 EvolutionResult 上增加 code 或 writeState（如 RECIPE_NOT_FOUND / not-started），Agent 再据此传入 writeStarted=false。Core 未改之前，不要在 Agent 侧匹配错误字符串。影响：工具结果的 writeState/degraded 字段对宿主可见。",
+      "confidence": "medium",
+      "scope": "cross-repo"
+    },
+    {
+      "id": "U17-F7",
+      "file": "src/tools/runtime/handlers/knowledge/management.ts",
+      "line": 405,
+      "severity": "low",
+      "category": "observability",
+      "title": "进化决策的 confidence 与 source 默认值替换没有日志；evolve 默认 0.9 会让提案直接进入 observing",
+      "evidence": "management.ts:405-408 `numberValue(data?.confidence) ?? numberValue(params.confidence) ?? (operation === 'deprecate' ? 0.7 : 0.9)`；:461-466 resolveEvolutionSource 遇到未知字符串时静默回落到 AGENT_RUNTIME_SOURCE。Core EvolutionPolicy.ts:62-65、:100-101 中 update 提案 confidence≥0.7 即为 'observing'，否则为 'pending'；:92 metabolism 之外的 source 在 deprecate confidence≥0.8 时会立即执行。",
+      "failureScenario": "模型调用 evolve 时没有给出 confidence，Agent 代填 0.9，Core 因此跳过 pending、直接进入 observing 窗口，记录上看不出这个置信度是代填的。宿主如果把 proposalSource 写错（例如 'metabolism ' 带空格），会被静默当作 'alembic-agent'，从而失去 metabolism 不立即废弃的保护，同样没有日志。",
+      "suggestedFix": "两处回落都打 info/warn 日志，写明原值和替换值；在提案 evidence 中标记 confidenceDefaulted:true。evolve 的默认值是否降到 Core 阈值以下（让缺省提案进入 pending）属于产品决策，需要用户确认。影响：日志不改变行为；如果改默认值，提案初始状态对宿主可见。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U17-F8",
+      "file": "src/tools/runtime/handlers/knowledge/authoring.ts",
+      "line": 77,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "sharedState 顶层 _submitTitleAttempts 兼容别名没有外部写入者，读取和回写都是死路径",
+      "evidence": "authoring.ts:77-83 先读取 `recordValue(sharedStateForSubmit?._submitTitleAttempts)`，再写回 `sharedStateForSubmit._submitTitleAttempts = attempts`，注释为“旧宿主的顶层字典按原引用接入一次”。在 ../Alembic/lib、../Alembic/bin 和 src 中用 rg 检索，除本文件外没有任何写入者；sessionCounterBox 只要 sharedState 存在就会创建 _sessionCounters 盒，所以顶层值只可能来自本文件自己的回写。config/implicit-keys.json:155-158 把它登记为 agent 写入的“回落 sharedState”。",
+      "failureScenario": "目前不会产生错误结果。但它和 001241e 删除的“无人写入的别名读取”属于同一类：维护者会误以为存在一个需要保持兼容的旧宿主通道，而且该键要求 implicit-keys 登记持续保留。",
+      "suggestedFix": "依赖待决事项③（单宿主假设与旧宿主兼容分支）：确认没有旧宿主后，删除 :78 的顶层读取和 :81-83 的顶层回写，同步删除 implicit-keys.json 中的登记；保留 _sessionCounters 盒内计数。影响：无运行时行为变化，公开面不变。",
+      "confidence": "high",
+      "scope": "cross-repo"
+    },
+    {
+      "id": "U17-F9",
+      "file": "src/tools/runtime/handlers/knowledge/contracts.ts",
+      "line": 32,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "@deprecated KnowledgeRepoLike 在仓内、测试和宿主中都没有消费者",
+      "evidence": "contracts.ts:28-37 `export interface KnowledgeRepoLike extends KnowledgeReadPort { reject…; update…; score…; validate… }`。在 src、test、config、scripts、../Alembic/lib、../Alembic/bin 中用 rg 检索 KnowledgeRepoLike，只有定义处命中；该文件也没有被任何公开子路径再导出。R04 保留它的理由是“签名不可改宽”，但现在没有任何引用依赖这个签名。",
+      "failureScenario": "运行时无影响。它会误导维护者，以为还有某个宿主依赖旧组合端口；management.ts:332 的 knowledgeRepo 回落实际按方法名动态调用，并不使用这个类型。",
+      "suggestedFix": "删除该接口及废弃注释。如果确实要保留 legacy knowledgeRepo 的形状描述，应移到 kernel 的 ToolContext.knowledgeRepo 类型旁边。影响：不在公开面内，无宿主可见变化。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U17-F10",
+      "file": "src/tools/runtime/handlers/knowledge/authoring.ts",
+      "line": 232,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "advisory 分层后，waiver 申辩与每会话 5 次上限已不再决定是否放行，schema 描述与实际语义不一致",
+      "evidence": "authoring.ts:232-254 只有在违规全为软规则且带理由时，waiver 才会放行（applyStyleWaiver 遇到硬违规不放行）；:314-326 又把剩余的全软违规无条件转为 advisory 并放行。于是带不带 waiverJustification、是否超过 STYLE_WAIVER_SESSION_LIMIT，候选都会通过。waiver 的唯一效果是跳过 :257 的修复子调用，并用 reasoning.styleWaiver 代替 styleAdvisories 落库。registry.ts:361-365 的 schema 仍告诉模型“只有带 ≥20 字理由重提才会通过”。",
+      "failureScenario": "模型遇到软违规后，按 schema 指引再带理由重提一次，多消耗一个提交回合；其实首次提交本来就会带 advisory 通过（前提是该次提交成功）。会话超过 5 次 waiver 后，日志 `session waivers=6/5` 不会再出现，但候选依旧通过，上限只是摆设，复盘时容易误判防滥用有效。",
+      "suggestedFix": "由维护者决定 waiver 是否保留：若保留，就改 schema 描述（软违规会自动作为 advisory 入库，waiverJustification 只用于附上理由并跳过自动修复），并删除已无意义的会话上限日志；若不保留，就删除 :232-254 和 schema 字段（这是 public tool schema 变更）。影响：schema 文案是模型可见的工具契约。",
+      "confidence": "medium",
+      "scope": "module"
+    }
+  ],
+  "crossFileNotes": [
+    "U17-F2 的根因跨在 authoring.ts:288（采纳判定）和 submitEvidenceExpansion.ts:378（markdown.slice(0,1800) 整体替换）两处，应由两个单元协调修复，不能只修一侧。",
+    "U17-F1 的操作级权限缺口覆盖 router.ts（只做 action 级判断）、availability.ts（只看端口是否存在）、toolsets/Evolution.ts（声明了 manage）和 management.ts（直接分派）。phaseGates.ts 的 evolutionDecisionGate 只覆盖 decision-only 补写阶段，主阶段没有对应约束。建议把操作级 allowlist 做成能力声明并由 router 统一执行，不要在 handler 中分散硬编码。",
+    "input.ts 的 MANAGEMENT_EDITABLE_FIELDS 与 Core KnowledgeService.update 中的 UPDATABLE（KnowledgeService.ts:341-368）是两份手工同步的列表；Core 没有导出这个集合。属于已记录的跨仓重复，依赖待决事项⑤（严格契约库归属），建议由 Core 导出常量后改为直接引用。",
+    "buildSubmissionInput 用 `...params` 透传所有模型字段（如 relations、sourceCandidateId、aiInsight、metadata、waiverJustification）。Core 的 legacy 归一化（RecipeProductionGateway.ts:1180-1230）只按白名单取字段，所以目前不会写入未知字段。但 Core gateRules 的 hasRelationshipClaim 在 `item.relations` 为真时一律视为关系断言，模型随手带上 relations 就会触发 GRAPH_REF_INVALID。建议 item 改为显式白名单投影，而不是 spread params。",
+    "submissionLedger（toolPipeline/submissionLedger.ts:66-82）和 submissionResult.ts:95-97 记录的是模型原始或修复前的 title，而风格修复可能改写标题（authoring 中 effectiveItem.title ≠ item.title），因此会话内 submittedTitles 去重键可能与实际入库标题不一致。建议以 Core created 回执中的 title 为准。",
+    "authoring.ts 在 :71 和 :200 两次读取 ctx.runtime.sharedState 并各自 cast；sessionState.ts 的 sessionCounterBox 已负责盒的创建，可以统一由一个读取点提供。",
+    "operation.ts 的 abortedKnowledgeResult 返回普通 fail，由 ToolRouterAdapter.ts:172-174 在 !ok 且已 abort 时映射为 envelope.status='aborted'。managementFailure 在写入已开始、取消后又失败的情况下同样会被映射成 'aborted'，但 data 中的 requiresReadback 仍然保留，语义可以接受；只是消费者如果只看 status，会漏掉 unknown 写入状态。"
+  ]
+}

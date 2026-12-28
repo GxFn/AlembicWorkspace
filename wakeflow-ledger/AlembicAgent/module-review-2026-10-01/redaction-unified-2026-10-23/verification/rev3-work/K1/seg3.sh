@@ -1,0 +1,2 @@
+#!/bin/bash
+awk -v pat="$1" 'BEGIN{split("1 S00 21 S0 101 S1 159 S2 614 S3h31 655 S32 683 S33 701 S34a 801 S344 903 S35 1198 S36 1227 S37 1294 S38 1451 S39 1502 S4h43 1739 S44 1784 S45 1805 S46 1962 S4748 2012 S5 2061 S6 2458 S7 2546 S8 2772 S9 3259 S10 3319 S11 3577 S12 3635 S13 4040 SAPP",a," "); n=0; for(i=1;i<=length(a);i+=2){n++; st[n]=a[i]; nm[n]=a[i+1]}} {s=""; for(i=1;i<=n;i++) if(NR>=st[i]) s=nm[i]; if($0 ~ pat) print s":"NR": "substr($0,1,LIM)}' LIM=${2:-400} <workspace>/AlembicAgent/tmp/verify-redesign/rev3-work/K1-r3.md

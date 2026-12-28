@@ -1,0 +1,78 @@
+### VERDICT
+[gap] 历史并集覆盖（INV-01，§3.5.2，§3.9 中 S/R4/R7 的归宿）
+[status] partial
+[evidence] 实测脚本 <workspace>/AlembicAgent/tmp/verify-redesign/V1/run.ts，输入在同目录 gap1.json、probe3.json、probe4.json、probe5.json，对比四个冻结副本与现行门面 H。
+【已修部分】
+(a) 设计第 554 行改为“键（及其闭定界）与分隔符之间允许任意空白，包括换行”。实测 `const password\n  = "SYNTHETICmultiline";`、`password\n= SYNTHETICvalue123`、`PASSWORD\n:\nSYNTHETIC…`、`api_key\r\n= …` 在 v0–v3 和 H 上全部被遮。按第 554、555 行和第 3.5.5 节分支 2 推演，新引擎同样遮住。第 1434 行已补探针，第 1722 行 RU-3 有 K10 锚点，第 1590 行有变异体。
+(b) 第 459 行改为：`hdr.authorization` 接受 `\s*[:=]\s*`（含换行），方案词与凭据之间允许任意空白。实测以下输入在 v2、v3、H 上都是遮凭据、留 `Basic`：`HTTP_AUTHORIZATION=Basic`、`authorization = Basic`、`Authorization: Basic\n  …`、`authorization\n= Basic …`、`Authorization:\nBasic …`、`authorization: Basic\n\nSYNTH…`。按新规则推演结果相同，`Basic` 由 `rel.auth-scheme` 放行。
+(c) 第 530 行新增键字面量解码。`{"pass\u0077ord": "SYNTHETICesc"}`、`{"p\u0061ssword": 12345678}`、`{"api\u005fkey" : …}`、`{"TOK\u0045N": …}` 在 v2、v3、H 上被遮，按新规则也遮住。
+【仍然泄漏的形态】下列输入实测都被历史版本遮住，按新规则逐字推演没有任何规则命中：
+1. R4 没有左边界（U1 §3.4：“关键字前没有左边界”）。新设计 L08 只举了 `X-Authorization`、`HTTP_AUTHORIZATION` 两例（第 459 行），迁移计划 migration-plan.md 第 293 行写死“头名前缀（`X-`、`HTTP_`）”。现行 `leftBoundaryAt`（detectors.ts:211-252）是 gitleaks 左边界。第 595 行“认证键”只认 `authorization`、`proxy-authorization`。实测以下 6 例 v2、v3、H 都遮凭据：`UPSTREAM_AUTHORIZATION=Basic SYNTHETIC…`、`proxy_authorization = Basic …`、`proxyAuthorization: Basic …`、`HTTP_PROXY_AUTHORIZATION=Basic …`（CGI 真实变量名）、`upstream.authorization = Basic …`、`x_authorization=BASIC …`。新引擎在这些输入上只有关键字层 E 产出的软区间 `Basic`，凭据外露。
+2. 键字面量的定义是“一对 `"` 配好”（第 530 行），在正向词法一趟里收集（第 999 行），而区域配对是全局正向配对（第 813 行）。v2、v3 的 JSON_FIELD 是局部正则（d113986.ts:9-12、b60a61e.ts:32-35）。实测以下 3 例 v2、v3、H 都遮：`say "hi\n{"pass\u0077ord": "SYNTHETICesc"}`、截断片段 `..."}, {"pass\u0077ord": "SYNTHETICtrunc2"}]`、`echo "start\n{"pass\u0077ord": …}`。全局配对让 `pass\u0077ord` 落在任何一对引号之外，不会被解码，原文里也没有触发词，所以泄漏。截断的 JSON 在本仓很常见。
+3. v1–v3 的分隔符规则 S 在键后带 `["']?`，不要求有开引号（U1 第 228 行；v1 L20；v3 b60a61e.ts:39-49）。设计只跳过“引号键的闭定界”（第 529、554 行）。实测以下 3 例 v1、v2、v3、H 都遮：`xpassword": "SYNTHETICxq12345"`、`password' = 'SYNTHETICsq12345'`、`say "hi\n{"my/token": "SYNTHETICslash1"}`。新规则在键后遇到一个不配对的引号，既不是空白也不是分隔符，没有读法命中。
+4. 设计没有定义“空白”和“水平空白”。v0–v3 的 `\s` 包括 U+00A0、U+2003、U+FEFF、U+2028。实测以下输入历史上全部被遮：`password\u00a0= SYNTHETIC…`、`token\ufeff: …`、`password=\u00a0SYNTHETIC…`、`token:\u2028SYNTHETIC…`、`Authorization:\u00a0Basic\u00a0SYNTHETIC…`。`authSchemeEnd` 目前只跳过空格和制表符（detectors.ts:1749-1752）。
+另外，第 1303-1304 行仍写“其余 v0 遮过的位置预期全部保留”“v1 同 v0”，上面第 3 条就是 v1 位上的反例。第 1434 行的探针清单不含以上任何形态，历史门禁抓不到。
+[requiredFix] 1. `hdr.authorization` 的头名不设左边界，与 R4 一致：允许任意 `[\w.$-]*` 前缀，大小写不敏感。最低要求是覆盖所有以 authorization 结尾的键，与 keys.suffixes 同口径。第 595 行的“认证键”、迁移计划 RU-2 第 3 条和 F2 同步修改，并补上述 6 个样本。
+2. 键字面量改为局部定义：每个未转义 `"` 与下一个未转义 `"` 之间构成一个候选，与 JSON_FIELD 等价。每个字符至多属于一个候选，复杂度仍是 O(n)。补引号错位和截断片段样本。
+3. 键后允许一个可选的不配对闭引号记号（`"`、`'`，或“反斜杠串 + 引号”），之后再接空白与分隔符；引号错位时，`"user password"` 这类键也要能识别。补上述 3 个样本。
+4. 在 lexer 中写明：空白 = ECMAScript `\s`；行终止 = `\n \r    `；水平空白 = 空白减去行终止。`authSchemeEnd` 用同一口径，并补 Unicode 空白样本。
+5. 第 8.3 节 v1 行加上前提，或改写为以差异报告为准。
+### VERDICT
+[gap] 已批准必遮项（阶段 4 测试要求 8）：L10a、L12c、L12b
+[status] partial
+[evidence] 实测（gap2.json，含三种上下文）：L10a、L12b、L12c 在 v0–v3 和未知来源 H 上全部泄漏。v2 和 H 只遮了 `=` 或 `>`，例如 `PASSWORD=[redacted]"SYNTHETICq"`、`'password' ='[redacted]' 'SYNTHETICruby'`。因此这三条与 INV-01 无关，只能靠精度层兜住。
+按修订后的规则逐字推演，三条都遮住：
+- L10a：第 572 行的容器读法改为 2×2×2，含“反引号作定界”一组。这组读法跳过 `` `a]` `` 和 `"SYNTHETICb"`，在第二个 `]` 处闭合；取各读法最远的结束位置，秘密落在区间内。
+- L12c：分隔符按最长匹配取 `=`（`==` 不是分隔符记号）。值首字符 `=` 后紧接 `"`，满足第 574 行“运算符前导值”，引号值读法遮住 `SYNTHETICq`，E 只得到 `=`。`rel.ze1`（第 731 行）检查到该 `=` 两侧的 `=` 与 `"` 都未被遮，予以放行，输出 `PASSWORD=="[redacted]"`。`if (token == "x")` 中 `=` 后面是空格，不触发这条规则，DF-01 保持。
+- L12b：第 560 行规定引号键 `=>` 默认启用，与 Q-14（第 1797 行）脱钩，结果为 `'password' => '[redacted]'`。
+配套已补齐：requiredMask 列出 24 个编号（第 1408 行），第 9.3 节第 1467 行有说明，第 1483-1487 行有对应表，RU-3 有 K9 锚点，MM-20 和 Q-24 也已列出。
+剩余问题：
+(1) requiredMask 的 ids 数组里仍是字面占位串“…格式层 D 组与 YAML 条目在推导时逐条展开…”，对应表最后一行写“推导时从已批准设计逐条展开”。但已批准设计全文只有 redaction-design-2026-10-19.md 第 504 行出现过“格式层 D 组”，没有任何清单，展开没有依据，这部分无法审计。
+(2) 文中写“25 个共有缺口”，实际列出的只有 24 个（L07e–i 5 个、L09a/b 2 个、L10a、L11a、L12a–d 与 L12f 共 5 个、V2-1..3、V4-3..5、V6-1..4），requiredMask 也只有 24 个。已批准设计原文同样是写 25、列 24。
+(3) V6-3 只在 terminal 和 secret-bearing 上下文下断言（manifest 的 contexts 字段、Q-23 第 1807 行），未知来源下不强制，比测试要求 8 弱。这一点已作为待确认项交出。
+[requiredFix] 1. 写明“格式层 D 组”的出处并逐条给出编号（例如失败目录中某一节）；若找不到出处，就在第 13 节请用户补充定义，并删除 ids 数组里的占位串。
+2. 核对 25 与 24 之间差的那一条，补齐或改正计数。
+3. Q-23 裁定后同步 requiredMask 的 contexts。
+L10a、L12b、L12c 本身不需要再改。
+### NEW
+[area] hdr.authorization 跨行与“紧贴头名截断”的交互
+[severity] minor
+[issue] 修订允许头名与值之间、方案词与凭据之间跨行，凭据起点于是可以落在下一行。T1 原有逻辑在凭据起点就是 Cookie 或 Authorization 头名时会截断（detectors.ts:1924-1928），结果 v2、v3、H 原本遮住的下一行头名字节变为可见。第 8.2 节没有列出这一类差异。
+[evidence] 实测输入 `Authorization: Basic\nCookie: sid=SYNTHETICcookie1`：v2、v3 输出 `Authorization: Basic\n[redacted-token]: sid=…`，H 输出 `…\n[redacted-token]: [redacted-token]`。另一例 `Authorization: Basic\nAuthorization: Bearer SYNTHETICbear2` 在 v2、v3、H 上都遮掉了第二行的 `Authorization`。按设计第 459 行（“紧贴下一个头名时截断”加跨行规则）推演，凭据为空，于是遮方案词，而下一行的头名可见。
+[suggestedFix] 跨行取凭据时，起点若在新的一行且是头名，不按“紧贴”处理，仍作为凭据遮住；或者在第 8.2 节登记差异并给出 mustStillMask。补这两个样本。
+### NEW
+[area] hdr.authorization 跨行范围超出 R4
+[severity] minor
+[issue] R4 只覆盖 `Basic\s+` 跨行。修订把头名到值、方案词到凭据的跨行推广到所有方案和所有后续内容，产生了任何历史版本都没有的硬遮，MM-12 没有披露。在 OpenAPI 中，`authorization:` 的第一个子键会被硬遮，DB-06 承诺的“子键名可见”在这个键上做不到，因为硬区间不能放行。
+[evidence] 输入 `## Authorization:\n\nRequests must include a header.`：v0–v3 和 H 的输出都是 `[redacted] must include…`。按第 459 行推演，`Requests` 被当作方案词，`must` 被当作凭据并硬遮。输入 `securitySchemes:\n  authorization:\n    type: http`：v2、v3、H 输出 `[redacted] http`；新引擎由 hdr 把 `type` 硬遮成 `[redacted-token]`，与第 1265 行 DB-06 相冲突。另外，`rel.auth-scheme` 的凭据条件允许跨行（第 731-735 行），因此 mustStillMask 中“`Authorization: Bearer`（行尾）”只在文末成立。
+[suggestedFix] 把跨行限定为 R4 形态：方案词与头名在同一行，凭据在下一行；或者要求下一行的首记号是 token68 且其后不是 `:`。在 MM-12 和 DB-06 中如实披露。
+### NEW
+[area] 运算符前导值与 YAML 块指示符重叠
+[severity] minor
+[issue] 第 573 行的块指示符分支与第 574 行的“运算符前导值”分支，在 `|-`、`>+`、`|2` 上同时适用。由于取并集，指示符本身会被当作值遮住，与第 3.5.5 节“指示符本身不遮（DB-06）”矛盾。这不导致泄漏。
+[evidence] `|` 或 `>` 后紧接 `-`、`+` 或数字，满足“其后紧接非空白字符”。实测 `password: |-\n  SYNTHETICblock1`：v2 与 H 遮 `|-`，块内容外露。按新规则推演，`|-` 被遮成软区间，因为 `-` 不在运算符字符集里，`rel.ze1` 不会放行它。
+[suggestedFix] 运算符前导值排除 `[|>][+-]?\d?[+-]?` 后接行尾的情形，交给 `kv.dangling` 处理。
+### NEW
+[area] DB-04、DB-05 的默认恢复会被 rel.ze1 抵消
+[severity] minor
+[issue] 第 1230 行规定：未获批的“引擎不产出”条目由 `retainsHistoryFor` 补充规则恢复遮蔽。如果补充规则按关键字层产出软区间（设计没有写明软硬），`rel.ze1`（第 731 行，D9 已批准）会放行这些单个运算符，DB-04、DB-05 的批准与否就不影响输出，实质上已被 DF-01 吸收。
+[evidence] `'password' => 'S'` 中，补充规则产出的 `>` 两侧是 `=` 与空格，都未被遮。`password := "S"` 中，补充产出的 `=` 两侧是 `:` 与空格，都未被遮。两者都满足“长度 ≤3、两侧未遮”，会被放行。DB-04、DB-05 见第 1263-1264 行，Q-02 仍单列它们。
+[suggestedFix] 二选一：写明补充规则产出硬区间；或者把 DB-04、DB-05 并入 DF-01，并从 Q-02 中移除。
+### NEW
+[area] Q-24 定性与 Q-14 范围
+[severity] minor
+[issue] Q-24（第 1808 行）写的是“告知性质／知悉”，但风险表 R17（第 1761 行）写“Q-23、Q-24 交用户裁定”。MM-20 推翻的行为，正是 L5-P04 批准的 v3 文件头承诺的“源码比较（== / === / !=）、箭头函数（=>）…必须逐字保留”（b60a61e.ts:8-10），属于两项用户决定之间的冲突，应当请用户裁定，而不是只告知。另外，运算符前导值会让无空格的裸键 `=>` 实际生效：`token=>"x"` 的值会被遮。Q-14 的“裸键 `=>` 不采纳”和 BL-12 都没有说明这一点。
+[evidence] 按第 574 行推演：`token=>"x"` 的分隔符取 `=`，值 `>` 后紧接 `"`，于是引号值被遮。MM-20（第 1332 行）只举了 `token=>token.id`。
+[suggestedFix] 把 Q-24 改为带选项的决定项。可选项举例：接受 MM-20；或把运算符前导值限定在 `==`、`===` 之后紧接引号、且键为全大写常量名的情形。同时在 Q-14 中注明无空格 `=>` 的实际结果。
+### NEW
+[area] 容器续串与反引号读法
+[severity] minor
+[issue] 第 572 行的“容器后紧跟的非空白续串一并遮”没有定义。照字面读，`{"token": [1, 2]}` 中 JSON 的闭合 `}` 会被吞掉，输出不再是合法 JSON，与 v3、H 的行为以及第 9.3 节第 4 条“JSON 合法性”相冲突。另外，新增反引号读法后，容器里只要有一个不成对的反引号，这种读法就未闭合，会一直遮到文末。MM-10（第 1322 行）只披露了“读到更远处”。
+[evidence] 实测 `{"token": [1, 2]}`：v3 与 H 输出 `{"token": "[redacted]"}`，闭合 `}` 保留。若续串按“非空白”读，新引擎会输出 `{"token": "[redacted]"`。
+[suggestedFix] 把续串定义为 E：遇到未配平的 `}`、`,`、引号、空白即停。在 MM-10 中披露“反引号未闭合时遮到文末”，或者把反引号读法限定在同一行内。
+### NEW
+[area] 键后跨行未跳过行号栏
+[severity] minor
+[issue] 修订允许键与分隔符之间跨行（第 554 行），但跳过空白时不识别行号栏；悬空键分支 2 却会跳过行号栏（第 3.5.5 节）。因此 code.search 形态的 `NN: ` 输出中，跨行赋值仍然外露，而同一段代码的原文形态会被遮。按已批准测试要求 2，G 生成器要做“行前缀 × 写法”的交叉；第 9.7 节又把“键与分隔符间跨行”列为 G 的新维度。两者交叉后，G 的泄漏判据会失败。
+[evidence] 实测 `10: const password\n11:   = "SYNTHETICgutter";` 在 v0–v3 和 H 上全部外露，所以这不属于 INV-01；按新规则推演，键后的下一个非空白字符是 `1`，不是分隔符，依旧外露。
+[suggestedFix] 在键与分隔符之间跳过空白时，也套用第 3.5.5 节的行号栏文法，要求编号连续；或者登记进 backlog，并让 G 的这一交叉维度显式排除。

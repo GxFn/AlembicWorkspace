@@ -1,0 +1,55 @@
+{
+ "id": "V2",
+ "ok": true,
+ "verdicts": [
+  {
+   "gap": "D8 代理字节与硬区间（code.search 正文行 NN: 无法还原；head -3 key.pem 后的登记标注行被 pem.stop-line 整行硬遮；未列差异）",
+   "status": "fixed",
+   "evidence": "设计原文：§3.2 第 404 行把规则改为“(硬区间并集 − D8 声明字节) ∪ (软区间并集 − 全部已批准放行位置)”；第 405 行写明 D8 例外理由，PEM 在识别阶段跳过这些字节。§3.4.4 返工点 3（第 485 行）规定状态机先剥掉声明的 `^\\d{1,7}: `，登记的 `[evidence]` 标注行视为内容结束，不成为停止行，也不进块覆盖。§3.8.1 第 720 行和 §3.8.2 第 733 行把 D8 谓词的“可扣”列为“任意”。§3.8.3 第 752 行接上 PEM 内容结束的触发条件。§4.3 第 859 行、INV-04(e)（第 962 行）、DF-02/03/04（第 1242–1244 行）、迁移计划 RU-07 第 4 条与锚点 P6 都已同步。\n实测脚本 tmp/verify-redesign/V2/probe.ts：\n- A：code.search 台账 `10: BEGIN / 11: MII… / … / 14: END`。v3 与 HEAD 把 `11` 换成 `[redacted-private-key]`；暂停补丁状态机把 `11: MII…` 整段合成一个 pem-body 区间，把 `14` 作为停止行遮掉。\n- A2：只有 BEGIN、END 两行。v3、HEAD 与状态机都遮 `37`。\n- B：`head -3 key.pem` 加 `\\n\\n[evidence] E-1=key.pem`。v0–v3 与 HEAD 都不遮标注行；暂停补丁以 pem-stop-line 遮 `evidence] E-1=key.pem`。\n按修订后的规则逐字推演：行号栏剥离之后，正文行区间从 base64 起算；停止行 `14: ` 剥离后只剩载体标点，于是继续扫描；块覆盖在 code.search 内容上最多只到第一个行号栏的数字（v3 R13 在 `:` 处中止），这部分又被排除；D8 放行可以扣硬区间。所以 `NN: ` 可见，`/^(\\d+):/` 派生不受影响。B 中登记过的标注行是内容结束，不再遮。两个后果都已消除，差异也已作为 DF-02/03/04 列出。",
+   "requiredFix": "缺口本身无须再修。修法带出的几处残余问题（标注行路径字节、行号栏位置的锚定、sourceRef 理由）见 newIssues。"
+  },
+  {
+   "gap": "v3 PEM 覆盖位置未列为差异（缩进、// 等行前缀、RFC 1421/PGP 头行）；DB-08 与状态机矛盾；DB-06 漏 YAML 序列 `-`",
+   "status": "partial",
+   "evidence": "已修部分：\n- §3.4.4（第 464–475 行）恢复 `pem.block-cover`，即 v3 R13 区间、硬区间，并用 DB-18 分成 18a/b/c（第 1276 行）。Q-25 交确认，迁移计划 RU-07 第 6 条与锚点 P4 要求位 8 零违例。实测（probe.ts、emulate.ts）：YAML 缩进 PEM 第二行的缩进、加密 PEM 的 Proc-Type 与 DEK-Info 整行、`//` 前缀、END 行前的 `//`、cat -n 行号与制表符、diff 的 `+` 前缀，都落在 v3 R13 区间内，块覆盖可以恢复这些位置。\n- DB-08（第 1267 行）的必须仍遮已改为“正文行上的 base64 段”，与 pem.body 一致。\n- DB-06（第 1265 行）已加入 `-`。\n仍有误的部分：\n- DB-06 历史位仍写“v2、H”。实测 tmp/verify-redesign/V2/yaml2.ts：v3 同样把 `password:\\n  prod: SYNTH…` 的 `prod:`、`password:\\n  - SYNTH…` 的 `-` 遮成 `[redacted]`；只有块指示符 `|` 是 v2、H 独有，v3 不遮。第 8.3 节 v3 行（约第 1305 行）也没有 DB-06。\n- §3.4.4 第 471 行与 DB-18a 把 `#`、`*`、` * ` 行前缀列为块覆盖位置。但 v3 R13 字符类是 `[A-Za-z0-9+/=\\s]`，不含 `#` 与 `*`。实测（probe.ts 的 F、yaml.ts 的 JSDoc 例）：`# `、` * ` 前缀的 PEM 在 v0–v3 与 HEAD 下一个字符都不遮，这些位置不在 m 里。\n- 块覆盖与状态机取并集后，破坏了第 4.6 节再入引理，并让部分私钥正文的标记退化（见 newIssues 第 1、2 条）。",
+   "requiredFix": "1. 把 DB-06 历史位按子形态拆开：`|` 为 v2、H；嵌套子键名与 `-` 为 v2、v3、H。第 8.3 节 v3 行补上 DB-06（只限后两种子形态）。\n2. 第 471 行与 DB-18a 删掉 `#`、`*`、` * `，改为精确表述：块覆盖等于 v3 R13 区间，即字符类 `[A-Za-z0-9+/=\\s]`、`\\n`/`\\r` 转义和六种头行名。示例改用 `//`、cat -n 行号与制表符、diff `+`。\n3. 按 newIssues 第 1、2 条修正块覆盖的渲染与再入引理之后，本项才算完整修好。"
+  }
+ ],
+ "newIssues": [
+  {
+   "area": "pem.block-cover × PEM 再入引理 / INV-05 幂等",
+   "severity": "major",
+   "issue": "块覆盖用一个 `[redacted-private-key]` 标记加裸换行，替换跨多行的 v3 R13 区间。这个区间可以越过状态机的停止行，在行中止住（DC-08、18c 一类）。第一遍输出 y 里，原来的停止行变成空行（载体行），含 `[redacted-private-key]` 的行按设计又算作正文行。于是第二遍状态机越过原停止位置，在 R13 中止点之后的残行上产生新的停止行遮蔽，f(f(x)) ≠ f(x)。第 4.6 节引理中“停止行写 [redacted] 所以不前移”“正文块之外的行在 y 中内容不变”“含 [redacted-private-key] 的行恰好是 x 中的正文类行”三条前提，在块覆盖存在时都不成立。暂停补丁之所以“两到三轮收敛”（pemStateMachine.ts 第 46–49 行），靠的正是 legacyFloor 的多轮；本设计删除了多轮，也不做确认轮（Q-16）。",
+   "evidence": "设计第 907–912 行（引理）、第 963 行（INV-05）、第 469–475 行（块覆盖用 private-key 标记）、第 486 行（返工点 4）、第 861 行（标记选定）。\n实测 tmp/verify-redesign/V2/emulate.ts：只模拟 PEM 族；第一遍为状态机（停止行写 [redacted]）并上 v3 R13 块覆盖，按第 4.3 节合并并取标记；第二遍按“private-key 标记计为 ≥16 段”分类。\n- S1：`BEGIN/MII…(64)/Done/Mon Oct 26 16:47:00 UTC 2026` → y=`BEGIN\\n[redacted-private-key]\\n\\n:47:00 UTC 2026`，第二遍新增 pem-stop-line `47:00 UTC 2026`。\n- S2：`…/Loaded key from vault/Status: ok` → 第二遍新增遮 `ok`。\n- S3：DC-08 形态 `// BEGIN/const a = 1/let b = 2/foo(x)` → 第二遍新增遮 `x`。\n三例中 v3(y)===y，HEAD(y)===HEAD(x)，即现行与 v3 都幂等，新设计不幂等。台账 seed 重追加与 freshness 重算都依赖幂等（U4 1.3）。",
+   "suggestedFix": "把块覆盖改为按物理行（及结构换行）切开的区间。只有状态机判为正文类的行用 `[redacted-private-key]`，停止行、停止后的吞码行、无长段头行等块覆盖独有部分一律用 `[redacted]`。\n用 tmp/verify-redesign/V2/emulate_fix.ts 模拟这个修法：S1–S7 第二遍均无新增遮蔽，v3 位置仍全遮，YAML 与加密 PEM 不受影响。\n也可以在第一遍就把 R13 中止点所在行的剩余部分按停止行处理。无论选哪种，都要把块覆盖写进引理，并把 S1–S5 列入第 4.6 节的幂等回归用例和 RU-07 锚点 P5。"
+  },
+  {
+   "area": "pem.block-cover × 标记选定（Q-20）",
+   "severity": "minor",
+   "issue": "状态机的停止行区间越过块覆盖的终点时，例如 R13 在停止行的 `:` 或 `_` 处中止，合并后的极大段没有任何“恰好覆盖”的区间。按第 861 行规则只能写 `[redacted]`，结果含私钥正文的整段失去 `[redacted-private-key]`。这违反返工点 4、§8.5“正文类子句与块覆盖写 [redacted-private-key]”和引理第 914 行；相对 v3 与 HEAD 是未列出的可见标记变化，会影响 summarizeRedactionMarkers 与 copied-redacted-evidence 的计数。",
+   "evidence": "emulate.ts：\n- S4：`BEGIN/MII…(64)/INFO: loaded` → 段 `MII…\\nINFO: loaded` 无恰好覆盖者，输出 `[redacted]`。\n- S5：设计自己的 L-15 形态 `…/DATABASE_URL=postgres://app:SYNTHETICpw@db/x`，结果相同。\nv3 与 HEAD 对这两例都写 `[redacted-private-key]`（probe.ts 的 v3 输出形态）。",
+   "suggestedFix": "与上一条同修：块覆盖按行切开，非正文类行用 `[redacted]`（模拟中 S4、S5 的正文行恢复为 `[redacted-private-key]`）。或者规定 PEM 族区间在跨族合并前按行先行归并。在 Q-20 中写明这一交互。"
+  },
+  {
+   "area": "D8：PEM 对登记标注行与行号栏的识别期排除",
+   "severity": "minor",
+   "issue": "返工点 3 让登记的标注行整行成为内容结束，标注里的路径字节因此也不再受 PEM 判定。这超出“只限声明的逐字字节”（INV-04(e)），也与第 3.8.2 节“路径字节不放行”、FP-01/D8“检测仍在拼接后的全文上运行、路径字节仍按内容处理”不一致。这对历史 m 不构成少遮（v3 R13 在 `[` 处中止），但第 9.6 节“D8 放行只扣声明字节”只度量 releases.ts，看不到这种识别期排除；INV-04 的五条通道也没有列它。\n另外，PEM 剥离 `^\\d{1,7}: ` 的位置没有限定为 rel.code-search-gutter 实际释放的位置（原文文首与每个 `\\n` 之后）。按逻辑行（转义换行、数组项界、CR-only 文件中 rg 单行内的裸 `\\r`）解释时，会把内容字节当作行号栏跳过。",
+   "evidence": "设计第 485 行、第 752 行、第 732 行（路径字节不放行）、第 962 行（INV-04(e)）、第 1564–1565 行附近（§9.6 性质表）。批准设计 redaction-design-2026-10-19.md 第 332–336 行。code.ts 第 777、821 行：rg 只按 `\\n` 切行，m.content 可以含裸 `\\r`。",
+   "suggestedFix": "1. 把“登记标注行整行为内容结束”标为【总控裁定】，并在 INV-04(e) 中列明；或者改为只把固定字节当透明，路径字节仍参与分类。\n2. 在 §9.6 加性质“f(x, decl) ⊇ f(x, ∅) − 声明字节（− 登记标注行，若采用裁定）”。\n3. 规定 PEM 跳过的行号栏位置与 rel.code-search-gutter 的释放位置逐字相同，只在根视图文首与 `\\n` 之后。"
+  },
+  {
+   "area": "D8 硬区间扣除的理由与权威标注（rel.source-ref）",
+   "severity": "minor",
+   "issue": "§3.2 第 405 行把“已解析 sourceRef 的数字后缀”与标注、行号栏并列，称其“由整数和 id 生成，不含外部内容”，并据此允许扣硬区间。批准设计第 336 行写的却是：sourceRefs 的 `:10-14` 是从外部文本解析出来的，不属于代理字节，只能作为字段级结构豁免。D8 原文只批准“豁免纯数字后缀”，没有说可以清除硬区间（包括来源层）。让 rel.source-ref 扣硬区间属于总控解读，却标成【用户决定】。",
+   "evidence": "设计第 405、734、1244 行；redaction-design-2026-10-19.md 第 336 行、第 577 行（D8 原文）；workflows/run22-args.json 中 RED-P4f 第 1 条注明 sourceRefs 不在代理字节范围。",
+   "suggestedFix": "更正第 405 行的理由。在 DF-04 中把“可扣硬区间”标为【总控裁定】并交用户确认；不确认时 rel.source-ref 只扣软区间，并补一条来源层对抗例（如 `deploy/.env` 上下文中的已解析引用）。"
+  },
+  {
+   "area": "DB-08 与 DB-18 的划分",
+   "severity": "minor",
+   "issue": "DB-08（END 行前缀，中性、默认不批准）与 DB-18a（“正文行间缩进与行前缀”）的位置有重叠，而块覆盖只标了 `retainsHistoryFor: 'DB-18'`。如果 18a/b/c 全部获批、块覆盖被删除，未获批的 DB-08 位置（`//`、`+`、cat -n 行号这类 END 行前缀）就失去保留；闭包锁也可能把同一位置归给两个条目。DB-08 的必须仍遮写“含行号”，却没有加“声明的 code.search 行号栏除外”，与 DF-03 冲突。",
+   "evidence": "设计第 469 行（retainsHistoryFor: 'DB-18'）、第 1267 行（DB-08）、第 1276 行（DB-18）。yaml.ts 实测：v3 会遮 END 行前的 `//`、`+` 与 cat -n 的 `     3`。",
+   "suggestedFix": "把 END 行前缀明确划给 DB-08，并从 18a 中排除；块覆盖标为同时保留 DB-08 与 DB-18 各子项，按子项分别删除。DB-08 的必须仍遮补上“（声明的 code.search 行号栏除外）”。"
+  }
+ ]
+}

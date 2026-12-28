@@ -1,0 +1,358 @@
+{
+  "unitId": "U49",
+  "moduleSummary": "严格冷启动生产链（strict production）在 Agent 侧的契约与阶段适配：analysisLoop.ts 定义上下文白名单投影、epoch 快照、G1 typed outcome、epoch transition 校验与 append-only 扩展登记端口；StrictProductionStages.ts 把宿主注入的 StrictProductionRuntimePortV1 接成 PipelineStrategy 的 analyze→G1→produce→G2 四阶段；StrictProductionPrompts.ts 渲染 Analyst/Producer 提示词；StrictProductionPipeline.ts 是 strict/* 叶子模块的兼容 re-export 入口；index.ts 是无人导入的 barrel。哈希/冻结/取消检查链本身严密且测试充分（67 条用例通过），主要问题在模型可见面：两个提示词都没有给出宿主解析器要求的 JSON 输出契约（Analyst 的 epoch/expansions、Producer 的 expressionSets），且 promptBuilder 丢弃了宿主 message，真实 provider 下严格链基本只能失败关闭；其次是端口调用不传 abort signal、catch-all 把基础设施错误归类为 Analyst/Reviewer 拒绝、提示词把历次累积 population 全量重复序列化。",
+  "files": [
+    {
+      "path": "src/agent/production/StrictProductionPipeline.ts",
+      "readCompletely": true,
+      "lines": 51,
+      "responsibility": "strict 生产契约的兼容 re-export 入口：把 strict/analysisLoop、analyst、expressions、gates、lineage 五个叶子模块的创建/校验函数与类型按原公开名再导出。自身不含任何运行时逻辑，不拥有契约实现。",
+      "interface": [
+        {
+          "name": "createStrictAnalysis*/validateStrictAnalysis*/StrictAnalysisExpansionPortV1 等（来自 strict/analysisLoop.js）",
+          "kind": "re-export（函数/类/类型）",
+          "contract": "原样转发 analysisLoop.ts 的导出，契约见该文件条目。"
+        },
+        {
+          "name": "createStrictAnalysisFixpointV1/validateStrictAnalystEpochV1 及类型（来自 strict/analyst.js）",
+          "kind": "re-export",
+          "contract": "原样转发，不在本单元审阅范围。"
+        },
+        {
+          "name": "createStrictHypothesisExpressionSetReceiptV1/createStrictProducerExpressionSetV1 及类型（来自 strict/expressions.js）",
+          "kind": "re-export",
+          "contract": "原样转发。"
+        },
+        {
+          "name": "createStrictTypedGateReturnV1/validateStrictStageToolCallsV1（来自 strict/gates.js）",
+          "kind": "re-export（函数）",
+          "contract": "原样转发；前者包装 Core createTypedGateReturnV1，后者校验严格阶段工具调用。"
+        },
+        {
+          "name": "createCausalRepairNodeV1/createStrictProducerLineageReceiptV1 及类型（来自 strict/lineage.js）",
+          "kind": "re-export",
+          "contract": "原样转发。"
+        }
+      ],
+      "consumers": [
+        "src/production.ts（公开子路径 @alembic/agent/production 的叶子导入源）",
+        "src/agent/strategies/PipelineStrategy.ts（createStrictAnalysisEpochSnapshotV1 复核快照、createStrictTypedGateReturnV1、transition 类型）",
+        "src/agent/memory/ActiveContext.ts（createStrictAnalysisContextProjectionV1 构建/复核严格上下文）",
+        "src/agent/memory/MemoryFlushContract.ts、src/agent/evaluation/analysisArtifact.ts（StrictAnalysisContextProjectionV1 类型）",
+        "src/agent/evaluation/IndependentValueReviewer.ts（FullAuthoredProjectionV1 类型）",
+        "src/agent/evaluation/StrictProductionFixtureEvaluation.ts（fixture 评测构造上下文/快照/端口/outcome）",
+        "src/agent/production/StrictProductionPrompts.ts、StrictProductionStages.ts（类型与快照函数）",
+        "../Alembic/lib/recipe-pipeline/generate/strict/StrictAnalysisRuntime.ts（经 @alembic/agent/production 构造上下文、快照、扩展端口、gate outcome、fixpoint、lineage）"
+      ],
+      "dependencies": [
+        "./strict/analysisLoop.js",
+        "./strict/analyst.js",
+        "./strict/expressions.js",
+        "./strict/gates.js",
+        "./strict/lineage.js"
+      ],
+      "failureHandling": "无运行时逻辑。",
+      "testCoverage": "间接覆盖：test/strict-production-chain.test.ts、test/strict-production-rework.test.ts、test/strict-iterative-analysis.test.ts 从该入口导入；test/contract-surface.test.ts 与 test/fixtures/public-strict-consumer/strict-facades.ts 守护公开面。",
+      "layerFit": "合适。文件名带 Pipeline 但只是契约 barrel，名字略有误导（真正的阶段组装在 StrictProductionStages.ts）；属于 agent 层，依赖 @alembic/core/production 子路径，符合分层契约。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/agent/production/StrictProductionPrompts.ts",
+      "readCompletely": true,
+      "lines": 43,
+      "responsibility": "把严格 epoch 快照与 Producer 输入渲染成 Analyst/Producer 的阶段提示词，承载角色权限声明（不得造事实、无 floor/filler、Producer 不调用工具）。不拥有输出 schema、不校验输入。",
+      "interface": [
+        {
+          "name": "buildStrictAnalystPrompt",
+          "kind": "function",
+          "contract": "输入 {epoch: StrictAnalysisEpochSnapshotV1, limits: StrictAnalysisLoopLimitsV1}，输出拼接后的字符串；把 epoch 序号、obligation 计数、terminal/outstanding obligation、完整 context 与全部 populations 以 JSON.stringify 内联。无抛错（JSON.stringify 遇到循环/BigInt 会抛）。不描述模型应返回的 JSON 结构。"
+        },
+        {
+          "name": "buildStrictProducerPrompt",
+          "kind": "function",
+          "contract": "输入 StrictProducerExpressionSetV1 或任意只读记录（实际由宿主 buildProducerInput 返回 {analysisFixpoint, evidence, lineages, ...}），输出字符串，以 'Expression set input:' 标签内联整个输入。不描述输出顶层键（宿主要求 expressionSets[]）。"
+        }
+      ],
+      "consumers": [
+        "src/agent/production/StrictProductionStages.ts（analyze/produce 阶段 promptBuilder）",
+        "src/agent/production/index.ts（barrel 再导出，无人使用）",
+        "宿主无直接调用（经 generateDimensionPipeline 严格阶段间接使用）"
+      ],
+      "dependencies": [
+        "./StrictProductionPipeline.js（仅类型）"
+      ],
+      "failureHandling": "无显式错误处理；输入未做大小约束，完整 population 与 evidence 被全量序列化。",
+      "testCoverage": "test/strict-production-chain.test.ts 'keeps strict Producer proposal-only and removes every floor/filler tool path' 只断言提示词不含 floor/filler/工具字样；没有任何测试断言提示词描述了宿主解析器（parseAnalystEnvelope/parseProducerOutput）要求的输出结构；fixture provider（StrictProductionFixtureEvaluation）按关键字返回脚本化回复，不检验提示词充分性。",
+      "layerFit": "合适（agent 层提示词）。但输出契约（envelope schema）当前只存在于宿主解析器中，Agent 提示词与之无共享来源。",
+      "verdict": "needs-fix"
+    },
+    {
+      "path": "src/agent/production/StrictProductionStages.ts",
+      "readCompletely": true,
+      "lines": 293,
+      "responsibility": "严格生产四阶段工厂（analyze → analyst_fixpoint_gate(G1) → produce → independent_review_gate(G2)）以及宿主运行端口 StrictProductionRuntimePortV1 的契约与适配：端口形状校验、epoch 快照哈希复核、取消检查点、G1 transition 校验与日程 seal、G2 结果归一化（含 Main continue/true 兼容翻译）。不拥有事实执行、population 构建、Producer 复核本身（由宿主端口实现）。",
+      "interface": [
+        {
+          "name": "StrictProductionGateResultV1",
+          "kind": "interface（公开类型）",
+          "contract": "gate 评估返回 {action?, pass?, reason?, artifact?}；Stages 内部总是返回 action 为 pass/reject/analysis_retry 的形状。"
+        },
+        {
+          "name": "StrictProductionRuntimePortV1",
+          "kind": "interface（公开类型，宿主实现）",
+          "contract": "enabled: true；analysisLimits；expansionPort（StrictAnalysisExpansionPortV1）；readAnalysisEpoch() 返回当前快照；buildProducerInput(gateArtifact) 返回 Producer 输入；validateAnalystResult(source, observedEpoch) 返回 StrictAnalysisGateOutcomeV1；reviewProducerResult(source) 返回 gate 结果。端口方法不接收 abort signal。"
+        },
+        {
+          "name": "buildStrictProductionPipelineStagesV1",
+          "kind": "function",
+          "contract": "无参，返回四个 PipelineStage 记录。阶段 capabilities/additionalTools 为空、toolChoiceOverride='none'、disableTracker。G1 evaluator：读取前后快照→调用 validateAnalystResult→对真实 obligation 差集逐一 assertExecutionAllowed→validateStrictAnalysisEpochTransitionV1→pass 时 seal(finalExpandedScheduleHash)。G2 evaluator：调用 reviewProducerResult 并归一化。任何异常（含取消 STRICT_PRODUCTION_ABORTED、端口缺失、宿主执行异常）都被捕获为 {action:'reject', pass:false, reason:message}。端口缺失时 promptBuilder 直接抛错。"
+        }
+      ],
+      "consumers": [
+        "src/agent/profiles/AgentStageFactoryRegistry.ts（generateDimensionPipeline 在 strategyContext.strictProduction.enabled===true 时返回严格阶段）",
+        "src/production.ts（仅导出两个类型）",
+        "src/agent/evaluation/StrictProductionFixtureEvaluation.ts（StrictProductionRuntimePortV1 类型）",
+        "../Alembic/lib/recipe-pipeline/generate/strict/StrictAnalysisRuntime.ts（实现 StrictProductionRuntimePortV1，经 agentService.run 的 strategyContext.strictProduction 注入）"
+      ],
+      "dependencies": [
+        "@alembic/core/logging（Logger）",
+        "#shared/observers.js（observeSafely）",
+        "./StrictProductionPipeline.js（快照创建、transition 校验）",
+        "./StrictProductionPrompts.js"
+      ],
+      "failureHandling": "端口形状/快照哈希/版本/入口上限不符抛 STRICT_* 错误；gate 内每个外部调用前后检查 abortSignal；gate 内所有异常被吞为 reject 并以 message 作为 reason（无日志、无 cause、不区分基础设施故障与语义拒绝）；G2 continue/true 兼容翻译有 info 日志。端口调用不传 signal，取消后宿主端口仍在后台运行。",
+      "testCoverage": "test/strict-iterative-analysis.test.ts 覆盖迟到取消不 seal、已取消不调用端口、扩展重跑到 fixpoint、影子 obligation、epoch/obligation 上限、seal 哈希不符、非严格 analysis_retry 不变；test/strict-production-chain.test.ts 覆盖 G2 continue/true 翻译日志、6 种非法 reviewer 结果、真实 generateDimensionPipeline 路由、R07 logger observer 抛错。缺口：STRICT_PRODUCTION_RUNTIME_PORT_INVALID、STRICT_ANALYSIS_LOOP_LIMIT_INVALID_AT_ENTRY、STRICT_ANALYSIS_RETRY_AFTER_SCHEDULE_SEAL 无用例；没有提示词/宿主解析器契约测试。",
+      "layerFit": "基本合适（agent 层把宿主端口适配到 PipelineStrategy）。G2 'continue' 兼容翻译是为唯一宿主保留的兼容分支，属于待决定事项③范围。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/production/index.ts",
+      "readCompletely": true,
+      "lines": 3,
+      "responsibility": "production 目录 barrel，export * 三个文件。当前仓内、测试、脚本、package.json exports 与宿主均不导入它。",
+      "interface": [
+        {
+          "name": "export * from StrictProductionPipeline/Prompts/Stages",
+          "kind": "re-export",
+          "contract": "无独立契约；且会把未进入公开面的 buildStrictAnalystPrompt/buildStrictProducerPrompt/buildStrictProductionPipelineStagesV1 一并暴露。"
+        }
+      ],
+      "consumers": [
+        "无（rg 在 src/test/scripts/config/package.json 及 ../Alembic/lib、bin 中均无引用；src/production.ts 直接导入叶子文件）"
+      ],
+      "dependencies": [
+        "./StrictProductionPipeline.js",
+        "./StrictProductionPrompts.js",
+        "./StrictProductionStages.js"
+      ],
+      "failureHandling": "无。",
+      "testCoverage": "无（也无需）。",
+      "layerFit": "死代码；上一轮台账记录其调用方为 src/production.ts，已与当前代码不符。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/production/strict/analysisLoop.ts",
+      "readCompletely": true,
+      "lines": 656,
+      "responsibility": "严格分析循环的 Agent 侧契约：上下文白名单投影（只携带 Core 产生的 ID/hash）、epoch 快照、G1 typed outcome、epoch transition 校验（retry/pass/reject 三态的 append-only 与上限规则）、以及 append-only 扩展登记端口（委托 Core validateAnalysisScheduleExpansionV1 / createFinalExpandedMiningScheduleReceiptV1）。不执行事实查询、不构建 population、不持久化。",
+      "interface": [
+        {
+          "name": "StrictAnalysisContextProjectionV1 / StrictAnalysisContextInputV1",
+          "kind": "interface/type",
+          "contract": "上下文白名单：必填文本身份字段、可空 hash 字段、12 个 ID 集合、derivedFindingCount 恒为 0、contextHash。"
+        },
+        {
+          "name": "createStrictAnalysisContextProjectionV1",
+          "kind": "function",
+          "contract": "校验 11 个必填文本字段与 derivedFindingCount===0，ID 集合 trim+排序+去重校验（重复或空串抛 STRICT_ID_SET_INVALID），计算 contextHash 并深冻结。可空字段（expansionHeadHash 等 5 个）不做类型校验。"
+        },
+        {
+          "name": "StrictAnalysisLoopLimitsV1 / StrictAnalysisEpochSnapshotInputV1 / StrictAnalysisEpochSnapshotV1",
+          "kind": "interface",
+          "contract": "epoch 上限/obligation 上限；快照含 epoch、context、populations(unknown[])、terminal/outstanding obligation 与 snapshotHash。"
+        },
+        {
+          "name": "createStrictAnalysisEpochSnapshotV1",
+          "kind": "function",
+          "contract": "epoch 为正安全整数；复核 context 哈希；terminal 与 outstanding 不相交且并集等于 context.factQueryObligationIds；populations 浅拷贝后进入哈希并被深冻结（会冻结调用方的 population 对象）；不校验 populations 与 context.populationHashes 的对应关系。"
+        },
+        {
+          "name": "StrictAnalysisGateOutcomeInputV1 / StrictAnalysisGateOutcomeV1 / createStrictAnalysisGateOutcomeV1",
+          "kind": "interface + function",
+          "contract": "action ∈ pass/analysis_retry/reject；analysis_retry 需非空 enrolled 且与 executed 相同；非 retry 不得带 obligation；输出 kind/schemaVersion/pass/outcomeHash 并冻结。"
+        },
+        {
+          "name": "StrictAnalysisEpochTransitionV1 / validateStrictAnalysisEpochTransitionV1",
+          "kind": "interface + function",
+          "contract": "复核 before/after 快照与 outcome 哈希、limits、observedEpochHash；身份字段稳定、ID 集合 append-only；retry 需 epoch+1、日程 hash 与 head 前进、新增 obligation 与 enrolled/executed 精确相等、outstanding 不变、未达 fixpoint；pass 需 epoch 不变、无 outstanding、事实集合与日程不变、final/fixpoint hash 已设；reject 需快照不变。违规抛 STRICT_ANALYSIS_*。"
+        },
+        {
+          "name": "StrictAnalysisExpansionPortInputV1 / StrictAnalysisExpansionPortV1 / createStrictAnalysisExpansionPortV1",
+          "kind": "interface + class + factory",
+          "contract": "enroll(row) 在 seal 前经 Core 校验追加一条扩展回执；assertExecutionAllowed(id) 未登记抛 STRICT_ANALYSIS_QUERY_UNENROLLED；seal(expected?) 生成/复用 Core 终版日程，提供 expected 时不符抛 STRICT_ANALYSIS_FIXPOINT_SCHEDULE_MISMATCH，无参调用不核对（兼容路径，无日志）；receipts/enrolledObligationIds/finalSchedule/obligationCap 只读访问器。公开面只导出工厂与类型，类本身是 type-only 导出。"
+        },
+        {
+          "name": "assertStrictContextIntegrity",
+          "kind": "function（模块内导出，未进入公开面）",
+          "contract": "重建 contextHash 比对；错误码使用 STRICT_PRODUCER_LINEAGE_CONTEXT_*（被 analysisLoop 自身和 lineage 共用，错误码命名偏向 lineage）。"
+        }
+      ],
+      "consumers": [
+        "src/agent/production/StrictProductionPipeline.ts（再导出）",
+        "src/agent/production/strict/lineage.ts、analyst.ts（assertStrictContextIntegrity 与类型）",
+        "src/agent/strategies/PipelineStrategy.ts（经 Pipeline 入口复核快照）",
+        "src/agent/memory/ActiveContext.ts（上下文投影）",
+        "../Alembic/lib/recipe-pipeline/generate/strict/StrictAnalysisRuntime.ts（prepareStrictAnalysis/executeAnalysisExpansion/finalizeStrictAnalysisGate 构造上下文、快照、端口、outcome，调用 enroll/assertExecutionAllowed/seal()）"
+      ],
+      "dependencies": [
+        "@alembic/core/production（validateAnalysisScheduleExpansionV1、createFinalExpandedMiningScheduleReceiptV1、AnalysisScheduleExpansionRowV1）",
+        "./primitives.js（assertSameIds、fail、freeze、hashCanonical、normalizeIds、requireText）"
+      ],
+      "failureHandling": "全部为同步 fail-closed：违规即抛带错误码的 Error；无取消语义（纯计算）。每次校验都会对整个快照（含全部 populations）重新做 localeCompare 排序的规范哈希。",
+      "testCoverage": "test/strict-iterative-analysis.test.ts（retry/pass/上限/影子 obligation/seal 预期）、test/strict-production-chain.test.ts（上下文白名单往返、扩展端口先登记后执行、ALREADY_FINAL）、test/strict-production-rework.test.ts（嵌套 population 冻结）。缺口：STRICT_ANALYSIS_REJECT_MUTATED_EPOCH、STRICT_ANALYSIS_EPOCH_IDENTITY_DRIFT、*_NOT_APPEND_ONLY、STRICT_ANALYSIS_LOOP_LIMIT_INVALID_AT_ENTRY 均无直接用例；populations 与 populationHashes 对应关系无测试（也无实现）。",
+      "layerFit": "合适：确定性日程裁决委托 Core，Agent 只保留循环状态机与授权检查。严格契约库应归属 Agent 还是 Core 属于待决定事项⑤。",
+      "verdict": "minor-issues"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U49-F1",
+      "file": "src/agent/production/StrictProductionPrompts.ts",
+      "line": 17,
+      "severity": "high",
+      "category": "contract-drift",
+      "title": "严格 Analyst/Producer 提示词不给出宿主解析器要求的输出 JSON 契约，且 promptBuilder 丢弃宿主 message，真实模型下严格链只能失败关闭",
+      "evidence": "StrictProductionPrompts.ts:17 'Exploration and every counterquery must be enrolled through the validated analysis expansion port before execution.'（模型无工具，唯一途径是在输出里写 expansions，但提示词从未出现 expansions/epoch/clusterSet/producerEligibleHypotheses 等字段名，也没有 capabilityId/knownFactFamilies 目录）；:36 'Return the typed expression set exactly as 0, 1, or N evidence-grounded proposals.' 而宿主 ../Alembic/lib/recipe-pipeline/generate/strict/StrictAnalysisRuntime.ts:810 `const rows = Array.isArray(value.expressionSets) ? value.expressionSets : [];` 要求顶层 expressionSets[{hypothesisId, proposals, zeroDisposition}]；:759 `const expansions = Array.isArray(value.expansions) ? value.expansions.map(parseExpansion) : [];` 要求 purpose/factFamilyId/capabilityId/canonicalSubjectRef/analysisScale/reasonCode。StrictProductionStages.ts:48-54 promptBuilder 只用 readStrictPort(ctx) 构造提示词，忽略 PipelineStrategy 传入的 ctx.message（宿主 :535 'Return typed analysis epochs; include expansions when ...' 因此不进入模型），严格阶段也没有 systemPrompt。",
+      "failureScenario": "宿主经 /jobs strictProduction 启动严格冷启动，使用真实 provider：Analyst 不知道 envelope 形状，返回的 JSON 缺 epoch 子结构 → validateStrictAnalystEpochV1 抛错 → G1 reject → strict run 失败；即使 Analyst 想做反例查询，也无法得知合法的 factFamilyId/capabilityId（只存在于扩展端口私有 #input），parseExpansion/Core 校验必然拒绝；Producer 若返回 {proposals:[...]} 而非 {expressionSets:[...]}，rows=[]，触发 STRICT_PRODUCER_HYPOTHESIS_CONSERVATION_FAILED → G2 reject。现有测试使用按关键字脚本回复的 FrozenStrictProductionEvaluationProvider，不暴露此问题。",
+      "suggestedFix": "在 Agent 侧把 Analyst envelope（{epoch: StrictAnalystEpochInputV1 字段清单, expansions: [{purpose, factFamilyId, capabilityId, canonicalSubjectRef, analysisScale, reasonCode}]}）和 Producer 输出（{expressionSets: [{hypothesisId, proposals[], zeroDisposition|null}]}）定义为显式常量/JSON schema，由提示词渲染；扩展端口增加只读访问器暴露 knownFactFamilies（id/capabilityId/supportedScales）与 knownSubjectRefs 供 Analyst 提示词列出；把 'Expression set input' 标签改为 'Producer input'。宿主解析器应消费同一份 schema（跨仓，需宿主同步）。只改变模型可见提示词，不改变 451 个运行时绑定；若新增 schema 常量导出则属于 public-api 增量，应先取得决定②（公开面收窄）的方向。补一条用真实 promptBuilder 输出驱动宿主解析器的契约测试。",
+      "confidence": "medium",
+      "scope": "cross-repo"
+    },
+    {
+      "id": "U49-F2",
+      "file": "src/agent/production/StrictProductionStages.ts",
+      "line": 189,
+      "severity": "medium",
+      "category": "cancellation-timeout",
+      "title": "宿主端口 validateAnalystResult/reviewProducerResult 不接收 abort signal，取消后宿主仍在后台执行事实查询并改写状态",
+      "evidence": "StrictProductionStages.ts:26-32 端口签名 `validateAnalystResult: (source: unknown, observedEpoch: StrictAnalysisEpochSnapshotV1) => ...`、`reviewProducerResult: (source: unknown) => ...` 无 signal；:189 `const rawOutcome = await strict.validateAnalystResult(source, before);` 只在调用前后检查 `assertStrictGateActive`。宿主实现 StrictAnalysisRuntime.ts:286-294 在该调用内 enroll 扩展并 `await executeMainStrictFactScheduleV1(...)`（:402）、改写 state.execution/state.snapshot（:419-438）。",
+      "failureScenario": "用户在 G1 gate 执行反例扩展时取消：PipelineStrategy 的 runOperation 立即以 aborted 结算并结束运行，宿主 executeStrictAnalysisAndProduction 抛 STRICT_PRODUCTION_AGENT_FAILED:aborted；但孤立的 validateAnalystResult 仍继续跑完整份扩展日程的事实查询（读文件/计算），并继续 enroll 端口、改写已被丢弃的 state，造成取消后的资源占用与无主写入；Agent 侧的取消检查只能阻止 seal，无法停止宿主工作。",
+      "suggestedFix": "给两个端口方法增加可选第三/第二参数 `options?: { readonly signal?: AbortSignal }`，Stages 传入 strategyContext.abortSignal（即 runOperation 提供的 controller.signal）；宿主在 executeMainStrictFactScheduleV1 等长操作中透传并在 enroll/改写 state 前检查。对现有宿主是向后兼容的类型增量（StrictProductionRuntimePortV1 为公开类型，不影响运行时绑定数），宿主需跨仓跟进。",
+      "confidence": "high",
+      "scope": "cross-repo"
+    },
+    {
+      "id": "U49-F3",
+      "file": "src/agent/production/StrictProductionStages.ts",
+      "line": 225,
+      "severity": "medium",
+      "category": "error-handling",
+      "title": "G1/G2 gate 的 catch-all 把端口接线错误与宿主执行异常归类为 Analyst/Reviewer 语义拒绝，丢失堆栈且无日志",
+      "evidence": "StrictProductionStages.ts:225-231 `} catch (error: unknown) { return { action: 'reject', pass: false, reason: error instanceof Error ? error.message : String(error) }; }`，:121-127 同形；PipelineStrategy.ts:519-525 随后生成 typed return `{gate:'G1', reasonCode:'analyst-fixpoint-failed', owner:'strict-analyst', resumePoint:'analysis-fixpoint', permittedMutation:'append-enrolled-analysis-epoch'}`；宿主 StrictAnalysisRuntime.ts:556 只抛 `STRICT_PRODUCTION_AGENT_FAILED:${result.status}`。",
+      "failureScenario": "宿主 executeMainStrictFactScheduleV1 因文件读取失败或代码缺陷抛 TypeError，或宿主端口缺函数触发 STRICT_PRODUCTION_RUNTIME_PORT_INVALID：Agent 记录的是 'G1 analyst-fixpoint-failed，owner=strict-analyst，可在 analysis-fixpoint 追加 epoch 恢复'，把基础设施/接线故障归给模型，诱导按 Analyst 修复路径重试；原始堆栈与 cause 被丢弃，Stages 本身不打日志，宿主错误消息只剩 status，定位只能翻 diagnostics 的 reason 字符串。",
+      "suggestedFix": "只把 STRICT_* 语义校验错误（fail() 抛出的错误码）与 STRICT_PRODUCTION_ABORTED 转成 reject；其余异常（非 Error、TypeError、宿主 I/O 错误、RUNTIME_PORT_* 接线错误）重新抛出，让 PipelineStrategy 走 evaluation.status==='error' 路径以失败而非语义拒绝结束；至少在 catch 中用 Logger.warn 记录 gate、错误码、error.name、是否取消与 stack，并把 classification（semantic-reject/infrastructure）放进返回的 reason 或 artifact。会改变宿主可见行为：基础设施错误从 outcome=failed 变为 run 抛错，需与宿主错误处理一起确认。",
+      "confidence": "high",
+      "scope": "cross-repo"
+    },
+    {
+      "id": "U49-F4",
+      "file": "src/agent/production/StrictProductionPrompts.ts",
+      "line": 25,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "Analyst 提示词全量序列化历次累积 population，观测重复且不标识当前 population，提示词随 epoch 成倍增长",
+      "evidence": "StrictProductionPrompts.ts:25 `` `Complete populations: ${JSON.stringify(input.epoch.populations)}` ``；:14 要求 'preserve denominators'。宿主 StrictAnalysisRuntime.ts:422 `state.populations.push(population)` 且 :435 `populations: state.populations`，每个 population 都是对完整扩展日程重新执行得到的全量观测（buildPopulation :667 以 factId 派生 observationId），宿主 :241-242 注释也承认历史 population 不能当作当前并列来源。",
+      "failureScenario": "第 3 个 epoch 时提示词包含 3 份几乎相同的全量 population，同一 observationId 出现 3 次且没有 'current' 标记；Analyst 按提示做分母统计会把同一观测计成多次或基于旧 population 聚类，而宿主 validateAnalystResult 用 state.population（仅当前）校验，导致 cluster 成员/分母不符被拒（G1 失败）；同时提示词体积约为 epoch 数 × 全量 population，最多 8 个 epoch，大仓库下更易超出上下文窗口。",
+      "suggestedFix": "提示词只内联当前 population（快照最后一项或新增 currentPopulationHash 指向的那份），历史 population 只列 populationHash 与 revision；若需保留历史，明确标注 'current' 与 'superseded'。这是模型可见行为变化，不改变公开运行时绑定；若在快照上新增 currentPopulationHash 字段则是 StrictAnalysisEpochSnapshotV1 类型与 snapshotHash 格式变化，需宿主跟进且影响已持久化哈希（关联决定⑥）。",
+      "confidence": "medium",
+      "scope": "cross-repo"
+    },
+    {
+      "id": "U49-F5",
+      "file": "src/agent/production/strict/analysisLoop.ts",
+      "line": 174,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "epoch 快照不把 populations 载荷与 context.populationHashes 绑定，Analyst 看到的载荷可以与哈希权威不一致",
+      "evidence": "analysisLoop.ts:136 `readonly populations: readonly unknown[];`；:170-178 只把 `populations: [...input.populations]` 并入 snapshotHash，未检查数量或每项 populationHash 是否属于 `input.context.populationHashes`；:141-144 注释称 'population payload 会进入 snapshot hash，而事实/日程 authority 仍来自 ... context'。pass 校验 :584-595 只比较 populationHashes 集合，不看载荷。",
+      "failureScenario": "宿主重构时在 executeAnalysisExpansion 中更新了 context.populationHashes 却漏了 state.populations.push（或反之），快照仍能创建且哈希自洽；Analyst 提示词（Prompts:25）消费的是旧载荷，而 transition 校验全部通过，最终表现为 Analyst 输出与宿主 state.population 不符被拒，根因（载荷/哈希脱节）不会被任何错误码指出。",
+      "suggestedFix": "在 createStrictAnalysisEpochSnapshotV1 中要求每个 population 为对象且带字符串 populationHash，载荷的 populationHash 集合与 context.populationHashes 精确相等（或至少当前一项属于其中），否则 fail('STRICT_ANALYSIS_POPULATION_AUTHORITY_MISMATCH')。只收紧校验，不改哈希格式与公开名；当前宿主载荷来自 canonicalizeObservationPopulationV1、带 populationHash，预计兼容，但需宿主回归验证。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U49-F6",
+      "file": "src/agent/production/strict/analysisLoop.ts",
+      "line": 394,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "seal() 无参兼容路径无日志，且唯一宿主在 Agent 校验 transition 之前就无参 seal，使 Stages 的“失败不得提前封口”保证在生产路径上不成立",
+      "evidence": "analysisLoop.ts:394 `/** Core 生成并校验回执后，先核对调用者的预期再提交状态；无参调用保持兼容。 */` 与 :403-409 无参时直接提交；StrictProductionStages.ts:206 注释 '先校验完整 typed transition。失败回执不得把仍可继续扩展的端口提前封口。'；宿主 StrictAnalysisRuntime.ts:329 在 validateAnalystResult 内 `const finalSchedule = prepared.expansionPort.seal();`（无参、早于 Agent 的 validateStrictAnalysisEpochTransitionV1）。",
+      "failureScenario": "宿主 finalize 产生的 pass 快照未通过 Agent transition 校验（如 PASS_SCHEDULE_MUTATED）时，端口已被宿主封口；当前严格链在 G1 reject 后直接终止，所以没有功能后果，但测试 'does not seal the actual port before rejecting a corrupted typed outcome' 只证明 Agent 自己不提前 seal，生产宿主行为与该保证相反；若以后允许 G1 reject 后修复重跑，会因 STRICT_ANALYSIS_SCHEDULE_ALREADY_FINAL 失败。无参兼容路径不打日志，违反“兼容路径需可定位日志”的仓库规则。",
+      "suggestedFix": "无参 seal 分支加诊断日志（标明 caller 未提供预期哈希的兼容路径）；宿主改为只构造预览日程（previewExpandedSchedule 已存在）而把 seal 留给 Agent 的 seal(expectedHash)，随后可删除无参兼容。删除无参签名属于对唯一宿主的兼容分支清理，依赖待决定事项③；不改变公开运行时绑定名。",
+      "confidence": "high",
+      "scope": "cross-repo"
+    },
+    {
+      "id": "U49-F7",
+      "file": "src/agent/production/strict/analysisLoop.ts",
+      "line": 113,
+      "severity": "low",
+      "category": "repo-rule",
+      "title": "上下文投影的 5 个可空 hash 字段不做类型/空串校验，undefined 与 null 产生不同语义却同一哈希形态",
+      "evidence": "analysisLoop.ts:113-118 `expansionHeadHash: input.expansionHeadHash, ... finalExpandedScheduleHash: input.finalExpandedScheduleHash, analysisFixpointHash: input.analysisFixpointHash, privateCorpusRevision: input.privateCorpusRevision, hypothesisExpressionSetHash: input.hypothesisExpressionSetHash,` 直接透传；hashCanonical 使用 JSON.stringify，undefined 键被丢弃；retry 校验 :517-523 用 `!== null` 判断未达 fixpoint。",
+      "failureScenario": "JS 调用方（或 as 断言后的宿主代码）把 finalExpandedScheduleHash 传为 undefined：投影创建成功，但下一次 retry 因 `undefined !== null` 被报 STRICT_ANALYSIS_RETRY_AFTER_FIXPOINT_FORBIDDEN，错误码误导为“已达 fixpoint”；传入数字或空串同样被接受并进入 contextHash。",
+      "suggestedFix": "对 5 个可空字段统一校验：必须为 null 或非空字符串（hash 字段可进一步用 requireCoreHash 或现有格式），否则 fail('STRICT_CONTEXT_<FIELD>_INVALID')。只收紧输入校验，不改变哈希格式与公开面；当前宿主均传 null 或 Core hash，兼容。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U49-F8",
+      "file": "src/agent/production/StrictProductionStages.ts",
+      "line": 187,
+      "severity": "low",
+      "category": "performance",
+      "title": "一次 G1 评估对含全部 population 的快照做 4 次完整规范哈希（加上 PipelineStrategy 每次读取再做一次）",
+      "evidence": "StrictProductionStages.ts:187 `const before = readStrictAnalysisEpoch(strict);` 与 :194 `const after = readStrictAnalysisEpoch(strict, false);` 各自经 createStrictAnalysisEpochSnapshotV1 重建 context 哈希与 snapshot 哈希；analysisLoop.ts:281-282 `assertStrictAnalysisEpochSnapshotIntegrity(input.before); assertStrictAnalysisEpochSnapshotIntegrity(input.after);` 再各重建一次；primitives.ts:111 每个对象键用 localeCompare 排序。",
+      "failureScenario": "大仓库 + 多个 epoch 时快照包含多份全量 population（见 F4），每次 gate 评估重复对数 MB JSON 做 4 次以上 localeCompare 排序与 SHA-256，PipelineStrategy#strictProductionContext 在每个阶段又多次重复，造成可感知的 CPU 停顿；不影响正确性。",
+      "suggestedFix": "在 analysisLoop 内维护模块级 WeakSet 记录已通过完整性校验的冻结快照对象（快照深冻结，引用不变即内容不变），validate/read 时命中即跳过重建；或让 validateStrictAnalysisEpochTransitionV1 接受已验证快照的内部重载。纯内部优化，不改变公开面与哈希格式。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U49-F9",
+      "file": "src/agent/production/index.ts",
+      "line": 1,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "production/index.ts barrel 无任何导入方，且会暴露未进入公开面的提示词与阶段工厂",
+      "evidence": "index.ts:1-3 `export * from './StrictProductionPipeline.js'; export * from './StrictProductionPrompts.js'; export * from './StrictProductionStages.js';`；rg 在 src/test/scripts/config/package.json 与 ../Alembic/lib、bin 中均无 'agent/production/index' 或目录导入；src/production.ts:23-67 直接从叶子文件导入。上一轮台账（r07-production-review.json）记录其调用方为 src/production.ts，已与当前代码不符。",
+      "failureScenario": "后续有人从 '#agent/production' 或相对目录导入时，会意外获得 buildStrictAnalystPrompt/buildStrictProductionPipelineStagesV1 等未冻结在 config/agent-public-api-signatures.json 中的符号，绕开公开面守护的视线；当前仅为维护噪音。",
+      "suggestedFix": "删除 src/agent/production/index.ts（先 rg 确认无导入，跑 typecheck 与 lint:layer-contract）。不影响 package.json exports 与 451 个公开绑定。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U49-F10",
+      "file": "src/agent/production/StrictProductionStages.ts",
+      "line": 234,
+      "severity": "low",
+      "category": "test-gap",
+      "title": "多条 fail-closed 分支无测试：入口上限、reject 篡改快照、seal 后 retry、身份漂移、append-only、端口形状非法",
+      "evidence": "rg 在 test/ 中找不到以下错误码的断言：STRICT_PRODUCTION_RUNTIME_PORT_INVALID（Stages.ts:264）、STRICT_ANALYSIS_LOOP_LIMIT_INVALID_AT_ENTRY（Stages.ts:290 / analysisLoop.ts:292）、STRICT_ANALYSIS_RETRY_AFTER_SCHEDULE_SEAL（Stages.ts:203）、STRICT_ANALYSIS_REJECT_MUTATED_EPOCH（analysisLoop.ts:301）、STRICT_ANALYSIS_EPOCH_IDENTITY_DRIFT（analysisLoop.ts:490）、*_NOT_APPEND_ONLY（analysisLoop.ts:494-498）。getAppendedAnalysisObligationIds（Stages.ts:234-242）与 analysisLoop.ts:642-645 getAddedIds 是同一差集逻辑的两份实现。",
+      "failureScenario": "这些分支是严格链防止宿主漂移的最后防线；若后续重构（例如合并重复的差集函数或调整 identityFields 列表）误删某个检查，现有 67 条用例仍全部通过，宿主篡改 run 身份或在 reject 时改写快照将不再被拦截。",
+      "suggestedFix": "在 test/strict-iterative-analysis.test.ts 增加针对上述错误码的用例（直接调用 validateStrictAnalysisEpochTransitionV1 与经 buildStrictProductionPipelineStagesV1 的 gate evaluator 各覆盖一次）；顺带让 Stages 复用 analysisLoop 导出的差集工具，删除重复实现。纯测试/内部改动，不影响公开面。",
+      "confidence": "high",
+      "scope": "module"
+    }
+  ],
+  "crossFileNotes": [
+    "输出契约缺少单一来源：Analyst envelope（epoch/expansions）与 Producer 输出（expressionSets）的形状只存在于宿主 StrictAnalysisRuntime.ts 的 parseAnalystEnvelope/parseProducerOutput，Agent 侧的 StrictAnalystEpochInputV1 类型与提示词互不引用；建议由 Agent（或按决定⑤由 Core）持有 schema，提示词与宿主解析器共同消费（见 U49-F1）。",
+    "两套 obligation 上限并存：StrictProductionRuntimePortV1.analysisLimits.maxObligations（Agent transition 校验）与 StrictAnalysisExpansionPortV1.obligationCap（Core 扩展校验）由宿主分别传入，目前都取 factQueryObligationCap，但 readStrictPort 不校验二者一致，分歧时同一越界会报两种错误码；建议 readStrictPort 断言 maxObligations === expansionPort.obligationCap 或只保留一个来源。",
+    "STRICT_ANALYSIS_MAX_EPOCHS 在宿主（常量 8，executeAnalysisExpansion 提前抛 STRICT_ANALYSIS_EPOCH_LIMIT_REACHED）与 Agent（analysisLimits.maxEpochs，transition 抛 STRICT_ANALYSIS_EPOCH_LIMIT_EXHAUSTED）各判断一次，宿主先触发，Agent 的上限分支在生产路径上不可达。",
+    "assertStrictContextIntegrity 定义在 analysisLoop.ts，但错误码是 STRICT_PRODUCER_LINEAGE_CONTEXT_*，analysisLoop 自身（createStrictAnalysisEpochSnapshotV1）也用它，上下文哈希失配时报出 'PRODUCER_LINEAGE' 字样会误导定位；可改为中性错误码（需确认无外部按错误码匹配）。",
+    "PipelineStrategy#strictProductionContext（PipelineStrategy.ts:1293-1327）与 StrictProductionStages.readStrictAnalysisEpoch 各自实现了一遍“读快照→剥离 schemaVersion/snapshotHash→重建→比对”的流程，且 PipelineStrategy 在每个阶段多次调用；可在 analysisLoop 导出一个 readVerifiedStrictAnalysisEpochV1 供两处共用（内部函数，不进公开面），并配合 U49-F8 的已验证快照缓存。",
+    "宿主 G2 返回 {action:'continue', pass:true}，Agent 在 normalizeStrictReviewResult 中做兼容翻译并记 info 日志；宿主直接返回 action:'pass' 即可删除该兼容分支，归属待决定事项③（单宿主假设与旧宿主兼容分支）。",
+    "test/fixtures/strict-production/projects/alembic-workspace-single-file/src/agent/production/StrictProductionStages.ts 是一份旧版 Stages 源码快照，被 fixture 评测按 sha256 读取作为“被分析项目”，不是运行时代码；修改真实 Stages 不需要同步它，但审阅/rg 时容易与真实文件混淆。"
+  ]
+}

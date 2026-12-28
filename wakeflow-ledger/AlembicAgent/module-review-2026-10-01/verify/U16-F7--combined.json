@@ -1,0 +1,11 @@
+{
+  "verdict": "confirmed",
+  "reasoning": "当前代码 submitEvidenceExpansion.ts:476-511 的 buildEvidenceCandidatesHint 用 seen 集合按文件先到先得去重，而 EvidenceLedgerStore.listRecent(50)（EvidenceLedgerStore.ts:277-281）按采集序从旧到新返回尾部 50 条。EvidenceCapture.ts:232-248 明确 code.search 按文件分组落条目且刻意不设 range，code.read 落带 range 条目，因此「先 search 再 read 同一文件」会让较早的无区间条目占位，带区间的 read 条目被跳过，与 484 行注释「优先展示带文件区间的条目」相悖。探针 hint-order.probe.test.ts 复现两点：①search 后 read 同文件时提示不含 `E-x=lib/a.ts:3-4`，只出现「其余可引用文件(共 1 个): lib/a.ts」；②8 个带区间文件时展示 f0..f4（最旧），不含最新的 f7。文案「其余可引用文件(共 N 个)」中 N 是 stats().distinctFiles 全量，并非「其余」，也成立。现有测试 test/SubmitEvidenceExpansion.test.ts:168 只覆盖两个文件都出现，未覆盖顺序/去重优先级，无台账记录表明这是有意设计。影响仅限拒绝反馈提示质量（EVIDENCE_REFS_REQUIRED、INSUFFICIENT_EVIDENCE/SOURCE_REF_NOT_FOUND 两处调用，authoring.ts:148/344），不会产生错误持久化；提示仍指向 evidence.search 自救，故严重度维持 medium 偏低，属常见路径上的引导缺陷，可能增加拒绝回合。",
+  "reachable": "yes",
+  "realCallChain": "宿主维度运行 → knowledge.submit handler（src/tools/runtime/handlers/knowledge/authoring.ts:148 EVIDENCE_REFS_REQUIRED 拒绝 / :344 INSUFFICIENT_EVIDENCE|SOURCE_REF_NOT_FOUND 门禁拒绝）→ buildEvidenceCandidatesHint(ctx.runtime.evidenceLedger) → EvidenceLedgerStore.listRecent(50)（生产台账由 ProductionEvidenceLedgerAuthority.ts:83 创建，条目由 EvidenceCapture.ts:325 append，code.search 条目无 range）",
+  "probe": "tmp/review-probes/U16-F7/hint-order.probe.test.ts：用真实 EvidenceLedgerStore 先 append code.search(file=lib/a.ts, 无 range) 再 append code.read(file=lib/a.ts, range 3-4)，断言提示不含 read 条目的 id=file:3-4 且只列裸文件名；再 append 8 个带区间文件，断言提示含 lib/f0.ts 不含 lib/f7.ts。npx vitest run --config tmp/review-probes/vitest.probe.config.mts --maxWorkers=1 U16-F7 → 2 passed（缺陷行为复现）。",
+  "adjustedSeverity": "medium",
+  "fixGuidance": "仅改 buildEvidenceCandidatesHint 内部：对 listRecent(50) 倒序（从新到旧）遍历，第一遍为每个文件取最新的带区间条目（≤5），第二遍为尚无带区间条目的文件补裸文件名（≤5，排除已在 ranged 中的文件）；或用 Map<file, entry> 让带区间条目覆盖无区间条目。文案改为「台账共 N 个可引用文件，另有: ...」之类准确表述。补测试覆盖「先 search 后 read 同文件」与「超过 5 个带区间文件时展示最新」。不改导出签名。",
+  "behaviorChange": "internal",
+  "contractRisk": "无公开签名变化；仅拒绝反馈文本内容（发给模型的提示）变化，现有测试只断言包含文件名与 reasoning.evidenceRefs，修复后仍满足。"
+}

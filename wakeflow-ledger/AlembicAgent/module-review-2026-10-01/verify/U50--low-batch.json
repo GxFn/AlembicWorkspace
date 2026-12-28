@@ -1,0 +1,52 @@
+{
+  "verdicts": [
+    {
+      "findingId": "U50-F07",
+      "verdict": "confirmed",
+      "reasoning": "注释 primitives.ts 中『Core 尚未从公开子路径导出该实现』已不成立：Core package.json:65 与 public-api-boundary.json:1178 已公开 ./project-context-foundation，foundation/canonical.ts 再导出 shared/canonicalJson.ts 的 hashCanonicalJson（格式同为 sha256:<hex>，键用 Object.keys().sort() 码元序，与镜像一致）；宿主 StrictAnalysisRuntime.ts:33-35 已从该子路径导入。行为差异属实：Core toCanonicalJson 对非有限数抛 TypeError、-0 归一为 0、对非 JSON 类型（函数/bigint 等）抛错；镜像经 JSON.stringify 把 NaN/Infinity 写成 null、-0 写成 0（JSON.stringify(-0)='0'，此项一致）。对象中 undefined 键两者都省略、数组中 undefined 两者都为 null，一致。当前输入是已校验的 authored projection，正常不会出现非有限数，所以只是文档漂移加潜在的漂移风险，严重度 low 合适。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "最小修复：改正 primitives.ts 中 hashCoreCanonical 的注释，写明 Core 已在 @alembic/core/project-context-foundation 导出 hashCanonicalJson，并写出保留镜像的真实理由（例如 layer-contract 尚未允许 strict 层依赖该子路径），同时注明非有限数的差异。完整修复：在 config/layer-contract.json 为 src/agent/production/strict/primitives.ts 登记 @alembic/core/project-context-foundation，hashCoreCanonical 直接委托给 hashCanonicalJson 并删除 sortCoreCanonical；补一条测试，断言对代表性 authored projection 两者产出的哈希相同。替换后，非有限数会从静默写成 null 变为抛错，属于更严格的 fail-closed，需在注释中说明。这一步不改公开导出，只在 Agent 内部改动。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U50-F08",
+      "verdict": "confirmed",
+      "reasoning": "IndependentValueReviewer.ts:83-127 的 createFrozenEvidenceProjection 与 lineage.ts:273-318 的 assertEvidenceProjectionIntegrity 各自实现字段校验、sha256、行范围、localeCompare 排序和 hashCanonical（evaluation 文件 388-402 行有自己的 sortCanonical，使用 localeCompare(…,'en')）。两侧目前算出的哈希一致，因此宿主 StrictAnalysisRuntime.ts:114 生成的投影在 :253 能通过 lineage 校验。口径差异属实：评审侧拒绝空 entries（STRICT_REVIEW_EVIDENCE_REQUIRED），lineage 侧接受；lineage 侧在 createHash.update(entry.content) 之前没有检查 content 的类型。evaluation 已从 production 导入类型，共用一个 strict 层函数不需要新增跨区依赖。这属于真实的重复实现，而且已经出现口径差异。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "把投影的规范化与哈希抽到 strict/primitives.ts 或 strict/lineage.ts，做成一个内部函数（例如 canonicalizeEvidenceProjection），由它负责字段校验、content 类型检查、行范围、排序和 hashCanonical；createFrozenEvidenceProjection 与 assertEvidenceProjectionIntegrity 都调用它，错误码前缀可以作为参数传入以保持现有错误码不变。lineage 侧同样拒绝空 entries，或明确注明为什么允许空证据。再加一条交叉测试：createFrozenEvidenceProjection 的产物必须能通过 createStrictProducerLineageReceiptV1。公开导出不变。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U50-F09",
+      "verdict": "confirmed",
+      "reasoning": "assertCausalRepairNodeIntegrity（lineage.ts:374-384）只复算 nodeHash，不复算 nodeId（创建时由 lineage.ts:247 派生），也不检查 stage 取值和 rootIds 是否非空；而 lineage 的完整性校验会复算 knowledgeRootId，两边严格程度不一致，这一点属实。发现中有一处说法过头：『不校验父节点 lineageHash 与当前 lineage 一致』在唯一调用方中已被覆盖：expressions.ts:165 要求 parentSet.lineage.lineageHash 等于 input.lineage.lineageHash，expressions.ts:381-389 又要求 set.repairNode.lineageHash 等于 set.lineage.lineageHash，所以父节点的 lineage 绑定是间接成立的，缺口只在 createCausalRepairNodeV1 作为独立 API 时存在。另外这些哈希都没有密钥，伪造者可以把 nodeId 一起重算；真正能拦住改写 rootIds 的，是『version=1 时 rootIds 必须等于 [lineage.knowledgeRootId]、parentNodeIds 必须为空』这类结构性检查，而这类检查目前缺失。宿主 StrictPrivateCorpusRuntime.ts:493-503 会按 parentSetId 重新组装持久化的表达集，再走完整性校验，所以存在跨进程读回的入口，问题并非纯理论。stage 中的 'analyst' 和 'reviewer' 在全仓都没有产出方，属实。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "在 assertCausalRepairNodeIntegrity 中按 createCausalRepairNodeV1 的规则复算 nodeId，校验 stage 属于允许的枚举、rootIds 非空。在 assertStrictProducerExpressionSetIntegrity 中增加结构检查：version=1 时 repairNode.rootIds 必须等于 [lineage.knowledgeRootId]、parentNodeIds 必须为空、semanticRepairDepth 必须为 0；version>1 时（如果有父集合）parentNodeIds 必须等于父集合的 repairNode.nodeId。createCausalRepairNodeV1 可以顺带要求每个 parent.lineageHash 等于 input.lineage.lineageHash，作为纵深防御。这些改动只收紧校验，不改公开类型；删除 stage 的 'analyst' | 'reviewer' 变体会改变公开类型，应当暂缓，可以先用中文注释标为预留。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U50-F10",
+      "verdict": "confirmed",
+      "reasoning": "normalizeIds（primitives.ts:27-39）会先 trim、过滤空值，再与原长度比较并判重，任何重复或空白 ID 都直接以 STRICT_ID_SET_INVALID 失败；因此 expressions.ts:197 的 `expressionIds.length !== input.length` 恒为假，STRICT_PRODUCER_EXPRESSION_DUPLICATE 不可达，属实。expressions.ts:215 存储的是未 trim 的 proposal.expressionId，而判重用的是 trim 后的值，属实：带首尾空白的 ID 不会被拒绝，原样进入 setHash 与终态收据。analyst.ts:224-228 的 assertSameIds 在 ID 重复时也会被 normalizeIds 抢先，不过失败信息里仍带有 `STRICT_ANALYST_INDUCTION_CLUSTER_CONSERVATION:actual` 字样，诊断影响较小。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "删除 expressions.ts:196-198 的不可达分支；如果想保留专用错误码，就在调用 normalizeIds 之前用原始值做 Set 判重，并抛出 STRICT_PRODUCER_EXPRESSION_DUPLICATE。对每个 proposal.expressionId 调用 requireText，并拒绝 value !== value.trim() 的情况（例如新错误码 STRICT_PRODUCER_EXPRESSION_ID_INVALID），不要静默 trim，避免改变已持久化的哈希。补一条测试，覆盖重复 ID 与带空白 ID。公开导出不变。",
+      "behaviorChange": "visible"
+    },
+    {
+      "findingId": "U50-F11",
+      "verdict": "confirmed",
+      "reasoning": "lineage.ts:77 的 assertStrictAnalystEpochIntegrity 会调用 analyst.ts:405 的 rebuildStrictAnalystEpoch 完整重建 epoch。宿主 StrictAnalysisRuntime.ts:252-260 对 producerEligibleHypotheses 逐个调用 createStrictProducerLineageReceiptV1，所以同一个已冻结的 epoch 会被重建 H 次，在此之前 analyst.ts:362 还刚重建过一次，属实。实际影响取决于 population 规模和可用假设数量，没有实测数据，所以严重度维持 low。epoch 经 freeze 深冻结（primitives.ts:116），用 WeakSet 记住已校验过的引用是安全的。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "在 analyst.ts 中加一个模块级 WeakSet<StrictAnalystEpochV1>，记录已通过完整性校验的 epoch。只有当 Object.isFrozen(epoch) 为真且该引用已在集合里时才跳过重建，并用中文注释说明前提：深冻结保证同一引用内容不变。rebuild 成功后把引用加入集合。也可以改为批量 API，在一次校验后为多个假设生成 lineage，但那样会增加公开面，不建议。补一条测试，断言篡改过的副本（新对象）仍会失败。这样不改变公开面与哈希结果。",
+      "behaviorChange": "none"
+    },
+    {
+      "findingId": "U50-F12",
+      "verdict": "confirmed",
+      "reasoning": "rg 核实：src 中确实存在 STRICT_PRODUCER_LINEAGE_EVIDENCE_*（lineage.ts）、*_BINDING_MISMATCH（analyst.ts、lineage.ts）、STRICT_EXPRESSION_PARENT_RECEIPT_MISMATCH 与 STRICT_PRODUCER_ZERO_REVIEW_INVALID（expressions.ts）、STRICT_ANALYST_NARROWING_PARENT_REQUIRED 与 STRICT_ANALYST_DISPOSITION_REVIEW_REBOUND（analyst.ts），test/ 中都没有对应断言；唯一沾边的是 test/strict-production-rework.test.ts:488 的宽泛正则 /STRICT_PRODUCER_LINEAGE_/。评审侧的 STRICT_REVIEW_EVIDENCE_* 在 test/ 中同样没有命中。这些都是 fail-closed 门，缺少回归保护会让 F08、F09 的后续修复失去安全网，因此值得补测试。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "在 test/strict-production-rework.test.ts（或单独新建 strict-lineage-integrity.test.ts）中复用现有的 epoch/lineage fixture，为每个错误码写最小篡改用例，并精确断言错误码：篡改 content、行范围、projectionHash、重复 evidenceEntryId；context 缺少绑定；父收据 version 不符；零处置审查的 kind/verdict 不符；narrowed 缺少父节点或自引用；disposition review 重绑定。再加一条正向交叉用例：createFrozenEvidenceProjection 的产物能通过 lineage 创建。只增加测试。",
+      "behaviorChange": "none"
+    }
+  ]
+}

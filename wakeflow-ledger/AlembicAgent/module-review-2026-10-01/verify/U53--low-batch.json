@@ -1,0 +1,60 @@
+{
+  "verdicts": [
+    {
+      "findingId": "U53-F9",
+      "verdict": "confirmed",
+      "reasoning": "EvolutionAgentRun.ts:112-121 用 Set 的 size 与可能含重复的 recipes.length 比较，gateEvaluators.ts:284-292 却按 expectedIds.filter 计算 pendingIds，两处完整性判定口径确实不一致；输入有重复 ID 时门控判完成而本函数抛出 pending 为空的 incomplete。但发现给出的失败场景不成立：唯一生产宿主 IncrementalRescanWorkflow 的候选来自 Core RecipeImpactPlanner，其 #mergeCandidate 以 Map<recipeId> 合并同一 Recipe 的多类影响证据（RecipeImpactPlanner.ts:130-308），当前不会产生重复 ID。属于潜在契约漂移，下一个调用方可能触发，保持 low。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "用 const expectedIds = [...new Set(recipes.map((r) => r.id))] 作为期望集合，完整性比较与 pending 计算都基于它；若检测到重复 ID，输出一条带重复 ID 列表的诊断日志（或在入口去重并记录）。保持公开签名不变，并补一条重复 ID 用例。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U53-F10",
+      "verdict": "confirmed",
+      "reasoning": "module-mining-session profile 配置了 concurrency，AgentService.run 在 canCoordinate 时走 AgentRunCoordinator.run，该函数在 mode 非 none 时总是返回分区合并结果（不返回 null），父 run 从不进入模型循环；子 run 的 content 由 partitioner 另行构造，不继承父 content。因此 buildProjectIndexScopedModulePrompt 对完整 projectFacts 的缩进 JSON 序列化是无人消费的开销，prompt 文案也会误导读者以为它约束 child。影响仅为一次序列化的 CPU/内存，属 low。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "把父 message.content 改为简短任务描述（如 moduleMining fan-out、模块数、generationStage），删除 Budget/Project facts 的 JSON 序列化；projectFacts 与 budget 继续经 params/promptContext/execution 传递。注意 validateRunInput 要求 content 非空，保留简短文本即可。不改变公开签名与宿主可见结果。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U53-F11",
+      "verdict": "confirmed",
+      "reasoning": "AgentRunCoordinator.ts:659-666 的 guideParts 无上限地逐行列出 ownedFiles，随后拼接 moduleRecord.contextMap，而 ModuleContextAssembler.buildModuleContextMap 再按目录列出最多 MAX_LISTED_FILES=40 个文件并声称超出部分按需 code.search。两者确实重复，contextMap 的清单预算被前面的全量清单抵消，属于 prompt 内容重复（low）。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "择一保留：推荐在 coordinator 构造 guide 时，若 moduleRecord.contextMap 存在则省略 ownedFiles 全量清单（或同样封顶并给出计数），让 contextMap 成为唯一文件导航来源；改动在 coordination 单元，需同步更新涉及 guide 文本的测试快照。不改变公开签名。",
+      "behaviorChange": "visible"
+    },
+    {
+      "findingId": "U53-F12",
+      "verdict": "confirmed",
+      "reasoning": "toScanFileCache（ScanAgentRun.ts:91-103）只保留 relativePath/name/content，丢弃 ScanAgentFileInput.language；运行时 FileCacheEntry（AgentRuntimeTypes.ts:196-200）也没有 language 字段，而 SystemPromptBuilder.ts:110 本会在文件清单中显示 f.language，因此该展示路径永远不会生效。不过宿主 /summarize 同时传了 lang: language（ai.ts:430），run 级语言并未丢失，实际影响仅为文件清单少了语言标注，严重度 low。修复只需透传字段，不改公开绑定名，scope 实际为本仓局部类型对齐。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "在 AgentRuntimeTypes.FileCacheEntry 中增加可选 language 字段，toScanFileCache 在 file.language 为非空字符串时透传；可选地在 lang 缺省时以首个文件的 language 兜底并记录诊断日志。补一条 toScanFileCache 保留 language 的单测。新增可选字段不改变公开绑定名与种类。",
+      "behaviorChange": "visible"
+    },
+    {
+      "findingId": "U53-F13",
+      "verdict": "confirmed",
+      "reasoning": "在 test/ 中检索 runEvolutionAudit 无任何引用；agent-surface-floor.test.ts 只覆盖 projectEvolutionAuditResult 与 collectEvolutionDecisionIds。runEvolutionAudit 是生产宿主 IncrementalRescanWorkflow 直接调用的入口，其空输入短路、sharedState.evolutionProposalSource 透传、非 success 状态抛错、incomplete 抛错（及与门控 existingRecipes 键名的耦合）均无测试保护，属真实测试缺口。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "新增基于 mock AgentService 的用例：空 recipes 不调用 run；全部决策时返回投影结果；部分决策时抛 runFailure 并断言 pending 列表与 partialResult；proposalSource 出现在 context.strategyContext.sharedState；strategyContext.existingRecipes 与门控读取的键一致；非 success 状态抛错。仅新增测试，不改源码。",
+      "behaviorChange": "none"
+    },
+    {
+      "findingId": "U53-F14",
+      "verdict": "confirmed",
+      "reasoning": "前两点属实：PlanAgentRun.ts:83-85 对 toolCalls 非空用 new Error('PLAN_TOOL_FORBIDDEN')，而同文件已导入 runFailure 并在 :78 使用，宿主拿不到已执行工具的 partialResult；:131-133 对非 PLAN_ 前缀错误原样 throw error，若宿主 validateReceipt 抛非 Error 值即违反仓库“throw 只抛 Error 实例”规则。第三点基本不成立：Core coldStartProductionPlan 把 semanticRepairLimit 定为字面量 2 且校验 !== 2 即拒绝，JSDoc 也写明“最多回送两次”，clamp 在生产中从不触发，只是防御性上限；可改为显式拒绝而非静默截断，但不是独立问题。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "PLAN_TOOL_FORBIDDEN 改为 throw runFailure(result, `PLAN_TOOL_FORBIDDEN: ${工具名列表}`)；非 PLAN_ 错误改为 throw error instanceof Error ? error : new Error(String(error))；可选地在 validateStrictPlanContext 中对 semanticRepairLimit > 2 显式拒绝（与 Core 的字面量 2 对齐）替代 Math.min 静默截断。不改变公开签名。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U53-F15",
+      "verdict": "confirmed",
+      "reasoning": "collectEvolutionDecisionIds 未从 runs/index.ts、service/index.ts 或任何公开子路径导出，唯一外部使用者是 test/agent-surface-floor.test.ts，注释“公开兼容入口”与事实不符；projectEvolutionAuditResult 用 evolutionOutcome 逐调用计数，并未与门控共享同一判定，注释第二句也不实。runs/index.ts 再导出的 PlanContextProjectionV1/runStrictPlanAgent 无消费者：公开子路径 ./runs 对应 src/runs.ts 直接从 PlanAgentRun.js 导入，service/index.ts 不取这两个符号，宿主经 @alembic/agent/runs 使用。属文档漂移与冗余出口。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "把注释改为“内部 helper，供测试复用；门控与本函数共用 collectSuccessfulEvolutionIds”并删除与结果投影同源的说法（或让测试直接使用 utils/toolOutcomes.collectSuccessfulEvolutionIds 后删除包装）；从 runs/index.ts 删除严格 Plan 的再导出。删除前确认 contract-surface 与 agent-public-api-signatures 未登记该内部出口；不影响 451 个公开绑定。",
+      "behaviorChange": "none"
+    }
+  ]
+}

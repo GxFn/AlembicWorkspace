@@ -1,0 +1,68 @@
+{
+  "verdicts": [
+    {
+      "findingId": "U30-F6",
+      "verdict": "confirmed",
+      "reasoning": "PRODUCER_CODE_ACTIONS=['read'] 放行 code.read，阻断文案推荐 code.read for missing short snippets；而 pipelineType='producer' 只对应 GenerateProduce（allowedTools 无 code），SystemPromptBuilder:167 写禁止读取源文件，LLMInputAssembly 对非 scan producer 写 code.read out of scope。scan 生产用 ScanProduce（含 code.read），但其 tracker pipelineType 为 'scan'，本门不作用。需更正 failureScenario：createToolPipeline 中 allowlistGate 先于本门执行，在 GenerateProduce 白名单下 knowledge.detail 会先被 allowlist 以 Action not available 阻断，本门的文案只在 allowedToolIds/allowedToolActions 更宽时（如 ExplorationStrategies.test 的 code/graph/terminal 宽白名单）才出现。因此实际轮次浪费路径比描述窄，但纵深防御门与能力白名单、提示词相互矛盾属实。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "删除 PRODUCER_CODE_ACTIONS 及 phaseGates.ts L193-195 的放行分支，从 L207 文案中删除 code.read；在 test/ExplorationStrategies.test.ts 的 producer 边界用例中补一个 code.read 被阻断的断言（该用例 allowedToolIds 含 code，能真正到达本门）。不改公开面。",
+      "behaviorChange": "visible"
+    },
+    {
+      "findingId": "U30-F7",
+      "verdict": "confirmed",
+      "reasoning": "phaseGates.ts:138-140 把 params.symbol/name/path 视为聚焦实体，文案写 with entity/path；graph.ts:188-191 仅接受字符串 params.entity，否则返回 requires entity。门放行后 handler 必然失败，属门与 handler 契约漂移。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "hasFocusedEntity 改为只认 params.entity（或扁平 call.args.entity）为非空字符串，删除 symbol/name/path；L150 文案改为 with entity。可在 VERIFY 门测试中补 path-only 被阻断的用例。不改公开面。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U30-F8",
+      "verdict": "confirmed",
+      "reasoning": "rg _evolutionDecisionOnly/evolutionDecisionGate/decision-only 在 test/ 无命中；evolutionDecisionGate 由 PipelineStrategy.ts:1479 在生产 Evolution 重试中启用。producer 门只有 ExplorationStrategies.test.ts 覆盖 PRODUCE 分支（detail/meta.tools/terminal 阻断，submit/review 放行），SUMMARIZE 全阻断分支无测试。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "只加测试：_evolutionDecisionOnly=true 时放行 knowledge.manage(evolve|deprecate|skip_evolution + id)，阻断缺 id、其他 operation、knowledge.search、code.read；producer SUMMARIZE 阶段阻断 knowledge.submit。注意 loopCtx.allowedToolIds 需足够宽，使调用越过 allowlistGate 到达被测门。",
+      "behaviorChange": "none"
+    },
+    {
+      "findingId": "U30-F9",
+      "verdict": "confirmed",
+      "reasoning": "在 AlembicAgent/src、../Alembic/lib、../Alembic/bin、../AlembicCore/src 中检索 runtime.cache/policyValidator/sessionToolCalls/currentRound 及 _sessionToolCalls/_currentRound，除 kernel/context.ts 类型声明与 kernel/handler.ts 的映射外无任何读取者；ToolRouterAdapter 仅把 request.runtime 传给 contextFactory/explain，宿主无读取。projectSessionToolCalls 每次调用 O(n) 映射全部历史。currentRound 与 iteration 重复。性能影响很小，主要是死代码与误导（cache 字段把 memoryCoordinator 伪装为结果缓存）。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "删除 runtimeBridge 中 policyValidator、sessionToolCalls（含 projectSessionToolCalls）、currentRound 的投影，以及 handler.ts 中对应的 _sessionToolCalls/_currentRound 映射（内部字段）；cache 投影随决定①处理，在此之前加注释说明当前无消费者。ToolRuntimeCallContext 可选字段的收窄依赖决定②，暂不改类型。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U30-F10",
+      "verdict": "confirmed",
+      "reasoning": "runtimeBridge.ts:37-63 中请求装配（policies.get、SafetyPolicy、allowedTools 展开）与 toolRouter.execute 共用一个 try；catch 的诊断只写 Host execution of X failed before returning an envelope，不带错误原文，也不区分装配阶段与宿主执行阶段。错误原文只进入模型可见的 { error }。具体触发（allowedToolActions 值非数组）较少见，但诊断缺原因、错误归类不准确属实，违反仓库可定位规则。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "把 buildRuntimeToolCallRequest 放进独立 try，失败时发 TOOL_REQUEST_ASSEMBLY_FAILED；两个分支的 warn message 都附带截断后的错误原文（与返回 error 同源）。返回值形状不变。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U30-F11",
+      "verdict": "confirmed",
+      "reasoning": "submissionLedger.ts:93-101 的指纹算法与 30/20 阈值与 AlembicCore gateRules.ts 的 codeFingerprint/PATTERN_FLOOR/CODE_FINGERPRINT_FLOOR 逐字相同；Agent 写入的 submittedPatterns 经 submission.ts 以 existingFingerprints 传入 Core UnifiedValidator 做唯一性比对，Core 稳定门面 @alembic/core/knowledge 只导出 getStage3FieldPolicy，未导出 codeFingerprint。Core 单方面改算法会让两侧指纹静默失配。修复需要 Core 先导出，属跨仓。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "依赖跨仓授权：Core 在 @alembic/core/knowledge 导出 codeFingerprint 后，Agent 改为导入它，阈值改用 getStage3FieldPolicy() 的 patternFloor/codeFingerprintFloor。授权前可在 Agent 侧加注释标明与 Core gateRules.ts 同源，并补一个与 Core 实现对拍的测试。是否仍由 Agent 登记取决于 U30-F2 的 Core 修复决定。",
+      "behaviorChange": "cross-repo"
+    },
+    {
+      "findingId": "U30-F12",
+      "verdict": "confirmed",
+      "reasoning": "_producerSubmitLedger 的唯一读取者 LLMInputAssembly.compactProducerSubmitLedger 只取 id/payloadStored/requiredFieldsComplete/sourceCount/status/title/trigger 和 createdCount/targetSubmits；codeEvidence/production/readiness/lifecycle/retrievalProfilePresent 无读取者（测试只 toMatchObject 已读取字段，宿主无引用）。recordProducerSubmitLedger 只在 isPersistedSubmission 为真后调用，其 result 来自同一 observation，status 必为 created，故 L181 的默认值与 L195 过滤恒等于 entries.length。属死字段与冗余计算，影响低。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "删除无读取者的 codeEvidence/production/readiness/lifecycle/retrievalProfilePresent 字段及其类型；status 直接写 'created' 或保留 result.status；createdCount 用 entries.length。台账是内部 sharedState 键，不影响公开面与宿主。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U30-F13",
+      "verdict": "confirmed",
+      "reasoning": "FanOutStrategy.ts:186-191 的 tier_done 用 allResults（累计）计数，与 tier 字段语义不符；signal 已取消时仍为后续层发 tier_start/tier_done（各项以 failed 计）；L81 的 tier 配置回退无诊断。缓解因素：当前在 src 与 ../Alembic/lib 中没有任何 preset 使用 type 'fan_out'，也没有 fan_out_tier_* 事件消费者，因此无生产影响；取消的单项已记录 abort_signal 取消原因。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "tier_done 改用 tierResults 计数（如需累计另加 totalCompleted/totalFailed）；signal 已取消时跳过后续层的 start/done，改发一次汇总取消诊断；tier 配置回退时 diagnostics.warn({ code: 'fan_out_tier_config_fallback' })。无宿主消费者，不改导出。",
+      "behaviorChange": "internal"
+    }
+  ]
+}

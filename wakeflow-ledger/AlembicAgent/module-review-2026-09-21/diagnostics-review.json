@@ -1,0 +1,157 @@
+{
+  "task": "bounded DiagnosticsCollector repair",
+  "date": "2026-09-21",
+  "status": "implemented-verified-frozen-awaiting-root-review",
+  "baseAgentCommit": "447b625752db599d136d952772bffc68ea6dbdf1",
+  "noCommitReason": "Parent explicitly owns final independent review and commit; this subtask forbids build, commit, adjacent repository changes and Wakeflow mutations.",
+  "ownedFiles": [
+    "src/agent/runtime/DiagnosticsCollector.ts",
+    "test/runtime-efficiency.test.ts"
+  ],
+  "method": "wakeflow-target-craft baseline -> bounded RED -> minimal implementation -> same-entrypoint GREEN -> self-review; no Wakeflow control actions",
+  "entrypoints": [
+    {
+      "path": "src/agent/runtime/AgentRuntime.ts",
+      "line": 331,
+      "behavior": "DiagnosticsCollector.from(opts.diagnostics) receives the runtime option before the asynchronous strategy boundary."
+    },
+    {
+      "path": "src/agent/runtime/AgentRuntime.ts",
+      "line": 397,
+      "behavior": "Strategy diagnostics are merged when the active collector is empty."
+    },
+    {
+      "path": "src/agent/strategies/PipelineStrategy.ts",
+      "line": 305,
+      "behavior": "Collector accepts explicit diagnostics or projected strategy context diagnostics."
+    },
+    {
+      "path": "src/agent/strategies/pipeline/attempt.ts",
+      "line": 215,
+      "behavior": "Completed attempt snapshot is merged into the parent collector."
+    }
+  ],
+  "findings": [
+    {
+      "id": "DGC-01",
+      "severity": "P2",
+      "status": "fixed",
+      "originalLocation": "src/agent/runtime/DiagnosticsCollector.ts:243",
+      "issue": "Unknown diagnostics counted emptyResponses/aiErrorCount using one loop iteration per unit. Infinity never returns; very large finite values block the main thread. Other external counters accepted negative values, strings or Infinity.",
+      "redEvidence": "diagnostics-count-red.log",
+      "redObserved": "All 6 new count cases failed. Real source collector from({emptyResponses:Infinity}) reached the pre-call marker and was killed after the subprocess 3000ms timeout with ETIMEDOUT. Negative fields persisted and string fields became values such as 02.",
+      "changes": [
+        "Private #readCount at line 67 rejects explicit non-number, non-finite or negative input, emits diagnostics_invalid_count with the field and safe value type, and leaves valid sibling fields intact. Undefined remains an omitted field.",
+        "Private #addCount at line 84 checks addition overflow, keeps the previous finite total and emits an explicit diagnostic rather than persisting Infinity.",
+        "External merge at line 267 and direct truncated/token/compaction inputs use the same validation. Empty and AI-error aggregate counters now add once; merge cost no longer depends on counter magnitude.",
+        "Existing internal +1 methods remain simple increments. No new module, framework or public method was added."
+      ],
+      "tests": [
+        "test/runtime-efficiency.test.ts:427 — bounds unknown counters and merges large diagnostic counts without blocking the runtime",
+        "test/runtime-efficiency.test.ts:496 — reports invalid diagnostic count without coercing it or discarding valid siblings (NaN, -1, string, null)",
+        "test/runtime-efficiency.test.ts:532 — validates direct counters and rejects overflowing additions without inventing infinite totals"
+      ],
+      "greenEvidence": "diagnostics-count-green.log",
+      "greenObserved": "6/6 pass. The same bounded subprocess completes, retains the three invalid-field warnings, and merges 1e12 counters followed by ordinary increments correctly."
+    },
+    {
+      "id": "DGC-02",
+      "severity": "P2",
+      "status": "fixed",
+      "originalLocation": "src/agent/runtime/DiagnosticsCollector.ts:326",
+      "issue": "toJSON copied the arrays but exposed the live warning, blockedTool and gateFailure entries. warn and merge seed also retained caller warning objects.",
+      "scopeCorrection": "Current AgentDiagnostics has no nudges array. The concrete third shared entry collection is blockedTools; nudgeCount and replanCount are scalar efficiency fields.",
+      "redEvidence": "diagnostics-snapshot-red.log",
+      "redObserved": "3/3 new cases failed. Mutating snapshot warning/block/gate messages changed the collector, and mutation of a warning accepted by seed or warn also changed it.",
+      "changes": [
+        "warn at line 104 copies accepted flat warning entries.",
+        "toJSON at line 386 maps warnings/blockedTools/gateFailures to owned flat entries, matching the existing copy boundary of tool calls, stage toolsets and efficiency."
+      ],
+      "tests": [
+        "test/runtime-efficiency.test.ts:369 — isolates mutable entries in every public diagnostic snapshot",
+        "test/runtime-efficiency.test.ts:412 — owns warning entries accepted through seed/warn"
+      ],
+      "greenEvidence": "diagnostics-snapshot-green.log",
+      "greenObserved": "3/3 pass. Snapshot mutation preserves the original collector, including previously isolated nested stage arrays and usage."
+    }
+  ],
+  "validation": [
+    {
+      "kind": "baseline",
+      "command": "node22 node_modules/vitest/vitest.mjs run test/runtime-efficiency.test.ts",
+      "result": "exit 0; 40/40",
+      "log": "diagnostics-baseline.log"
+    },
+    {
+      "kind": "count-red",
+      "command": "node22 node_modules/vitest/vitest.mjs run test/runtime-efficiency.test.ts -t 'unknown counters|diagnostic count|direct counters'",
+      "result": "exit 1; 6 failed / 40 skipped; only the bounded child executes the potentially infinite merge",
+      "log": "diagnostics-count-red.log"
+    },
+    {
+      "kind": "count-green",
+      "command": "same count-red command and behavioral entrypoint",
+      "result": "exit 0; 6 passed / 40 skipped",
+      "log": "diagnostics-count-green.log"
+    },
+    {
+      "kind": "snapshot-red",
+      "command": "node22 node_modules/vitest/vitest.mjs run test/runtime-efficiency.test.ts -t 'public diagnostic snapshot|owns warning'",
+      "result": "exit 1; 3 failed / 46 skipped",
+      "log": "diagnostics-snapshot-red.log"
+    },
+    {
+      "kind": "snapshot-green",
+      "command": "same snapshot-red command and behavioral entrypoint",
+      "result": "exit 0; 3 passed / 46 skipped",
+      "log": "diagnostics-snapshot-green.log"
+    },
+    {
+      "kind": "final-tests",
+      "command": "node22 node_modules/vitest/vitest.mjs run test/runtime-efficiency.test.ts test/agent-lifecycle.test.ts test/pipeline-outcome-abandoned.test.ts",
+      "result": "exit 0; 3 suites / 101 tests passed",
+      "log": "diagnostics-final-tests.log"
+    },
+    {
+      "kind": "typecheck",
+      "command": "node22 node_modules/typescript/bin/tsc -p tsconfig.json --noEmit",
+      "result": "exit 0, no diagnostics",
+      "log": "diagnostics-types.log"
+    },
+    {
+      "kind": "lint",
+      "command": "node22 node_modules/@biomejs/biome/bin/biome check src/agent/runtime/DiagnosticsCollector.ts test/runtime-efficiency.test.ts",
+      "result": "exit 0, no warnings, no fixes",
+      "log": "diagnostics-lint.log"
+    },
+    {
+      "kind": "diff-check",
+      "command": "git diff --check -- src/agent/runtime/DiagnosticsCollector.ts test/runtime-efficiency.test.ts",
+      "result": "exit 0"
+    }
+  ],
+  "runtime": {
+    "nodeVersion": "v22.23.2",
+    "node22": "tmp/npm-cache/_npx/52027bd8fc0022aa/node_modules/node/bin/node"
+  },
+  "selfReview": {
+    "scope": "Only the two explicitly owned tracked files were edited. Existing root/other-agent working changes were left intact; ignored review artifacts are in this directory.",
+    "spec": "Both original defects reproduced before their respective fixes. Invalid external counts are observable, valid normal counting is retained, large counters merge in constant time, and exposed contract entries no longer alias live state.",
+    "quality": "No open P1/P2 found in the bounded diff review. Private helpers guard external values only; simple internal increments were deliberately preserved following root review.",
+    "limitations": "This is not a full AgentDiagnostics schema rewrite or whole-repository acceptance. Existing number representation and public types remain unchanged. Root owns final combined validation and acceptance."
+  },
+  "ownedFileSha256": {
+    "src/agent/runtime/DiagnosticsCollector.ts": "0eb5f0ba5583e52abf85779eec099d7c474f2cd3f63d0cb70235631a6bea0e52",
+    "test/runtime-efficiency.test.ts": "4c105c8b1d6f654f5792c9c32c5cd658ccdcabcdc90f19e15fcda5ac09246518"
+  },
+  "evidenceSha256": {
+    "diagnostics-baseline.log": "628b22c8b4fda560be5a1dc29f73a919a25d8fcf030b68daa56fe289dd75b7ae",
+    "diagnostics-count-red.log": "05d8ebe03ffe8b274ee63bd06adf3aed230a1ceddcf6016beaad43d65fe11a94",
+    "diagnostics-count-green.log": "abd229e5de7a5422c932c79b8af4dea121851db5590b1de86ecfa7038b220a26",
+    "diagnostics-snapshot-red.log": "606d41121b4836aebb5744ba5be4115f92a5615279368a1fdd7b096d89e22481",
+    "diagnostics-snapshot-green.log": "6e17c6d82dc94959334158587a8a4b8638512e1fc924735e433f966558c55687",
+    "diagnostics-final-tests.log": "d29de3ccb0df823bfb43224accbf4f2ef836fd78d851f8f3957d5980c076e083",
+    "diagnostics-types.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "diagnostics-lint.log": "233e8a5c79c8569f61e65031383640eb57a23a7ce3ad5af710f386425ac945f5"
+  }
+}

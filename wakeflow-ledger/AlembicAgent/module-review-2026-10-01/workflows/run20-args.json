@@ -1,0 +1,80 @@
+{
+ "packages": [
+  {
+   "key": "RED-P2b",
+   "layer": "L5-agent-execution",
+   "id": "P04",
+   "issueIds": [
+    "I26"
+   ],
+   "title": "脱敏阶段 2 补修：原文摘要 freshness 跨 reactLoop 生效（第四轮审计 RED-P2 确认项）",
+   "severity": "medium",
+   "category": "audit-followup",
+   "behaviorChange": "diagnostic",
+   "files": [
+    "src/agent/evidence/EvidenceLedgerStore.ts",
+    "src/agent/evidence/loopLedger.ts",
+    "src/agent/evidence/ProductionEvidenceLedgerAuthority.ts",
+    "src/agent/runtime/AgentRuntime.ts",
+    "test/evidence-ledger-readback.test.ts",
+    "test/agent-runtime-internal-cleanup.test.ts"
+   ],
+   "deps": [],
+   "decision": null,
+   "note": "设计文档：工作区台账 module-review-2026-10-01/redaction-design-2026-10-19.md。已落地：阶段 1 d0462bf、阶段 2 2729487、阶段 3 Agent 侧 b4ace47，阶段 4 的 4a–4e（见 git log 中“审阅包 RED-P4*。”的提交）。先 git log --oneline -40 并通读 src/agent/utils/redaction/ 各文件头注释与 Redaction.ts 门面，再动手。硬约束同阶段 4 各包：不变量 S（四个历史版本任一遮住的非换行字符新输出必须遮住）、检测只增不减、不换标记文字、redactDeveloperText 签名不变、不从 index 转出新符号、15/451 不变、幂等与裸换行守恒、不用模块级可变状态；失败即关/降级/跳过路径都要可观测。复查口径同设计第 6 节“门禁与复查口径”。\n【主张（第四轮审计确认，原文在 tmp/ctl/audit4-merged.json key=RED-P2）】“P3 假 fresh 样本在同一进程内判 stale”在真实调用链里只对同一 reactLoop 实例成立：HMAC 摘要是 store 实例状态，而 AgentRuntime.#initLoop 每次 reactLoop 都无条件 openLoopEvidence 新建 store，跨循环的条目没有摘要，退回脱敏哈希比对，假 fresh 盲区仍在。\n【修法】HMAC 密钥与“原文摘要表”改由更长寿命的实例持有——AgentRuntime 实例（或它持有的 loop ledger opener）在构造时生成密钥并传给每次 openLoopEvidence 新建的 store，使同一 runtime 实例的多次 reactLoop 共享摘要；密钥仍不落盘、不是模块级状态；没有摘要的条目（seed、跨进程续跑）仍退回脱敏哈希比对并记诊断。协调子 runtime 各自持有自己的密钥即可。不改 storeConfigHash、不改公开导出。\n【RED 用例】同一 AgentRuntime 实例跑两次 reactLoop：第一轮入账的 code.read 条目，第二轮把文件中被脱敏遮住的部分改掉（def strip→def strap），evidence.get 必须判 stale（当前实现判 fresh）；跨实例仍按脱敏哈希比对，行为不变并记诊断。"
+  },
+  {
+   "key": "RED-P5",
+   "layer": "L5-agent-execution",
+   "id": "P04",
+   "issueIds": [
+    "I26"
+   ],
+   "title": "脱敏阶段 5：tool_end error 走脱敏底线、ZE-1 封闭集合例外",
+   "severity": "low",
+   "category": "security-tightening",
+   "behaviorChange": "visible",
+   "files": [
+    "src/agent/runtime/AgentRuntime.ts",
+    "src/agent/utils/redaction/render.ts",
+    "src/agent/utils/Redaction.ts",
+    "test/Redaction.test.ts",
+    "test/redaction-render.test.ts",
+    "test/agent-runtime-tool-end-redaction.test.ts",
+    "test/fixtures/redaction-catalog/"
+   ],
+   "deps": [
+    "RED-P4f"
+   ],
+   "decision": null,
+   "note": "设计文档：工作区台账 module-review-2026-10-01/redaction-design-2026-10-19.md。已落地：阶段 1 d0462bf、阶段 2 2729487、阶段 3 Agent 侧 b4ace47，阶段 4 的 4a–4e（见 git log 中“审阅包 RED-P4*。”的提交）。先 git log --oneline -40 并通读 src/agent/utils/redaction/ 各文件头注释与 Redaction.ts 门面，再动手。硬约束同阶段 4 各包：不变量 S（四个历史版本任一遮住的非换行字符新输出必须遮住）、检测只增不减、不换标记文字、redactDeveloperText 签名不变、不从 index 转出新符号、15/451 不变、幂等与裸换行守恒、不用模块级可变状态；失败即关/降级/跳过路径都要可观测。复查口径同设计第 6 节“门禁与复查口径”。\n【本包要做的事（设计 6 节阶段 5、D9、D11）】\n1. D11 Agent 侧：AgentRuntime.ts 里 tool_end 进度事件携带的原始 error 字符串改为经脱敏底线（与 processEvents 同一门面）后再发出；tool_call 的 args 与 AgentResult.toolCalls 的宿主出口属跨仓包，本包不碰。补用例：工具抛出含合成凭据的错误时，onProgress 收到的 tool_end.error 已脱敏。\n2. D9 ZE-1 例外（用户已批准，封闭集合）：整段被遮内容只由 =<>!|& 组成、不超过 3 个字符、且不与其他被遮字符相邻时，渲染时还原原文（例如 if (token === null) 恢复可读）。实现为 render 层的数据化例外表 {id, predicate, examples, negativeExamples}，默认只含 ZE-1；精确 oracle 与 assertNoLegacyRegression 要显式登记 ZE-1 的豁免位置（不变量 R(2)），并附生成的攻击样本：任何含字母数字的被遮段、长度 >3、或与其他被遮字符相邻的段都不得还原。TK-1 与任何开放类例外一律不做。\n【验收】阶段 1 与阶段 4 的全部门禁继续通过；误伤棘轮报告 ZE-1 还原的行数（应只减少改写行）。"
+  },
+  {
+   "key": "RED-P1b",
+   "layer": "L5-agent-execution",
+   "id": "P04",
+   "issueIds": [
+    "I26"
+   ],
+   "title": "脱敏底线失败即关路径的生产可观测性（FloorReport 接入日志）",
+   "severity": "low",
+   "category": "audit-followup",
+   "behaviorChange": "diagnostic",
+   "files": [
+    "src/agent/evidence/EvidenceLedgerStore.ts",
+    "src/agent/evidence/ProductionEvidenceLedgerAuthority.ts",
+    "src/agent/runtime/processEvents.ts",
+    "src/agent/utils/Redaction.ts",
+    "test/evidence-ledger-store-content-transformation.test.ts",
+    "test/redaction-report-diagnostics.test.ts"
+   ],
+   "deps": [
+    "RED-P2b",
+    "RED-P4f"
+   ],
+   "decision": null,
+   "note": "设计文档：工作区台账 module-review-2026-10-01/redaction-design-2026-10-19.md。已落地：阶段 1 d0462bf、阶段 2 2729487、阶段 3 Agent 侧 b4ace47，阶段 4 的 4a–4e（见 git log 中“审阅包 RED-P4*。”的提交）。先 git log --oneline -40 并通读 src/agent/utils/redaction/ 各文件头注释与 Redaction.ts 门面，再动手。硬约束同阶段 4 各包：不变量 S（四个历史版本任一遮住的非换行字符新输出必须遮住）、检测只增不减、不换标记文字、redactDeveloperText 签名不变、不从 index 转出新符号、15/451 不变、幂等与裸换行守恒、不用模块级可变状态；失败即关/降级/跳过路径都要可观测。复查口径同设计第 6 节“门禁与复查口径”。\n【问题（RED-P1 复查者非阻塞意见）】redactDeveloperText 门面丢弃 FloorReport，调用点没有接入 redactDeveloperTextWithReport，因此 unaligned-line、skeleton-fallback、fixpoint-cap、wild-line-mask、untrusted-line-mask、追踪重放自检失配这些失败即关/降级路径在生产中没有任何日志或诊断事件，违反仓库“分叉路径必须可观测”的规则。\n【修法】在两个主要通道接入带 report 的入口并只记录计数与种类（不含正文、不含位置以外的内容）：EvidenceLedgerStore 的 #transform（由 ProductionEvidenceLedgerAuthority 注入带 report 的 redactor，默认 profile 的写入内容与 storeConfigHash 不变）记 warn（失败即关类）或 debug（残差补遮类），带条目 id、tool、file、事件种类计数，限流；processEvents.ts 的脱敏投影同样记录（按运行限流）。redactDeveloperText 单参门面保持不变。\n【RED 用例】构造会触发后置自检失败（整行 [redacted-unaligned]）与追踪重放失配的输入，经 EvidenceLedgerStore.append 与 processEvents 投影后，断言出现对应 warn 诊断且诊断 JSON 不含输入中的合成秘密片段。"
+  }
+ ],
+ "maxRunning": 2
+}

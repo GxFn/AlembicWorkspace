@@ -1,0 +1,287 @@
+{
+  "schemaVersion": 1,
+  "description": "Machine-readable AlembicAgent internal layer contract (P2 AD3, Core CO2 pattern, accepted Alembic-leg method). Codifies the AS-IS src/ cross-area runtime import graph derived on 2026-06-12 via scripts/lint-layer-contract.mjs --report at baseline 6bf266e (44 runtime edges, 18 type-only bridges) — the contract records reality; redesigns go through controller-decided waves. Enforced by scripts/lint-layer-contract.mjs as a blocking step in npm run check. Imports resolve through both relative specifiers and the package.json '#alias/*' subpath map (#agent/#ai/#shared/#tools).",
+  "typeOnlyImportsExempt": true,
+  "typeOnlyNote": "import type / export type imports are type bridges and do not create runtime coupling; runtime imports must follow allowedRuntimeImports.",
+  "layerRationale": [
+    "Base leaves: shared (vendor-neutral helpers: structuredOutput, serialization, path and token utilities) and types (ambient declarations). AI provider adapters, transports, registry and gateway may consume shared helpers. The 2026-09-18 repository review consolidated JSON extraction into shared; ai/shared/structuredOutput remains a compatibility re-export. AI still imports neither agent nor tools.",
+    "Mid: tools (generic tool system: contracts, catalog, router, capabilities, terminal) sits over shared and imports nothing from agent. The Capability base contract lives in the tools leaf (tools/runtime/toolsets/Capability.ts) so capabilities subclass downward — the former agent<->tools cycle was resolved 2026-06-19 (AAO6).",
+    "Top: agent (runtime, service, memory, context, prompts, profiles, tasks, policies, coordination, strategies, runs, capabilities) orchestrates and consumes ai, tools, and shared.",
+    "root (src/index.ts) is the package facade composition entry with a wildcard: it re-exports agent, ai, and tools wholesale (the post-IC3 public surface).",
+    "AD2 charter cross-check 2026-06-12: the SD-4 declared exception (raw-SQL semantic_memories read adapter) lives wholly inside agent/memory/MemoryStore.ts and imports only node:crypto plus @alembic/core externals — it crosses NO internal area, so it consistently needs no entry in this contract; external package edges are owned by the space-edge and core-import gates, not this lint.",
+    "AI DTO and errors are leaves. Transports consume these leaves and the bounded SDK/proxy helpers; they must not import the AiProvider facade or Agent runtime. Public AiProvider exports remain compatibility re-exports."
+  ],
+  "areas": ["agent", "ai", "root", "shared", "tools", "types"],
+  "allowedRuntimeImports": {
+    "agent": ["ai", "shared", "tools"],
+    "ai": ["shared"],
+    "root": ["*"],
+    "shared": [],
+    "tools": ["shared"],
+    "types": []
+  },
+  "blessedImports": [],
+  "fileBoundaries": {
+    "requiredUnder": [
+      "src/agent/runtime/toolPipeline/",
+      "src/tools/kernel/toolSchema.ts",
+      "src/tools/kernel/toolSelection.ts",
+      "src/tools/kernel/availability.ts",
+      "src/tools/runtime/selection.ts",
+      "src/tools/runtime/availability.ts",
+      "src/tools/runtime/admission.ts",
+      "src/tools/catalog/schemaQuery.ts",
+      "src/agent/strategies/pipeline/",
+      "src/tools/runtime/handlers/knowledge/",
+      "src/shared/operation.ts",
+      "src/agent/production/strict/",
+      "src/ai/AiProviderManager.ts",
+      "src/ai/management/",
+      "src/ai/configuration.ts",
+      "src/ai/shared/concurrency.ts",
+      "src/ai/contracts.ts",
+      "src/ai/errors.ts",
+      "src/ai/transport/LLMTransport.ts",
+      "src/ai/transport/OpenAiTransport.ts",
+      "src/ai/transport/sdkErrors.ts",
+      "src/ai/transport/GoogleTransport.ts",
+      "src/ai/transport/ClaudeTransport.ts",
+      "src/ai/transport/DeepSeekTransport.ts",
+      "src/ai/transport/sdkProtocol.ts",
+      "src/ai/transport/sdkContinuation.ts"
+    ],
+    "runtimeImports": {
+      "src/ai/AiProviderManager.ts": [
+        "@alembic/core/logging",
+        "src/ai/management/observers.ts",
+        "src/ai/management/ProviderUsageTracker.ts"
+      ],
+      "src/ai/management/contracts.ts": [],
+      "src/ai/management/observers.ts": [],
+      "src/ai/management/ProviderUsageTracker.ts": ["src/ai/management/observers.ts"],
+      "src/ai/configuration.ts": [
+        "@alembic/core/logging",
+        "src/ai/registry/ProviderConfig.ts",
+        "src/ai/shared/concurrency.ts"
+      ],
+      "src/ai/shared/concurrency.ts": ["@alembic/core/logging"],
+      "src/ai/transport/sdkContinuation.ts": [
+        "@alembic/core/logging"
+      ],
+      "src/ai/transport/sdkProtocol.ts": [
+        "node:crypto",
+        "@alembic/core/logging",
+        "src/ai/errors.ts",
+        "src/ai/shared/schemaValidation.ts",
+        "src/ai/transport/sdkContinuation.ts"
+      ],
+      "src/ai/transport/DeepSeekTransport.ts": [
+        "@ai-sdk/deepseek",
+        "@alembic/core/logging",
+        "src/ai/deepseekToolCallCompat.ts",
+        "src/ai/toolTranscript.ts",
+        "src/ai/transport/LLMTransport.ts",
+        "src/ai/transport/sdkErrors.ts",
+        "src/ai/transport/sdkProtocol.ts"
+      ],
+      "src/ai/transport/ClaudeTransport.ts": [
+        "@ai-sdk/anthropic",
+        "src/ai/transport/LLMTransport.ts",
+        "src/ai/transport/sdkErrors.ts",
+        "src/ai/transport/sdkProtocol.ts"
+      ],
+      "src/ai/transport/GoogleTransport.ts": [
+        "@ai-sdk/google",
+        "@alembic/core/logging",
+        "src/ai/transport/LLMTransport.ts",
+        "src/ai/transport/sdkErrors.ts",
+        "src/ai/transport/sdkProtocol.ts"
+      ],
+      "src/ai/contracts.ts": [],
+      "src/ai/errors.ts": [],
+      "src/ai/transport/LLMTransport.ts": [
+        "src/ai/configuration.ts",
+        "@alembic/core/logging",
+        "src/shared/operation.ts",
+        "src/ai/errors.ts",
+        "src/ai/shared/schemaValidation.ts",
+        "undici"
+      ],
+      "src/ai/transport/OpenAiTransport.ts": [
+        "@ai-sdk/openai",
+        "@alembic/core/logging",
+        "src/ai/transport/LLMTransport.ts",
+        "src/ai/transport/sdkErrors.ts",
+        "src/ai/transport/sdkProtocol.ts"
+      ],
+      "src/ai/transport/sdkErrors.ts": [
+        "@ai-sdk/provider"
+      ],
+      "src/tools/kernel/toolSchema.ts": [],
+      "src/tools/kernel/toolSelection.ts": [],
+      "src/tools/kernel/availability.ts": [],
+      "src/tools/runtime/selection.ts": ["src/tools/kernel/toolSelection.ts"],
+      "src/tools/runtime/availability.ts": ["src/tools/runtime/registry.ts"],
+      "src/tools/runtime/admission.ts": [],
+      "src/tools/catalog/schemaQuery.ts": ["src/tools/kernel/toolSelection.ts"],
+      "src/agent/runtime/ToolExecutionPipeline.ts": [
+        "src/agent/runtime/toolPipeline/accessGates.ts",
+        "src/agent/runtime/toolPipeline/duplicateCache.ts",
+        "src/agent/runtime/toolPipeline/engine.ts",
+        "src/agent/runtime/toolPipeline/observations.ts",
+        "src/agent/runtime/toolPipeline/phaseGates.ts",
+        "src/agent/runtime/toolPipeline/runtimeBridge.ts",
+        "src/agent/runtime/toolPipeline/submissionLedger.ts"
+      ],
+      "src/agent/runtime/toolPipeline/contracts.ts": [],
+      "src/agent/runtime/toolPipeline/engine.ts": [],
+      "src/agent/runtime/toolPipeline/callNormalization.ts": [
+        "src/tools/runtime/registry.ts"
+      ],
+      "src/agent/runtime/toolPipeline/runtimeBridge.ts": [
+        "src/tools/kernel/index.ts",
+        "src/agent/policies/index.ts",
+        "src/agent/runtime/toolPipeline/callNormalization.ts"
+      ],
+      "src/agent/runtime/toolPipeline/accessGates.ts": [
+        "node:path",
+        "src/shared/serialization.ts",
+        "src/tools/kernel/toolSelection.ts",
+        "src/tools/runtime/handlers/terminalSafety.ts",
+        "src/agent/runtime/toolPipeline/callNormalization.ts"
+      ],
+      "src/agent/runtime/toolPipeline/phaseGates.ts": [
+        "src/agent/runtime/toolPipeline/callNormalization.ts"
+      ],
+      "src/agent/runtime/toolPipeline/duplicateCache.ts": [
+        "src/shared/serialization.ts",
+        "src/agent/utils/toolOutcomes.ts",
+        "src/agent/runtime/toolPipeline/callNormalization.ts"
+      ],
+      "src/agent/runtime/toolPipeline/observations.ts": [
+        "src/agent/evidence/EvidenceCapture.ts",
+        "src/agent/utils/toolOutcomes.ts"
+      ],
+      "src/agent/runtime/toolPipeline/submissionLedger.ts": [
+        "src/agent/utils/toolOutcomes.ts"
+      ],
+      "src/shared/operation.ts": [],
+      "src/agent/strategies/pipeline/contracts.ts": [],
+      "src/agent/strategies/pipeline/attempt.ts": [
+        "src/shared/operation.ts",
+        "src/shared/serialization.ts",
+        "src/agent/runtime/AgentEventBus.ts",
+        "src/agent/runtime/DiagnosticsCollector.ts"
+      ],
+      "src/tools/runtime/handlers/knowledge/contracts.ts": [],
+      "src/tools/runtime/handlers/knowledge/input.ts": [
+        "node:path",
+        "@alembic/core/dimensions",
+        "src/tools/runtime/handlers/knowledge/contracts.ts"
+      ],
+      "src/tools/runtime/handlers/knowledge/operation.ts": [
+        "@alembic/core/logging",
+        "src/tools/kernel/registry.ts"
+      ],
+      "src/tools/runtime/handlers/knowledge/sessionState.ts": [
+        "src/tools/runtime/handlers/knowledge/input.ts"
+      ],
+      "src/tools/runtime/handlers/knowledge/sources.ts": [
+        "node:fs",
+        "node:path",
+        "@alembic/core/logging",
+        "src/shared/projectPath.ts",
+        "src/tools/runtime/handlers/recipeAuthoringGate.ts"
+      ],
+      "src/tools/runtime/handlers/knowledge/queries.ts": [
+        "src/tools/kernel/knowledge.ts",
+        "src/tools/kernel/registry.ts",
+        "src/tools/runtime/handlers/knowledge/operation.ts"
+      ],
+      "src/tools/runtime/handlers/knowledge/management.ts": [
+        "src/shared/operation.ts",
+        "src/tools/kernel/registry.ts",
+        "src/tools/runtime/handlers/knowledge/contracts.ts",
+        "src/tools/runtime/handlers/knowledge/input.ts",
+        "src/tools/runtime/handlers/knowledge/operation.ts"
+      ],
+      "src/tools/runtime/handlers/knowledge/authoring.ts": [
+        "@alembic/core/knowledge",
+        "@alembic/core/logging",
+        "src/tools/kernel/registry.ts",
+        "src/tools/runtime/handlers/recipeAuthoringGate.ts",
+        "src/tools/runtime/handlers/recipeProductionAdapter.ts",
+        "src/tools/runtime/handlers/submitEvidenceExpansion.ts",
+        "src/tools/runtime/handlers/knowledge/input.ts",
+        "src/tools/runtime/handlers/knowledge/operation.ts",
+        "src/tools/runtime/handlers/knowledge/sessionState.ts",
+        "src/tools/runtime/handlers/knowledge/sources.ts"
+      ],
+      "src/tools/runtime/handlers/knowledge/submission.ts": [
+        "@alembic/core/knowledge",
+        "@alembic/core/logging",
+        "src/tools/kernel/registry.ts",
+        "src/tools/runtime/handlers/knowledge/authoring.ts",
+        "src/tools/runtime/handlers/knowledge/contracts.ts",
+        "src/tools/runtime/handlers/knowledge/input.ts",
+        "src/tools/runtime/handlers/knowledge/operation.ts",
+        "src/tools/runtime/handlers/knowledge/submissionResult.ts"
+      ],
+      "src/tools/runtime/handlers/knowledge/submissionResult.ts": [
+        "@alembic/core/logging",
+        "src/shared/operation.ts",
+        "src/tools/kernel/registry.ts",
+        "src/tools/runtime/handlers/knowledge/sessionState.ts"
+      ],
+      "src/tools/runtime/handlers/knowledge.ts": [
+        "@alembic/core/knowledge",
+        "src/tools/kernel/registry.ts",
+        "src/tools/runtime/handlers/knowledge/management.ts",
+        "src/tools/runtime/handlers/knowledge/operation.ts",
+        "src/tools/runtime/handlers/knowledge/queries.ts",
+        "src/tools/runtime/handlers/knowledge/submission.ts"
+      ],
+      "src/agent/production/StrictProductionPipeline.ts": [
+        "src/agent/production/strict/analysisLoop.ts",
+        "src/agent/production/strict/analyst.ts",
+        "src/agent/production/strict/expressions.ts",
+        "src/agent/production/strict/gates.ts",
+        "src/agent/production/strict/lineage.ts"
+      ],
+      "src/agent/production/strict/analysisLoop.ts": [
+        "@alembic/core/production",
+        "src/agent/production/strict/primitives.ts"
+      ],
+      "src/agent/production/strict/analyst.ts": [
+        "@alembic/core/production",
+        "src/agent/production/strict/primitives.ts"
+      ],
+      "src/agent/production/strict/lineage.ts": [
+        "node:crypto",
+        "src/agent/production/strict/analysisLoop.ts",
+        "src/agent/production/strict/analyst.ts",
+        "src/agent/production/strict/primitives.ts"
+      ],
+      "src/agent/production/strict/expressions.ts": [
+        "@alembic/core/production",
+        "src/agent/production/strict/lineage.ts",
+        "src/agent/production/strict/primitives.ts"
+      ],
+      "src/agent/production/strict/gates.ts": [
+        "@alembic/core/production",
+        "src/agent/production/strict/primitives.ts"
+      ],
+      "src/agent/production/strict/primitives.ts": [
+        "node:crypto"
+      ]
+    }
+  },
+  "cycleFindings": [
+    {
+      "cycle": "agent -> tools (acyclic)",
+      "majority": "agent -> tools (runtime tool pipeline, service and capability wiring consume the generic tool system)",
+      "minority": "none — the former tools -> agent inversion was removed",
+      "status": "RESOLVED 2026-06-19 (AAO6): the Capability base contract moved into the tools leaf (src/tools/runtime/toolsets/Capability.ts), so RuntimeCapability subclasses downward and tools imports nothing from agent. agent <-> tools is no longer a cycle."
+    }
+  ]
+}

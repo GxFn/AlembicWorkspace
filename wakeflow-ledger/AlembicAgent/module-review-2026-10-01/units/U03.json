@@ -1,0 +1,314 @@
+{
+  "unitId": "U03",
+  "moduleSummary": "U03 覆盖 L2-ai 的叶子合同（contracts/errors）、DeepSeek 文本工具调用兼容桥（deepseekToolCallCompat）、Chat Completions 工具记录归一化（toolTranscript）、ai 包门面（index）以及 LLMGateway（模型解析 → ParameterGuard → ReliabilityController → Transport → 公开投影）。分层整体正确：contracts/errors 是无副作用叶子，只被 ai 层与 agent 层以 type 方式引用；Gateway 是 AiProvider 唯一的生产调用通道（宿主不直接使用 Gateway）。主要问题集中在 DeepSeek 文本兼容桥：参数值不看 schema 就做类型强转（\"2024\"→2024、\"1.10\"→1.1、JSON 样式字符串被解析成对象），会让 sdkResponse 的严格 schema 校验整轮拒绝；未知工具名、未闭合或被行内提及污染的声明块被静默丢弃且无日志，XML 标记会作为最终文本答案流出。其次是 Gateway 的模型解析把任何冒号都当作 provider 分隔符，裸 Ollama 标签型 id（qwen3:8b）直接抛 Unknown AI provider，与 GatewayRequest 文档“或纯 model id”漂移。其余为低严重度：转文本时保留 continuation 造成误导性 continuation_filtered 告警、forceToolFree 死参数、Gateway 的 probe/resolveWithFallback/getModelDef/单例无生产调用方、ApiResponse/FileContentEntry/LanguageProfile 死类型、createLlmAbortError 的 code 字段不一致、兼容调用 id 每轮从 1 重计、Gateway 构造对 5 个 provider 预解析导致重复/无关告警。相关单测（LLMGateway/llm-input-correctness/reliability/transport-protocols，102 条）当前全部通过。",
+  "files": [
+    {
+      "path": "src/ai/contracts.ts",
+      "lines": 201,
+      "readCompletely": true,
+      "responsibility": "AI 输入/输出的底层 DTO 合同叶子：Provider 构造配置、统一消息（UnifiedMessage）、工具 schema、chatWithTools/结构化输出选项与结果、TokenUsage/用量通知、LlmContinuation 续接回执、embedding 容量提示与 AiLogger。不拥有任何运行时逻辑、Provider/Gateway/Transport 依赖或校验。",
+      "interface": [
+        {"name": "ApiResponse", "kind": "type", "contract": "Record<string, any>；带 biome-ignore 的松散外部响应类型。当前无任何消费者（仅 AgentRuntimeResponsibility 文本提及），却经 AiProvider 的 export type * 进入公开 d.ts。"},
+        {"name": "AiProviderConfig", "kind": "interface", "contract": "Provider 构造配置：model/apiKey/baseUrl/timeout/maxRetries/circuitThreshold/maxConcurrency/name/embedModel/apiStyle/reasoningEffort/responses + 任意扩展键（unknown）。"},
+        {"name": "ChatHistoryEntry", "kind": "interface", "contract": "{role:'user'|'assistant', content:string}，ChatContext.history 元素。"},
+        {"name": "LlmCallOptions", "kind": "interface", "contract": "{abortSignal?}；活跃调用取消资源，不进入可回放消息或持久化合同。"},
+        {"name": "ChatContext", "kind": "interface", "contract": "LlmCallOptions + history/temperature/maxTokens/systemPrompt。"},
+        {"name": "LlmReplayPart", "kind": "type", "contract": "续接内容次序：text(start/end 范围引用)/tool-call(id 引用)/reasoning(text+签名)。"},
+        {"name": "LlmContinuation", "kind": "type", "contract": "provider/model/connection 摘要/可选 projectionHash + kind 判别（stored-reasoning-v1 | content-replay-v1）；仅为模型协议回传提示，不代表运行状态或工具授权。"},
+        {"name": "UnifiedMessage", "kind": "interface", "contract": "role user|assistant|tool；content/reasoningContent/continuation/toolCalls/toolCallId/name。system 提示单独传递。"},
+        {"name": "ToolSchema", "kind": "interface", "contract": "{name, description?, parameters?(JSON Schema)}。"},
+        {"name": "ChatWithToolsOptions", "kind": "interface", "contract": "LlmCallOptions + messages/toolSchemas/toolChoice(string)/systemPrompt/temperature/maxTokens。"},
+        {"name": "FunctionCallResult", "kind": "interface", "contract": "{id, name, args: Record<string, unknown>, thoughtSignature?}；Transport 与消息共享。"},
+        {"name": "ChatWithToolsResult", "kind": "interface", "contract": "{text|null, functionCalls|null, usage?, reasoningContent?, continuation?, finishReason?}。"},
+        {"name": "TokenUsage", "kind": "interface", "contract": "input/output/total + 可选 reasoning/cacheHit/cacheWrite；reasoning 含在 output 内，cacheWrite 含在 input 内。"},
+        {"name": "TokenUsagePayload", "kind": "interface", "contract": "TokenUsage + provider/model/source；请求级用量通知，归属随回执固定。"},
+        {"name": "StructuredOutputOptions", "kind": "interface", "contract": "LlmCallOptions + schema/openChar/closeChar/temperature/maxTokens/systemPrompt。"},
+        {"name": "EmbeddingCapacityHintSource", "kind": "type", "contract": "'provider-config'|'environment'|'conservative-default'。"},
+        {"name": "EmbeddingCapacityHint", "kind": "interface", "contract": "{provider, maxInFlightEmbeddings, source}；只读信息，不改变节流。"},
+        {"name": "FileContentEntry", "kind": "interface", "contract": "{name?, ...unknown}；只服务于零调用方的 AiProvider._detectLanguageProfile。"},
+        {"name": "LanguageProfile", "kind": "interface", "contract": "语言提示词适配参数；只服务于零调用方的 AiProvider._detectLanguageProfile。"},
+        {"name": "AiLogger", "kind": "interface", "contract": "debug/info/warn/error(message, ...args) + 任意键；兼容 winston。"}
+      ],
+      "consumers": [
+        "src/ai/AiProvider.ts（导入多数 DTO 并 export type * 再导出为公开类型面）",
+        "src/ai/gateway/LLMGateway.ts（ChatWithToolsResult/LlmCallOptions/TokenUsage/TokenUsagePayload/ToolSchema/UnifiedMessage）",
+        "src/ai/transport/LLMTransport.ts、sdkProtocol.ts、sdkContinuation.ts、sdkContext.ts、DeepSeekTransport.ts、OpenAiTransport.ts、GoogleTransport.ts（请求/响应投影与续接）",
+        "src/ai/providers/*Provider.ts（选项与结果类型）",
+        "src/ai/configuration.ts（AiLogger/AiProviderConfig）",
+        "src/ai/shared/concurrency.ts（EmbeddingCapacityHintSource）",
+        "src/ai/management/contracts.ts（TokenUsagePayload 再导出）",
+        "src/ai/errors.ts、src/ai/deepseekToolCallCompat.ts（TokenUsage/FunctionCallResult）",
+        "src/agent/context/ContextWindow.ts、src/agent/runtime/MessageAdapter.ts、src/agent/runtime/AgentRuntimeTypes.ts（#ai/contracts.js 的 LlmContinuation）",
+        "宿主 ../Alembic/lib 未直接导入本文件类型（通过 AiProvider 类型间接使用）"
+      ],
+      "dependencies": ["无运行时依赖（纯类型）"],
+      "failureHandling": "纯类型文件，无运行时行为；可回放性依靠 LlmCallOptions 把 AbortSignal 与持久化合同分离。",
+      "testCoverage": "类型级覆盖：test/openai-sdk.test.ts、test/llm-input-layering.test.ts、test/llm-input-correctness.test.ts 直接导入；r02 的类型形状探针验证过 legacy continuation 可赋值。死类型 ApiResponse/FileContentEntry/LanguageProfile 无任何测试。",
+      "layerFit": "正确：ai 层叶子，agent 层仅以 type 方式依赖 LlmContinuation，符合 agent → ai 方向。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/ai/deepseekToolCallCompat.ts",
+      "lines": 137,
+      "readCompletely": true,
+      "responsibility": "把 DeepSeek V4 以 <function_calls>/<invoke>/<parameter> 文本形式写出的工具调用，在调用方给出 allowed tools 时转译为 FunctionCallResult；只识别非围栏、完整、非嵌套的声明块，未知工具名丢弃。不负责参数 schema 校验（由 sdkResponse 负责）、不负责日志（由 DeepSeekTransport 负责）。",
+      "interface": [
+        {"name": "parseDeepSeekTextToolCalls", "kind": "function", "contract": "(text: string|null|undefined, allowedToolNames: string[]|undefined) => FunctionCallResult[]。text 不含 '<function_calls' 或 allowed 为空时返回 []；只从完整非嵌套声明块内的 <invoke> 中取 allowed 名称；id 为本次响应内 call_deepseek_compat_${n}（每次调用从 1 起）；参数值 trim+XML 反转义后按字面强转 true/false/null/数字/JSON 对象数组。不抛错；未知工具、未闭合/嵌套块静默丢弃。"}
+      ],
+      "consumers": [
+        "src/ai/transport/DeepSeekTransport.ts（hasTools 且原生响应没有 tool-call 时调用，转译结果以 JSON.stringify(args) 作为 tool-call input 再进入 sdkResponse 严格 schema 校验）",
+        "src/ai/registry/ModelQuirks.ts（TEXT_COMPAT_CALL_ID_PREFIX 与本文件 id 前缀必须一致）→ src/agent/runtime/AgentRuntime.ts:2469（据 id 前缀标注 deepseek_text_compat 来源）",
+        "宿主无直接使用（不在公开导出中）"
+      ],
+      "dependencies": ["./contracts.js（FunctionCallResult 类型）"],
+      "failureHandling": "解析失败（JSON.parse）回退为原字符串；未知工具、未闭合/嵌套/被行内提及污染的声明块直接返回空结果，无任何日志或诊断字段，调用方无法区分“没有声明”与“有声明但被丢弃”。",
+      "testCoverage": "test/llm-input-correctness.test.ts 'DeepSeek text tool declaration boundary'（围栏内/外、未闭合、前后 invoke 示例、参数内围栏与 CRLF 保留）；test/transport-protocols.test.ts:446、test/provider-facades.test.ts:431、test/ai-provider.test.ts 经 Transport 覆盖正常路径。缺口：无参数类型强转（数字样式字符串、JSON 样式字符串、大整数精度）用例；无未知工具/行内 `<function_calls>` 提及导致丢弃的可观测性用例；无跨轮 id 唯一性用例。",
+      "layerFit": "放在 ai 层根目录可接受（DeepSeek 专属 quirk，只被 DeepSeekTransport 使用）；更内聚的位置是 src/ai/transport/ 或 registry/ModelQuirks 旁，但不构成分层违规。",
+      "verdict": "needs-fix"
+    },
+    {
+      "path": "src/ai/errors.ts",
+      "lines": 109,
+      "readCompletely": true,
+      "responsibility": "AI 边界错误叶子：模型输出不可执行错误（LlmResponseError，保留已知用量）、缺 key 错误工厂、HTTP 失败安全投影（只保留 status/retryAfterMs/code，不带 URL/凭据/正文）、取消错误归一化与取消穿透检查。不装配 provider、不读取凭据。",
+      "interface": [
+        {"name": "LlmResponseError", "kind": "class", "contract": "extends Error；code='LLM_INVALID_TOOL_CALL'，usage: TokenUsage|null。语义：服务已应答但输出不可执行；ReliabilityController 据 code 不重试、不计熔断；Gateway 捕获后上报 usage 再抛出。"},
+        {"name": "MissingApiKeyError", "kind": "interface", "contract": "Error + code='API_KEY_MISSING' + provider + envVar + hostAction='configure-provider-credential'。宿主 ModuleService 据 code 识别。"},
+        {"name": "createMissingApiKeyError", "kind": "function", "contract": "(label, envVar, provider) => MissingApiKeyError；消息为中文配置指引。经 AiProvider 再导出为公开运行时绑定。"},
+        {"name": "createLlmHttpError", "kind": "function", "contract": "(provider, {status?, responseHeaders?, retryableNetwork?, causeName?}) => Error & {status, retryAfterMs, code}；retry-after-ms 优先，其次 retry-after 秒数或 HTTP 日期，负值钳为 0；无 status 且 retryableNetwork → LLM_NETWORK_ERROR，否则 LLM_API_ERROR。"},
+        {"name": "createLlmAbortError", "kind": "function", "contract": "(reason?) => Error & {code?: string}；reason 已是 name=AbortError 的 Error 时原样返回（DOMException 的 code 为数字 20），否则新建 name=AbortError、code='ABORT_ERR'、cause=reason。"},
+        {"name": "throwIfLlmCancelled", "kind": "function", "contract": "(signal?, err?) => void；signal 已中止或 err/err.cause 为 AbortError 时抛出归一化取消错误，否则返回。用于让取消穿透降级边界。"}
+      ],
+      "consumers": [
+        "src/ai/gateway/LLMGateway.ts（LlmResponseError 用量上报、throwIfLlmCancelled）",
+        "src/ai/shared/reliability.ts（createLlmAbortError/throwIfLlmCancelled）",
+        "src/ai/transport/LLMTransport.ts（四个工厂/检查全部使用）",
+        "src/ai/transport/sdkErrors.ts（createLlmHttpError）",
+        "src/ai/transport/sdkProtocol.ts（抛出 LlmResponseError）",
+        "src/ai/AiProvider.ts（throwIfLlmCancelled；再导出 createMissingApiKeyError/MissingApiKeyError）",
+        "src/ai/providers/ClaudeProvider.ts（throwIfLlmCancelled）",
+        "../Alembic/lib/service/module/ModuleService.ts:1038（按 code==='API_KEY_MISSING' 识别缺 key）"
+      ],
+      "dependencies": ["./contracts.js（TokenUsage 类型）"],
+      "failureHandling": "全部为构造/判定函数，不吞错；取消通过 throwIfLlmCancelled 强制穿透；HTTP 投影刻意丢弃响应正文以防泄露。",
+      "testCoverage": "test/reliability.test.ts（LlmResponseError 不计熔断、Error 取消原因不计失败）；test/transport-protocols.test.ts:528-564 与 test/openai-sdk.test.ts:121（retry-after/retry-after-ms/HTTP 日期）；test/shared-ai-utils.test.ts:227。缺口：createLlmAbortError 对 DOMException 原样返回时 code 为数字的分支无断言。",
+      "layerFit": "正确：ai 层依赖叶子，未依赖 SDK/transport/gateway。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/ai/index.ts",
+      "lines": 14,
+      "readCompletely": true,
+      "responsibility": "@alembic/agent/ai 子路径门面：再导出 AiFactory/AiProvider/AiProviderManager/gateway/ParameterGuard/五个具体 Provider/ModelDefs/ModelRegistry/ProviderConfig 子集/transport。不拥有逻辑；errors 仅通过 AiProvider 再导出 createMissingApiKeyError，toolTranscript/deepseekToolCallCompat/configuration 内部函数未公开。",
+      "interface": [
+        {"name": "export * from AiFactory/AiProvider/AiProviderManager/gateway/ParameterGuard/ModelDefs/ModelRegistry/transport", "kind": "re-export", "contract": "公开面冻结于 config/agent-public-api-signatures.json 的 ./ai 条目（28 个运行时绑定）；改名/增删即 public-api 变更。"},
+        {"name": "ClaudeProvider/DeepSeekProvider/GoogleGeminiProvider/OllamaProvider/OpenAiProvider", "kind": "re-export", "contract": "具体 Provider 类。"},
+        {"name": "getProviderConfig/PROVIDER_CONFIGS", "kind": "re-export", "contract": "ProviderConfig 子集。"}
+      ],
+      "consumers": [
+        "src/index.ts:4（根门面 export * from './ai/index.js'）",
+        "../Alembic/lib/injection/modules/AiModule.ts（AiProviderManager/autoDetectProvider/ManagedAiProvider）",
+        "../Alembic/lib/http/routes/ai.ts（createProvider/getModelRegistry/PROVIDER_CONFIGS）",
+        "../Alembic/bin/cli.ts:1697/1788（getAiConfigInfo）",
+        "../Alembic/lib/injection/ServiceMap.ts、ServiceContainer.ts、service/semantic-review/StrictSemanticReviewRuntimeFactory.ts（AiProvider/AiProviderManager 类型）",
+        "test/entrypoint-effects.test.ts、test/ai-provider-manager.test.ts"
+      ],
+      "dependencies": ["./AiFactory.js", "./AiProvider.js", "./AiProviderManager.js", "./gateway/index.js", "./guard/ParameterGuard.js", "./providers/*.js", "./registry/*.js", "./transport/index.js"],
+      "failureHandling": "无运行时逻辑；导入副作用由 test/entrypoint-effects.test.ts 守护。",
+      "testCoverage": "test/entrypoint-effects.test.ts（导入无副作用）、公开签名冻结检查（config/agent-public-api-signatures.json）。",
+      "layerFit": "正确。公开面明显宽于宿主实际用量（宿主只用 AiProviderManager/autoDetectProvider/createProvider/getModelRegistry/PROVIDER_CONFIGS/getAiConfigInfo 及类型；LLMGateway/getLLMGateway/transport 类无宿主调用），收窄属待决事项②。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/ai/toolTranscript.ts",
+      "lines": 165,
+      "readCompletely": true,
+      "responsibility": "Chat Completions 工具记录归一化：保留紧邻且 id 一一对应的 assistant(tool_calls)+tool 完整轮次，把孤立/不完整的工具轮次转成纯文本（assistant 文本 + user 文本），保证切片后的请求仍合法；同时兼容 camelCase 与 snake_case 字段。不负责日志（由调用方根据 normalizedCount 记录）。",
+      "interface": [
+        {"name": "ToolTranscriptNormalizationResult", "kind": "interface", "contract": "{messages: Record<string, unknown>[], normalizedCount: number}。"},
+        {"name": "normalizeToolTranscriptForChatCompletions", "kind": "function", "contract": "(messages: readonly Record<string, unknown>[], opts?: {forceToolFree?}) => 结果；不修改入参（浅拷贝），完整轮次原样保留，不完整轮次 assistant 转文本（参数截断 800 字符）、tool 结果转 user 文本（截断 4000 字符），normalizedCount 计被转写的消息数。不抛错。forceToolFree 为真时所有工具轮次都转文本。"}
+      ],
+      "consumers": [
+        "src/ai/transport/DeepSeekTransport.ts:45（每次 chatWithTools 前归一化，normalizedCount>0 时 warn）",
+        "宿主无直接使用（不在公开导出中）"
+      ],
+      "dependencies": ["无"],
+      "failureHandling": "JSON.stringify 失败退回 String(args)；缺 id/重复 id/缺回复一律走转文本路径而不伪造回复；本身不记日志，依赖调用方用 normalizedCount 记录。",
+      "testCoverage": "test/llm-input-correctness.test.ts:113 'DeepSeek tool history completeness' 与 :145 直接调用（重复/空 id、缺回复、非紧邻）。缺口：forceToolFree 分支零覆盖；转文本后 continuation 残留未断言。",
+      "layerFit": "放在 ai 层根目录可接受；目前只被 DeepSeekTransport 使用，更内聚的位置是 src/ai/transport/。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/ai/gateway/LLMGateway.ts",
+      "lines": 516,
+      "readCompletely": true,
+      "responsibility": "统一 LLM 调用网关：解析 modelRef → ModelDef，经 ParameterGuard 得到安全参数，按 provider 惰性创建 Transport 与 ReliabilityController（重试/熔断/并发/429 冷却），调用后上报用量并把 TransportResponse 白名单投影为 ChatWithToolsResult；另提供 chat/chatStructured/embed（分批+跨批维度校验）/probe/resolveWithFallback 与进程级单例。不拥有协议拼装（Transport）与 Provider 身份/默认参数（AiProvider）。",
+      "interface": [
+        {"name": "GatewayRequest", "kind": "interface", "contract": "modelRef（文档：'provider:model' 或纯 model id）、messages、systemPrompt、tools、toolChoice、temperature、maxTokens、reasoningEffort、responseFormat、schema、abortSignal、usageSource。"},
+        {"name": "GatewayChatRequest", "kind": "interface", "contract": "单 prompt 版本 + openChar/closeChar（chatStructured 容错提取边界）。"},
+        {"name": "GatewayConfig", "kind": "interface", "contract": "providers（按 ProviderId 的 TransportConfig）、timeout（全局覆盖 provider timeout）、maxRetries、circuitThreshold、maxConcurrency、onUsage 回调。"},
+        {"name": "LLMGateway.chatWithTools", "kind": "method", "contract": "(GatewayRequest) => Promise<ChatWithToolsResult>；toolChoice==='none' 时去掉 tools 并强制 'none'；可靠性包裹下调用 Transport；LlmResponseError 时先上报其已知 usage 再抛；成功时上报 usage（total=0 跳过）；取消/HTTP/超时错误原样抛出。"},
+        {"name": "LLMGateway.chat", "kind": "method", "contract": "(GatewayChatRequest) => Promise<string>；复用 chatWithTools，text 为空返回 ''。"},
+        {"name": "LLMGateway.chatStructured", "kind": "method", "contract": "(GatewayChatRequest) => Promise<unknown>；schema 编译失败/空文本/解析或校验失败返回 null（均有日志），有 schema 时只接受完整 JSON，无 schema 时 extractJSON 容错。取消抛出。"},
+        {"name": "LLMGateway.embed", "kind": "method", "contract": "(modelRef, texts, opts) => Promise<number[][]>；按 transport.maxEmbeddingBatchSize 分批，每批独立可靠性包裹；跨批维度不一致抛错；任何失败记录 embedding_incomplete 后抛出，不返回部分结果。不校验每批返回条数（依赖 Transport）。"},
+        {"name": "LLMGateway.getModelDef", "kind": "method", "contract": "(modelRef) => ModelDef；同 #resolveModel。无生产调用方。"},
+        {"name": "LLMGateway.probe", "kind": "method", "contract": "(modelRef, opts) => Promise<boolean>；chat('ping', maxTokens 16)；普通失败 warn 后 false，空文本 false（无日志），取消抛出。无生产调用方。"},
+        {"name": "LLMGateway.resolveWithFallback", "kind": "method", "contract": "(candidates, opts) => Promise<string|null>；顺序探活返回首个可用 modelRef。无生产调用方。"},
+        {"name": "getLLMGateway", "kind": "function", "contract": "(config?) => LLMGateway；传 config 时重建单例（丢弃旧实例的控制器/Transport），不传则复用。仅测试使用。"},
+        {"name": "resetLLMGateway", "kind": "function", "contract": "() => void；清空单例。仅测试使用。"}
+      ],
+      "consumers": [
+        "src/ai/AiProvider.ts:273-372（_getGateway 惰性 import 并 new LLMGateway；_gatewayChat/_gatewayChatWithTools/_gatewayChatWithStructuredOutput/_gatewayEmbed 是全部生产调用通道，modelRef 恒为 `${name}:${model}`）",
+        "src/ai/gateway/index.ts → src/ai/index.ts → src/index.ts（公开再导出）",
+        "src/agent/runtime/AgentRuntime.ts:1200（经 aiProvider.chatWithTools 间接使用）",
+        "宿主 ../Alembic/lib 与 ../Alembic/bin 无直接导入 LLMGateway/getLLMGateway"
+      ],
+      "dependencies": ["@alembic/core/logging", "#shared/observers.js", "../configuration.js", "../contracts.js", "../errors.js", "../guard/ParameterGuard.js", "../registry/ModelDefs.js", "../registry/ModelRegistry.js", "../registry/ProviderConfig.js", "../shared/concurrency.js", "../shared/reliability.js", "../shared/schemaValidation.js", "../shared/structuredOutput.js", "../transport/*Transport.js"],
+      "failureHandling": "取消：入口与可靠性层均 throwIfLlmCancelled，probe 中取消穿透终止探活链。超时：由 Transport.runRequest 产生 ETIMEDOUT，ReliabilityController 按网络错误重试。部分结果：embed 不返回部分向量并记录 completed/requested；LlmResponseError 只上报已确认用量。用量观察者异常经 observeSafely 隔离并 warn。日志回调失败被吞（observeSafely）。未注册模型的启发式 provider 猜测只记 debug。",
+      "testCoverage": "test/LLMGateway.test.ts（modelRef 解析矩阵含 provider 前缀后保留冒号、参数过滤、无效 effort 替换、探活链取消、全局 timeout、chatStructured 围栏、单例重建）；test/native-provider-sdk.test.ts（embed 分批/重试/维度）；test/structured-output-validation.test.ts；test/ai-provider.test.ts、test/openai-sdk.test.ts、test/ai-configuration.test.ts。缺口：裸带冒号 model id（如 qwen3:8b）解析无用例；embed 时 Transport 返回条数少于输入（如 Claude 基类返回 []）无用例；onUsage 在 total=0 时跳过无断言。",
+      "layerFit": "正确：位于 ai/gateway，只依赖 ai 内部与 shared/core logging。probe/resolveWithFallback/单例属于无生产调用方的公开面残留（待决事项②）。",
+      "verdict": "minor-issues"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U03-F1",
+      "file": "src/ai/deepseekToolCallCompat.ts",
+      "line": 104,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "文本兼容参数不看 schema 就强转类型，字符串参数被转成数字/对象后整轮被严格校验拒绝",
+      "evidence": "L99: `args[key] = parseValue(unescapeXml((match[2] || '').trim()));`；L114-116: `if (/^-?\\d+(?:\\.\\d+)?$/.test(value)) { return Number(value); }`；L117-122: 以 `{`/`[` 首尾的值一律 `JSON.parse(value)`。PARAM_RE（L4）用 `[^>]*` 吞掉 `string=\"true\"` 等类型属性。转译结果在 DeepSeekTransport.ts 中以 `input: JSON.stringify(call.args)` 送入 sdkResponse，sdkProtocol.ts 用 `prepareStructuredValidation(tool.parameters)`（coerceTypes:false）校验，不通过即 `throw new LlmResponseError('Unknown tool or invalid arguments ...')`。本地探针：`<parameter name=\"query\">2024</parameter><parameter name=\"content\">{\"a\":1}</parameter><parameter name=\"v\">1.10</parameter><parameter name=\"id\">12345678901234567890</parameter>` 解析为 `{\"query\":2024,\"content\":{\"a\":1},\"v\":1.1,\"id\":12345678901234567000}`。",
+      "failureScenario": "DeepSeek V4 走文本兼容路径调用 schema 中 type:string 的参数（检索词 \"404\"/\"2024\"、版本号 \"1.10\"、内容恰为 JSON 文本、长数字 id）→ 参数被转成 number/object → sdkResponse schema 校验失败抛 LlmResponseError → 本轮模型输出整体被拒（不重试），本可执行的工具调用丢失；若 schema 未声明类型则以错误值（1.1、精度丢失的大整数、被 trim 掉缩进的代码片段）进入工具执行。",
+      "suggestedFix": "parseDeepSeekTextToolCalls 增加第三个参数 toolSchemas（name → parameters），按属性声明类型做强转：仅当声明为 number/integer/boolean/null/object/array 时才转换，string 或未声明时保留原始字符串且不 trim 内部空白；同时识别 `string=\"true|false\"` 属性优先决定是否 JSON 解析。DeepSeekTransport 传入 request.tools。函数未公开导出，不改变公开面；宿主可见行为仅为原先被拒的兼容调用变为可执行。补充数字样式字符串/JSON 样式字符串/大整数用例。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U03-F2",
+      "file": "src/ai/deepseekToolCallCompat.ts",
+      "line": 78,
+      "severity": "medium",
+      "category": "observability",
+      "title": "未知工具名、未闭合/嵌套声明块被静默丢弃，带 XML 标记的文本作为最终答案流出且无诊断",
+      "evidence": "L78-80: `if (!name || !allowed.has(name)) { continue; }` 无日志；L37-52: depth 未回到 0（未闭合）或 `nested` 为真时整个块不 yield；DeepSeekTransport.ts 只在 `if (compatCalls.length)` 时 warn，否则原样把含 `<function_calls>` 的文本作为 text 返回；src/agent 中无任何针对残留 `<function_calls>`/`<invoke` 的处理（rg 无匹配）。本地探针：`'I will use the `<function_calls>` syntax now.\\n' + 合法声明块` 解析结果为 `[]`（行内提及打开了外层块，合法块被判为嵌套）。",
+      "failureScenario": "DeepSeek 文本兼容输出中工具名写错（read_file 而 allowed 为 code）、因 maxTokens 截断导致 </function_calls> 缺失、或正文先以行内代码提到 `<function_calls>` 再给出真实声明 → 解析返回 [] → Transport 不记录任何事件 → AgentRuntime 把带 XML 标记的文本当作最终回答结束本轮/阶段，运维无法从日志区分“模型没调工具”和“调了但被兼容桥丢弃”。违反仓库规则“跳过/短路必须有可定位日志”。",
+      "suggestedFix": "让解析器返回 {calls, diagnostics:{droppedUnknown: string[], unclosed: boolean, nestedSkipped: number}}（或增加可选 onDiagnostic 回调），DeepSeekTransport 在 text 含 '<function_calls' 而 calls 为空或有丢弃时 warn（记录 dropped 名称与原因、finishReason，不记录参数正文）；行内反引号包裹的 `<function_calls>` 视同样例，不计入 depth。内部函数，不改公开面；宿主仅多出诊断日志。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U03-F3",
+      "file": "src/ai/gateway/LLMGateway.ts",
+      "line": 319,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "#resolveModel 把任意冒号当 provider 分隔符，裸 Ollama 标签型 model id 直接抛 Unknown AI provider",
+      "evidence": "L55 文档：`/** 模型引用: 'provider:model' 或 纯 model id */`；L319-321: `const providerSeparator = modelRef.indexOf(':'); if (providerSeparator > 0) { const provider = configuredProvider(modelRef.slice(0, providerSeparator));` —— configuredProvider 对非 provider 前缀抛错。L340-344: 其余未注册裸 id 由 #guessProvider 默认 'openai'，仅 debug 日志。本地探针：getModelDef('qwen3:8b') → `THROW Unknown AI provider: qwen3`；'qwen3-coder' → openai。",
+      "failureScenario": "直接使用公开 LLMGateway 的调用方（下一个宿主或脚本）按文档传入裸 Ollama 模型 'qwen3:8b'/'llama3:8b'（Ollama 标准 name:tag 形式，本仓默认 embed 模型 'qwen3-embedding:0.6b' 同形）→ chatWithTools/embed 立即抛 Unknown AI provider，错误信息指向不存在的 provider 'qwen3'；当前唯一生产调用方 AiProvider 总带 `${name}:` 前缀，因此未触发。",
+      "suggestedFix": "仅当冒号前缀经 canonicalProvider 判定为已知 provider 时才按 'provider:model' 拆分；否则先 registry.get(modelRef)/findByApiModelId(modelRef)，再走启发式，并把“前缀不是 provider，按裸 id 处理”记录为 debug 诊断。可选：#guessProvider 对含 ':' 的未知裸 id 优先猜 ollama。只改变当前抛错输入的行为，公开签名不变。同时修正 L55 注释说明歧义规则。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U03-F4",
+      "file": "src/ai/toolTranscript.ts",
+      "line": 52,
+      "severity": "low",
+      "category": "observability",
+      "title": "工具轮次转文本时保留 continuation，后续每次请求产生误导性的 continuation_filtered 告警",
+      "evidence": "L52-58 `cloneWithoutToolCalls` 删除 tool_calls/toolCalls/reasoning_content/reasoningContent，但不删除 `continuation`；L69-73 转写后的 assistant 仍带原 continuation。sdkContinuation.ts replaySdkContinuation 遇到 parts 中的 tool-call id 在当前 toolCalls 中不存在时 `return reject('tool_projection_changed')` 并 warn `[ai-sdk] continuation_filtered ...`。本地探针确认转写结果仍含 `\"continuation\":{\"kind\":\"content-replay-v1\",\"parts\":[{\"type\":\"tool-call\",\"id\":\"a\"}]...}`。",
+      "failureScenario": "DeepSeek V4 thinking 会话中一轮工具记录因切片不完整被转成文本 → 之后每次请求该消息都触发一条 continuation_filtered reason=tool_projection_changed 告警，看起来像续接被篡改/身份漂移，干扰真正的续接问题排查；DeepSeekTransport 已对转写单独 warn，属重复且错误归因的噪声。",
+      "suggestedFix": "在 cloneWithoutToolCalls 中同时 `delete clone.continuation`（转写后的消息已不再是原生协议回执，原生续接本就无法回放）。内部函数，不改公开面；宿主可见行为仅减少一条误导性告警。补一个断言转写后无 continuation 的用例。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U03-F5",
+      "file": "src/ai/deepseekToolCallCompat.ts",
+      "line": 83,
+      "severity": "low",
+      "category": "observability",
+      "title": "兼容调用 id 每个响应从 call_deepseek_compat_1 重新计数，跨轮次不唯一",
+      "evidence": "L83: `id: `call_deepseek_compat_${calls.length + 1}`,`。下游以 call.id 作为追溯键：processEvents.ts:74 `correlationId: call.id`；EvidenceCapture.ts:182 等写入证据台账 `callId: call.id`；PcvNodeEvidenceRecorder.ts:560 `ref: finding:${shortHash({ callId, evidenceText, finding, toolName })}`。",
+      "failureScenario": "DeepSeek 连续多轮走文本兼容路径 → 每轮第一个调用都叫 call_deepseek_compat_1 → 进程事件 correlationId、证据台账 callId 在一次运行中重复，无法从 callId 唯一定位是哪一轮的工具调用；同一文件同一内容的 finding 在不同轮次得到相同 ref。轮内配对（toolTranscript/ContextWindow）不受影响。",
+      "suggestedFix": "id 改为 `call_deepseek_compat_${随机或基于响应序号的短后缀}_${n}`（保持 TEXT_COMPAT_CALL_ID_PREFIX 前缀不变，ModelQuirks.isTextCompatToolCallId 继续成立），例如用 crypto.randomUUID().slice(0,8)。不改公开面；宿主可见的只是 callId 字面值变化。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U03-F6",
+      "file": "src/ai/gateway/LLMGateway.ts",
+      "line": 276,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "probe/resolveWithFallback/getModelDef 与 getLLMGateway/resetLLMGateway 单例无生产调用方，且单例重建语义会拆散熔断/并发状态",
+      "evidence": "rg 在 src、../Alembic/lib、../Alembic/bin 中均无 `resolveWithFallback`、gateway 的 `getModelDef`、`getLLMGateway`、`resetLLMGateway` 调用（仅 test/LLMGateway.test.ts）；Provider 探活走 AiProvider.probe。L505-507: `if (config) { _gateway = new LLMGateway(config); }` 每次带 config 都丢弃旧实例的 #controllers/#transports。L289: `(err as Error).message` 非 Error 拒绝值时为 undefined；L286 空文本返回 false 不记日志。",
+      "failureScenario": "若后续两个调用方各自以 config 调用 getLLMGateway，则第二次调用丢弃第一个实例的 ReliabilityController，仍在旧实例上的在途请求与新实例分属两个并发闸门和熔断器，并发上限实际翻倍、熔断计数被清零；probe 以 maxTokens 16 探测推理模型时可能得到空文本被判不可用且无日志。当前无生产路径触发，属于公开面残留。",
+      "suggestedFix": "依赖待决事项②（公开面收窄）：若决定收窄，删除 probe/resolveWithFallback/getModelDef 与单例函数（public-api 变更，需同步 config/agent-public-api-signatures.json 与测试）；若保留，至少把 getLLMGateway 改为“已有实例且 config 不同时显式报错或记录 warn”，probe 改用 `err instanceof Error ? err.message : String(err)` 并在空文本时 debug 记录。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U03-F7",
+      "file": "src/ai/contracts.ts",
+      "line": 6,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "ApiResponse（Record<string, any>）与 FileContentEntry/LanguageProfile 无有效消费者却进入公开类型面",
+      "evidence": "L3-7: `/* eslint-disable ... */ // biome-ignore lint: ... export type ApiResponse = Record<string, any>;` —— rg 全仓只有定义与 AgentRuntimeResponsibility.ts:202 的说明文字“Loose ApiResponse typing is transport/provider-private and must not leak into runtime contracts”。L179-192 FileContentEntry/LanguageProfile 只被 AiProvider._detectLanguageProfile（AiProvider.ts:399）使用，而该方法在 src/test/../Alembic/lib/../Alembic/bin/../AlembicCore/src 中零调用。AiProvider.ts:30 `export type * from './contracts.js';` 把它们全部公开。",
+      "failureScenario": "公开 d.ts 暴露一个带 any 的类型，与 AgentRuntimeResponsibility 声明的“不得外泄”相矛盾；外部消费者可能依赖它从而阻碍后续收紧；死方法 _detectLanguageProfile 及其两个类型持续占据维护面（含大段提示词模板）。",
+      "suggestedFix": "依赖待决事项②：删除 ApiResponse 以及 FileContentEntry/LanguageProfile 与 AiProvider._detectLanguageProfile（跨单元，AiProvider 属另一单元）。这些是类型/方法层面的公开 d.ts 变化，不影响 451 个运行时绑定计数，但仍属 public-api 变更，需在决策后执行。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U03-F8",
+      "file": "src/ai/errors.ts",
+      "line": 82,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "createLlmAbortError 原样返回 DOMException AbortError，code 为数字 20 而非声明的 'ABORT_ERR'",
+      "evidence": "L81: 返回类型 `Error & { code?: string }`；L82-84: `if (reason instanceof Error && reason.name === 'AbortError') { return reason; }`；L94 新建分支才设 `err.code = 'ABORT_ERR'`。本地探针：`new AbortController().abort()` 后 createLlmAbortError(signal.reason) 得到 `name=AbortError typeof code=number code=20`，且与 signal.reason 是同一对象。",
+      "failureScenario": "宿主或下一个调用方按 `err.code === 'ABORT_ERR'` 区分取消（类型声明暗示可行）时，最常见的默认 abort()（reason 为 DOMException）不匹配，被误归为普通失败；目前本仓与宿主只按 name 判定，未触发。",
+      "suggestedFix": "对 name==='AbortError' 但 code 不是 'ABORT_ERR' 的 reason，同样包装为新 Error（name=AbortError、code='ABORT_ERR'、cause=reason），只有已是本仓归一化错误时原样返回；或把返回类型改为 `Error & { code?: string | number }` 并在注释中说明只能按 name 判定。内部函数未公开导出，不改公开面。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U03-F9",
+      "file": "src/ai/gateway/LLMGateway.ts",
+      "line": 123,
+      "severity": "low",
+      "category": "observability",
+      "title": "Gateway 构造对全部 5 个 provider 预解析连接，Transport 再解析一次，产生无关且重复的配置告警",
+      "evidence": "L120-126: `providers: Object.fromEntries(PROVIDER_CONFIGS.map(({ id }) => [id, resolveConnection(id, config.providers?.[id])]))`；LLMTransport.ts:250 构造时再次 `this.settings = resolveConnection(providerId, config);`；configuration.ts resolveConnection 在 apiStyle/reasoningEffort 非法时 `logger.warn?.('[ai-config] invalid_api_style ...')`。AiProvider._getGateway 每个 Provider 实例都会 new LLMGateway 且只配置自身 provider。",
+      "failureScenario": "环境里 ALEMBIC_OPENAI_API_STYLE 写错时，创建 DeepSeek/Google 等任一 Provider 的 Gateway 都会打印 openai 的 invalid_api_style 告警；OpenAI Provider 自身则因 Gateway 构造 + Transport 构造各打一次而重复。AiProviderManager 管理多个 Provider 时告警成倍出现，掩盖真正的配置来源。",
+      "suggestedFix": "Gateway 构造时只对 config.providers 中出现的 provider 解析（其余在 #getTransport 首次创建时解析），或保留冻结语义但把解析结果直接交给 Transport、Transport 不再二次 resolveConnection（需改 LLMTransport 构造签名，属另一单元）。不改公开面；宿主可见行为只是日志减少。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U03-F10",
+      "file": "src/ai/toolTranscript.ts",
+      "line": 124,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "forceToolFree 选项无任何调用方与测试",
+      "evidence": "L124: `opts: { forceToolFree?: boolean } = {}`，L142: `if (!opts.forceToolFree && isCompleteImmediateToolRound(...))`；唯一调用方 DeepSeekTransport.ts:45 不传 opts；rg test 无 forceToolFree。",
+      "failureScenario": "死分支持续占维护面且未被测试守护；将来有人启用它时，“全部转文本”路径的 normalizedCount 计数与告警语义（DeepSeekTransport 把它报告为 incomplete tool transcript）不准确。",
+      "suggestedFix": "删除 opts 参数与分支（函数未公开导出，不改公开面）；若确有工具禁用场景需要，改由调用方显式命名的函数提供并补测试。",
+      "confidence": "high",
+      "scope": "local"
+    }
+  ],
+  "crossFileNotes": [
+    "deepseekToolCallCompat 与 registry/ModelQuirks.ts 的 TEXT_COMPAT_CALL_ID_PREFIX 是同一个字面量的两份定义（'call_deepseek_compat_'）；建议兼容桥直接引用 ModelQuirks 的常量，避免前缀漂移后 AgentRuntime.textCompat 来源标注失效。",
+    "toolTranscript 与 deepseekToolCallCompat 都只被 DeepSeekTransport 使用，放在 src/ai 根目录而非 src/ai/transport/，与其它 SDK 投影文件（sdkProtocol/sdkContinuation/sdkContext）的分组不一致；可在下一次结构调整时迁入 transport/（内部路径，不涉公开面）。",
+    "toolTranscript 的文件头说明 OpenAI-compatible API 都需要该不变量，但只有 DeepSeekTransport 调用它；OpenAiTransport（openai/ollama chat 风格）依赖 ContextWindow 的原子轮次边界（ContextWindow.ts:714）保证配对。两者的防线不对称，若 ContextWindow 之外出现切片调用方会在 OpenAI 路径直接 400；建议在 U-transport 单元一并判定是否统一。",
+    "LLMGateway.#emitUsage 与 AiProvider._emitTokenUsage 重复实现了 total===0 过滤与 observeSafely 隔离，Gateway 的 onUsage 又桥接到 _emitTokenUsage，形成双层观察；可保留一层（Gateway 负责过滤，AiProvider 只转发），属于 AiProvider 单元的收敛点。",
+    "LLMGateway.chatStructured 与 AiProvider.chatWithStructuredOutput、LLMTransport.chatStructured 三处各自实现“准备校验器 → chat(json) → schema 解析/extractJSON”，且 Transport 版本无 schema 时用 JSON.parse 而非 extractJSON，三者容错策略不一致；生产路径只走 Gateway 版本，Transport.chatStructured 仅测试使用，可在公开面收窄（待决事项②）时一并处理。",
+    "Gateway embed 不校验每批返回条数，依赖各 Transport 自检（DeepSeek/OpenAI/Google 均已校验）；LLMTransport 基类 embed 返回 [] 时 Gateway 会对 N 条输入返回 [] 而不报错，目前只靠 ClaudeProvider 覆写 embed 规避。若将来有第三方 Transport 或直接 Gateway 调用方，需要在 Gateway 层补 `vectors.length === batch.length` 断言。",
+    "errors.ts 的 createLlmAbortError 被 LLMTransport 代理缓存清空路径用作“资源取消”信号（非调用方取消），在 ReliabilityController/probe/AiProvider._gatewayEmbed 中会被 throwIfLlmCancelled 当作调用方取消穿透；该路径目前只在 __testingProxyDispatcherCache.clear 中可达，属测试专用，但语义混用值得在 transport 单元记录。"
+  ]
+}

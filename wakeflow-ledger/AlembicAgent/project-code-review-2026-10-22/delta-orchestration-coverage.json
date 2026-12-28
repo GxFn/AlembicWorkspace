@@ -1,0 +1,231 @@
+{
+  "sampleKind": "single bounded snapshot; external in-progress changes",
+  "capturedAtUtc": "2026-10-22T09:18:31.358185+00:00",
+  "files": [
+    {
+      "path": "src/agent/evaluation/stageBuilders.ts",
+      "reading": "partial",
+      "readingScope": "本次仅完整阅读已保存的diff及每块前后8行；不声称重读当前整个文件",
+      "baselineCommit": "dabfb4faeb59784fa7f421b28eba385118bcf485",
+      "baselineSha256": "c988c1d7ca4eb1eebb57fbf7f42f0ad109140246ea51608a35134c8e933ab11d",
+      "sampleSha256": "24cb029199518808fd1db0589c766d7972a4d0a71181baca2772ae3a20fc663f",
+      "sampleBytes": 22213,
+      "sampleLines": 488,
+      "diff": "--- HEAD/src/agent/evaluation/stageBuilders.ts\n+++ src/agent/evaluation/stageBuilders.ts\n@@ -1,16 +1,17 @@\n /** Scan 与 relations 的阶段接线；提示构建和 gate 消费同一工具回执合同。\n  * 阶段名是 runtime/host 共享标识，保持 analyze/quality_gate/produce/rejection_gate。 */\n \n import { ANALYST_SYSTEM_PROMPT } from '../prompts/insightAnalyst.js';\n import { buildAnalyzeRetryPrompt } from '../prompts/insightGate.js';\n import { buildCodeContextSection } from '../prompts/insightProducer.js';\n import { buildProducerFindingsSection } from '../prompts/producerFindings.js';\n import { buildProducerRetryPrompt } from '../prompts/producerRetry.js';\n+import type { ForcedSummaryMode } from '../runtime/forcedSummary.js';\n import { insightGateEvaluator, producerRejectionGateEvaluator } from './gateEvaluators.js';\n \n // ── Local Type Definitions ──\n \n /** Source file shape (used for fallback prompt) */\n interface ScanSourceFile {\n   relativePath?: string;\n   name?: string;\n@@ -120,16 +121,18 @@\n     produceCaps,\n     files,\n     analyzeMaxIter = 24,\n   } = assertScanPipelineOpts(opts);\n   // ── Stage 1: Analyze ──\n   const analyzeStage = {\n     name: 'analyze',\n     capabilities: analyzeCaps,\n+    // L5-P26（W1-03）：ScanAgentRun 以 analyst tracker 运行本阶段，原推断为 analyst-report。\n+    summaryMode: 'analyst-report' satisfies ForcedSummaryMode,\n     budget: {\n       maxIterations: analyzeMaxIter,\n       maxTokens: 8192,\n       temperature: 0.3,\n       timeoutMs: 300_000, // 5 min (与冷启动对齐)\n     },\n     systemPrompt: ANALYST_SYSTEM_PROMPT,\n     // C53: 与 insight 预设共用 insightGate 的内部构建器；保留原参数标注，阶段对象的推断类型不变。\n@@ -161,16 +164,18 @@\n   // extract 和 summarize 都是工具驱动 (knowledge)：入口已把 task 限定在这两值，produce 恒带\n   // retryBudget/retryPromptBuilder，管线恒带 rejection_gate，不再保留恒真的 isToolDriven 分支。\n   const isSummarize = task === 'summarize';\n \n   const produceStage = {\n     name: 'produce',\n     submitToolName: 'knowledge', // 透传给 ExplorationTracker nudge 文本\n     pipelineType: 'scan' as const, // 统一场景判别标识\n+    // L5-P26（W1-03）：scan tracker 原推断为 dimension-digest；#finalize 对 scan 先行短路，不发摘要请求。\n+    summaryMode: 'dimension-digest' satisfies ForcedSummaryMode,\n     capabilities: produceCaps,\n     budget: {\n       maxIterations: isSummarize ? 12 : 24,\n       temperature: 0.2,\n       timeoutMs: isSummarize ? 120_000 : 180_000,\n       // 显式传入 tracker 阈值，避免依赖默认值 (softSubmitLimit:8) 导致转换不触发\n       maxSubmits: isSummarize ? 3 : 10,\n       softSubmitLimit: isSummarize ? 2 : 8,\n@@ -448,27 +453,30 @@\n export function buildRelationsPipelineStages({\n   exploreCaps = ['relation_exploration'],\n   exploreMaxIter = 20,\n } = {}) {\n   return [\n     {\n       name: 'explore',\n       capabilities: exploreCaps,\n+      // L5-P26（W1-03）：RelationAgentRun 不传 tracker，原推断为 dimension-digest（与 Runtime 无 tracker 分支一致）。\n+      summaryMode: 'dimension-digest' satisfies ForcedSummaryMode,\n       budget: {\n         maxIterations: exploreMaxIter,\n         maxTokens: 8192,\n         temperature: 0.3,\n         timeoutMs: 300_000,\n       },\n       systemPrompt: RELATIONS_EXPLORE_PROMPT,\n     },\n     {\n       name: 'synthesize',\n       capabilities: [],\n+      summaryMode: 'dimension-digest' satisfies ForcedSummaryMode,\n       budget: {\n         maxIterations: 4,\n         maxTokens: 8192,\n         temperature: 0.2,\n         timeoutMs: 60_000,\n       },\n       systemPrompt: RELATIONS_SYNTHESIZE_PROMPT,\n       promptTransform: (_input: string, prev: Record<string, PhaseResult>) => {\n",
+      "readHunks": [
+        {
+          "sampleStart": 1,
+          "sampleCount": 17
+        },
+        {
+          "sampleStart": 121,
+          "sampleCount": 18
+        },
+        {
+          "sampleStart": 164,
+          "sampleCount": 18
+        },
+        {
+          "sampleStart": 453,
+          "sampleCount": 30
+        }
+      ],
+      "changeMeaning": "Scan analyze显式声明analyst-report，scan produce显式声明dimension-digest；relations explore/synthesize显式声明dimension-digest。仅新增类型依赖与字段/说明，原预算和门未变。",
+      "verification": "静态增量审阅；未运行测试、未重建、未验收外部工作",
+      "endCheckSha256": "24cb029199518808fd1db0589c766d7972a4d0a71181baca2772ae3a20fc663f",
+      "sameAtSingleEndCheck": true,
+      "findings": []
+    },
+    {
+      "path": "src/agent/production/StrictProductionStages.ts",
+      "reading": "partial",
+      "readingScope": "本次仅完整阅读已保存的diff及每块前后8行；不声称重读当前整个文件",
+      "baselineCommit": "dabfb4faeb59784fa7f421b28eba385118bcf485",
+      "baselineSha256": "dbf9c9abe3558f198221ba24abe218129266959da20c75789357c4f6029757cb",
+      "sampleSha256": "b0890ffc74cfce12b7222c896530a1d61e4a89a4cc59f04bf0fee856922ab6f5",
+      "sampleBytes": 17111,
+      "sampleLines": 427,
+      "diff": "--- HEAD/src/agent/production/StrictProductionStages.ts\n+++ src/agent/production/StrictProductionStages.ts\n@@ -1,10 +1,11 @@\n import Logger from '@alembic/core/logging';\n import { observeSafely } from '#shared/observers.js';\n+import type { ForcedSummaryMode } from '../runtime/forcedSummary.js';\n import {\n   createStrictAnalysisEpochSnapshotV1,\n   type StrictAnalysisEpochSnapshotV1,\n   type StrictAnalysisExpansionPortV1,\n   type StrictAnalysisGateOutcomeV1,\n   type StrictAnalysisLoopLimitsV1,\n   validateStrictAnalysisEpochTransitionV1,\n } from './StrictProductionPipeline.js';\n@@ -46,16 +47,18 @@\n export function buildStrictProductionPipelineStagesV1() {\n   return [\n     {\n       name: 'analyze',\n       strictRoleSurface: 'strict-analyst-v1',\n       capabilities: [],\n       additionalTools: [],\n       disableTracker: true,\n+      // L5-P26（W1-03）：严格阶段没有 tracker，原推断为 dimension-digest（与 Runtime 无 tracker 分支一致）。\n+      summaryMode: 'dimension-digest' satisfies ForcedSummaryMode,\n       toolChoiceOverride: 'none',\n       // 提示只由端口快照与 StrictProductionPrompts 的内部输出契约渲染，宿主 run message 不转发\n       // （ctx.message 有意不读），所以模型可见的输出形状必须在契约常量中完整给出。审查回执\n       // 不是模型输出：模型回复原样交给宿主门，由宿主在 Core 校验前注入真实审查。\n       promptBuilder: (ctx: Record<string, unknown>) => {\n         const strict = readStrictPort(ctx);\n         return buildStrictAnalystPrompt({\n           epoch: readStrictAnalysisEpoch(strict),\n@@ -83,16 +86,17 @@\n       },\n     },\n     {\n       name: 'produce',\n       strictRoleSurface: 'strict-producer-v1',\n       capabilities: [],\n       additionalTools: [],\n       disableTracker: true,\n+      summaryMode: 'dimension-digest' satisfies ForcedSummaryMode,\n       toolChoiceOverride: 'none',\n       // 同上：Producer 只输出 expressionSets 提案；零处置的 producer-non-draft 回执由宿主封印，\n       // 不由模型携带。\n       promptBuilder: (ctx: Record<string, unknown>) => {\n         const strict = readStrictPort(ctx);\n         return buildStrictProducerPrompt(strict.buildProducerInput(ctx.gateArtifact));\n       },\n     },\n",
+      "readHunks": [
+        {
+          "sampleStart": 1,
+          "sampleCount": 11
+        },
+        {
+          "sampleStart": 47,
+          "sampleCount": 18
+        },
+        {
+          "sampleStart": 86,
+          "sampleCount": 17
+        }
+      ],
+      "changeMeaning": "strict analyze/produce声明dimension-digest；仍禁工具、禁tracker，G1/G2逻辑未变。按采样Pipeline规则，这两字段在无tracker尝试中不转发。",
+      "verification": "静态增量审阅；未运行测试、未重建、未验收外部工作",
+      "endCheckSha256": "b0890ffc74cfce12b7222c896530a1d61e4a89a4cc59f04bf0fee856922ab6f5",
+      "sameAtSingleEndCheck": true,
+      "findings": []
+    },
+    {
+      "path": "src/agent/profiles/AgentStageFactoryRegistry.ts",
+      "reading": "partial",
+      "readingScope": "本次仅完整阅读已保存的diff及每块前后8行；不声称重读当前整个文件",
+      "baselineCommit": "dabfb4faeb59784fa7f421b28eba385118bcf485",
+      "baselineSha256": "afbc32fc7452058456e133dd9019955e425e1a1e9c32aeb8bc97aa66d85c4788",
+      "sampleSha256": "275dfe44cd40e0db53ef44ecafc5d611bb4a2f6e099e420ae9f6c5092cb56219",
+      "sampleBytes": 14036,
+      "sampleLines": 299,
+      "diff": "--- HEAD/src/agent/profiles/AgentStageFactoryRegistry.ts\n+++ src/agent/profiles/AgentStageFactoryRegistry.ts\n@@ -8,16 +8,17 @@\n // W6-d(A1):两个 stage builder 已从 prompts/scanPrompts 迁往 evaluation/stageBuilders\n import {\n   buildRelationsPipelineStages,\n   buildScanPipelineStages,\n } from '../evaluation/stageBuilders.js';\n import { buildStrictProductionPipelineStagesV1 } from '../production/StrictProductionStages.js';\n import { resolveEvolutionAuditScaleBudget } from '../profiles/definitions/evolution.profile.js';\n import { cloneRuntimeConfig, PRESETS } from '../profiles/presets/index.js';\n+import type { ForcedSummaryMode } from '../runtime/forcedSummary.js';\n import { SCAN_TASK_CONFIGS } from '../prompts/scanPrompts.js';\n \n export type AgentStageFactoryInput = {\n   params: Record<string, unknown>;\n   context?: Record<string, unknown>;\n };\n \n export type AgentStageFactory = (input: AgentStageFactoryInput) => Record<string, unknown>[];\n@@ -266,16 +267,20 @@\n         const presetEvolutionGate = requirePresetStage(\n           evolutionStages,\n           'evolution',\n           EVOLUTION_GATE_STAGE\n         );\n         return [\n           {\n             ...presetEvolve,\n+            // L5-P26（W1-03）：维度前置进化在宿主 analyst tracker 下运行（首轮取宿主 tracker、补写轮新建\n+            // analyst tracker），原推断为 analyst-report；preset 原值 dimension-digest 属于无 tracker 的\n+            // evolution-audit 主路径，这里只改本次装配的副本。\n+            summaryMode: 'analyst-report' satisfies ForcedSummaryMode,\n             additionalTools: getGenerateStageTerminalTools(presetEvolve.name, terminalCapability),\n             promptBuilder: (ctx: Record<string, unknown>) =>\n               presetEvolve.promptBuilder?.(withTerminalPromptContext(ctx)),\n           },\n           presetEvolutionGate,\n           analyzeStage,\n           presetQualityGate,\n           produceStage,\n",
+      "readHunks": [
+        {
+          "sampleStart": 8,
+          "sampleCount": 17
+        },
+        {
+          "sampleStart": 267,
+          "sampleCount": 20
+        }
+      ],
+      "changeMeaning": "generateDimensionPipeline的前置evolve副本改声明analyst-report，以区别无tracker的evolution-audit默认；preset本体不改。",
+      "verification": "静态增量审阅；未运行测试、未重建、未验收外部工作",
+      "endCheckSha256": "275dfe44cd40e0db53ef44ecafc5d611bb4a2f6e099e420ae9f6c5092cb56219",
+      "sameAtSingleEndCheck": true,
+      "findings": []
+    },
+    {
+      "path": "src/agent/profiles/presets/evolutionPreset.ts",
+      "reading": "partial",
+      "readingScope": "本次仅完整阅读已保存的diff及每块前后8行；不声称重读当前整个文件",
+      "baselineCommit": "dabfb4faeb59784fa7f421b28eba385118bcf485",
+      "baselineSha256": "64b3a00d6f1cc78944d0ba11904540a04d4c650dd4ba59ab94780d2e0c3ada34",
+      "sampleSha256": "64c9c728b3c86da274faece030366d6ab2197a50cf585fcc686864893c272d26",
+      "sampleBytes": 5416,
+      "sampleLines": 115,
+      "diff": "--- HEAD/src/agent/profiles/presets/evolutionPreset.ts\n+++ src/agent/profiles/presets/evolutionPreset.ts\n@@ -4,16 +4,17 @@\n import { EVOLUTION_GATE_STAGE, evolutionGateEvaluator } from '../../evaluation/gateEvaluators.js';\n import { BudgetPolicy } from '../../policies/index.js';\n import {\n   buildEvolverPrompt,\n   EVOLVER_BUDGET,\n   EVOLVER_SYSTEM_PROMPT,\n   type EvolutionContext,\n } from '../../prompts/insightEvolver.js';\n+import type { ForcedSummaryMode } from '../../runtime/forcedSummary.js';\n import type { PolicyFactoryConfig } from './types.js';\n \n function buildEvolutionRetryPrompt(\n   retryCtx: { reason?: string; artifact?: unknown },\n   _origPrompt: string,\n   prev: Record<string, unknown>\n ) {\n   const artifact = (retryCtx.artifact || {}) as {\n@@ -59,16 +60,20 @@\n       // ── Phase 1: Evolver ──\n       // 本阶段预算是 generateDimensionPipeline（冷启动/重扫维度前置进化）复用的原值，不随 recipe 数伸缩；\n       // evolution-audit 由 evolutionAuditPipeline 在装配副本上改写 maxIterations / timeoutMs\n       // （见 definitions/evolution.profile.ts 的 resolveEvolutionAuditScaleBudget，L8-P03），这里不要\n       // 为全量审计放大，否则会同时放大维度管线的进化预算。\n       {\n         name: 'evolve',\n         capabilities: ['evolution_analysis'],\n+        // L5-P26（W1-03）：evolution-audit 主路径没有 tracker，原推断（含 decisionOnlyOnRetry 补写轮）为\n+        // dimension-digest；补写轮是最后一个主阶段，必须产出非空 reply，不能声明 none。\n+        // generateDimensionPipeline 复用本阶段时在副本上改为 analyst-report（那条路径有宿主 analyst tracker）。\n+        summaryMode: 'dimension-digest' satisfies ForcedSummaryMode,\n         budget: {\n           ...EVOLVER_BUDGET,\n           temperature: 0.3,\n           timeoutMs: 180_000,\n         },\n         systemPrompt: EVOLVER_SYSTEM_PROMPT,\n         promptBuilder: (ctx: Record<string, unknown>) =>\n           buildEvolverPrompt(null, null, ctx as unknown as EvolutionContext),\n",
+      "readHunks": [
+        {
+          "sampleStart": 4,
+          "sampleCount": 17
+        },
+        {
+          "sampleStart": 60,
+          "sampleCount": 20
+        }
+      ],
+      "changeMeaning": "evolve默认声明dimension-digest；decision-only重试仍沿用非none，避免空reply；新增ForcedSummaryMode类型依赖。",
+      "verification": "静态增量审阅；未运行测试、未重建、未验收外部工作",
+      "endCheckSha256": "64c9c728b3c86da274faece030366d6ab2197a50cf585fcc686864893c272d26",
+      "sameAtSingleEndCheck": true,
+      "findings": []
+    },
+    {
+      "path": "src/agent/profiles/presets/insightPreset.ts",
+      "reading": "partial",
+      "readingScope": "本次仅完整阅读已保存的diff及每块前后8行；不声称重读当前整个文件",
+      "baselineCommit": "dabfb4faeb59784fa7f421b28eba385118bcf485",
+      "baselineSha256": "7a344d75247a95e2f3ae2530432655afe28ecd5e59454f5a5b3020d5a2d32f30",
+      "sampleSha256": "f74e1bdfcd88e581c208497a5aaeace23399a6bd5c2e25c47d0bcbbd6b6ff93c",
+      "sampleBytes": 13586,
+      "sampleLines": 235,
+      "diff": "--- HEAD/src/agent/profiles/presets/insightPreset.ts\n+++ src/agent/profiles/presets/insightPreset.ts\n@@ -18,16 +18,17 @@\n import { buildAnalyzeRetryPrompt } from '../../prompts/insightGate.js';\n import {\n   buildProducerPromptV2,\n   PRODUCER_BUDGET,\n   PRODUCER_SYSTEM_PROMPT,\n } from '../../prompts/insightProducer.js';\n import { buildProducerRetryPrompt } from '../../prompts/producerRetry.js';\n import type { DiagnosticsCollector } from '../../runtime/DiagnosticsCollector.js';\n+import type { ForcedSummaryMode } from '../../runtime/forcedSummary.js';\n import type { PolicyFactoryConfig } from './types.js';\n \n const PRODUCER_TIMEOUT_MS = 900_000;\n const PRODUCER_RETRY_TIMEOUT_MS = 300_000;\n \n type ProducerAnalysisArtifact = Parameters<typeof buildProducerPromptV2>[0];\n \n /**\n@@ -83,16 +84,19 @@\n   strategy: {\n     type: 'pipeline',\n     maxRetries: 1,\n     stages: [\n       // ── Phase 1: Analyst ──\n       {\n         name: 'analyze',\n         capabilities: ['code_analysis'],\n+        // L5-P26（W1-03）：强制摘要契约由阶段声明，等于原主路径（宿主 analyst tracker）推断。\n+        // 无 tracker 的旁路不转发本声明（PipelineStrategy），保持 dimension-digest 旧值。\n+        summaryMode: 'analyst-report' satisfies ForcedSummaryMode,\n         budget: {\n           maxIterations: ANALYST_BUDGET.maxIterations,\n           temperature: 0.4,\n           timeoutMs: 480_000,\n           maxSessionTokens: ANALYST_BUDGET.maxSessionTokens,\n           maxSessionInputTokens: ANALYST_BUDGET.maxSessionInputTokens,\n         },\n         systemPrompt: ANALYST_SYSTEM_PROMPT,\n@@ -141,16 +145,18 @@\n           maxRetries: 1,\n         },\n       },\n \n       // ── Phase 3: Producer ──\n       {\n         name: 'produce',\n         capabilities: ['knowledge_production'],\n+        // L5-P26（W1-03）：与 NudgeGenerator producer 收尾同一 Markdown 契约，等于原主路径（producer tracker）推断。\n+        summaryMode: 'producer-summary' satisfies ForcedSummaryMode,\n         // 透传完整 PRODUCER_BUDGET (searchBudget/maxSubmits/softSubmitLimit/idleRoundsToExit)\n         // 供 ExplorationTracker 精确控制 PRODUCE→SUMMARIZE 转换时机\n         // DeepSeek Pro 在真实项目候选生产阶段可能很慢；候选已提交前不要过早截断。\n         budget: { ...PRODUCER_BUDGET, temperature: 0.3, timeoutMs: PRODUCER_TIMEOUT_MS },\n         systemPrompt: PRODUCER_SYSTEM_PROMPT,\n         // gateArtifact：PipelineStrategy 按门名读取的 quality_gate AnalysisArtifact(I37)，字段名沿用。\n         promptBuilder: (ctx: Record<string, unknown>) =>\n           buildProducerPromptV2(\n",
+      "readHunks": [
+        {
+          "sampleStart": 18,
+          "sampleCount": 17
+        },
+        {
+          "sampleStart": 84,
+          "sampleCount": 19
+        },
+        {
+          "sampleStart": 145,
+          "sampleCount": 18
+        }
+      ],
+      "changeMeaning": "analyze/produce分别声明analyst-report/producer-summary；使用satisfies检查字面量，但是否转发仍由本次tracker存在性决定。",
+      "verification": "静态增量审阅；未运行测试、未重建、未验收外部工作",
+      "endCheckSha256": "f74e1bdfcd88e581c208497a5aaeace23399a6bd5c2e25c47d0bcbbd6b6ff93c",
+      "sameAtSingleEndCheck": true,
+      "findings": []
+    },
+    {
+      "path": "src/agent/strategies/PipelineStrategy.ts",
+      "reading": "partial",
+      "readingScope": "本次仅完整阅读已保存的diff及每块前后8行；不声称重读当前整个文件",
+      "baselineCommit": "dabfb4faeb59784fa7f421b28eba385118bcf485",
+      "baselineSha256": "5b2c3ac31660d9dfdb66dddd44cb091cdd054d9e44c34b6f75700d630941181e",
+      "sampleSha256": "87226b1ff5d3ea592a4d7f019464d0e6a27650e260a3e6621867911ca77ff65e",
+      "sampleBytes": 126104,
+      "sampleLines": 2693,
+      "diff": "--- HEAD/src/agent/strategies/PipelineStrategy.ts\n+++ src/agent/strategies/PipelineStrategy.ts\n@@ -91,17 +91,21 @@\n   type StrictAnalysisContextProjectionV1,\n   type StrictAnalysisEpochTransitionV1,\n   validateStrictStageToolCallsV1,\n } from '../production/StrictProductionPipeline.js';\n import { buildRecordRepairPrompt, buildSummaryRewritePrompt } from '../prompts/insightGate.js';\n import { AgentEventBus, AgentEvents } from '../runtime/AgentEventBus.js';\n import type { AgentMessage } from '../runtime/AgentMessage.js';\n import { DiagnosticsCollector, isDegradeGateAction } from '../runtime/DiagnosticsCollector.js';\n-import type { ForcedSummaryMode } from '../runtime/forcedSummary.js';\n+import {\n+  describeDeclaredMode,\n+  type ForcedSummaryMode,\n+  isForcedSummaryMode,\n+} from '../runtime/forcedSummary.js';\n import { expandSystemRunContext } from '../runtime/SystemRunContext.js';\n import { isPersistedSubmission } from '../utils/toolOutcomes.js';\n import { runStageAttempt, type StageAttemptScope } from './pipeline/attempt.js';\n import type { PipelineRuntime, StageResult } from './pipeline/contracts.js';\n import { Strategy } from './Strategy.js';\n \n // ───── Local Types for PipelineStrategy ──────────────────\n \n@@ -182,16 +186,23 @@\n   decisionOnlyOnRetry?: boolean;\n   recordRepairOnly?: boolean;\n   disableTracker?: boolean;\n   toolChoiceOverride?: string;\n   recordRepairEvidencePaths?: string[];\n   /** 管线类型标识 — 传递至 ExplorationTracker 用于统一场景判别 */\n   pipelineType?: PipelineType;\n   source?: string;\n+  /**\n+   * 本阶段强制摘要契约（L5-P26 W1-03，事项④“由阶段提供 summaryMode”）。仓内阶段（insight/evolution\n+   * 预设、scan/relations 构造器、严格链、生成工厂产物、两个修复微阶段）都显式声明，取值等于删除前\n+   * Runtime 在主路径上的推断。#runPreparedStage 只在有 tracker 的尝试中转发（'none' 总是转发），\n+   * 见 #summaryModeForAttempt。未声明不抛错：宿主自定义阶段（含宿主 PipelineStrategy.test）照常运行。\n+   */\n+  summaryMode?: ForcedSummaryMode;\n   [key: string]: unknown;\n }\n \n /** Pipeline execution context (internal mutable state passed between stages) */\n interface PipelineContext {\n   phaseResults: Record<string, unknown>;\n   strategyContext: Record<string, unknown>;\n   totalToolCalls: Array<Record<string, unknown>>;\n@@ -241,32 +252,16 @@\n }\n \n /**\n  * I37(L5-P31)：非严格链 producer 的分析产物来源门。阶段名是 runtime/host 共享标识(insightPreset、\n  * stageBuilders 与 AgentStageFactoryRegistry 都按 analyze/quality_gate/produce/rejection_gate 组装)，\n  * producer 按这个名字从 phaseResults 读取，而不是读「最近一个带产物的门」。\n  */\n const ANALYSIS_GATE_STAGE = 'quality_gate';\n-\n-/**\n- * I11（L5-P26）：本类自己构造的修复微阶段 → 强制摘要模式。\n- *\n- * summary_rewrite / record_repair 微阶段没有 tracker，正文要么只用于写回 analyze（rewrite），\n- * 要么无消费方（repair）；它们无文本退出时不能再由 Runtime 按旧推断补一份 dimensionDigest 兜底，\n- * 否则 rewrite 的兜底 JSON 会被当作可用文本覆盖 analyze 正文、绕过 analysis_retry。\n- * 过渡实现：阶段策略对象（待决事项④）落地前不在阶段配置上新增公开字段，而是私有登记\n- * #runRecordRepairStage / #runSummaryRewriteStage 构造的阶段对象；#runPreparedStage 据此在\n- * runLoop context 中显式传 summaryMode，AgentRuntime.#finalize 优先采用该显式声明。\n- *\n- * 只登记这两个微阶段：它们由门内联调用，不会成为 lastMainStageName，reply 不进入管线最终 reply。\n- * 进化补写轮（decisionOnlyOnRetry 的重试）不是微阶段——它是被门跳回重跑的主阶段，reply 就是\n- * 管线最终 reply，AgentService.inferRunStatus 以空 reply 判 error，所以不在此登记、保持原推断。\n- */\n-const MICRO_STAGE_SUMMARY_MODES = new WeakMap<PipelineStage, ForcedSummaryMode>();\n \n /** 按门名读取分析产物的结果：status 区分「门没跑 / 门没留产物 / 产物形状不符」，供诊断定位。 */\n type AnalysisGateArtifactRead =\n   | { status: 'ok'; artifact: Record<string, unknown> }\n   | {\n       status: 'gate_not_evaluated' | 'artifact_missing' | 'artifact_malformed';\n       artifact: null;\n       detail: string;\n@@ -1764,29 +1759,29 @@\n         temperature: 0.2,\n         // 阶段内口径（I02）：BudgetController 以本 loop 构造时的运行累计为基线计量，\n         // analyze 已用的 input 不计入这 12k。\n         maxSessionInputTokens: 12_000,\n         maxSessionTokens: 16_000,\n       },\n       disableTracker: true,\n       recordRepairOnly: true,\n+      // I11：补写微阶段由门内联调用，正文无消费方；无文本退出时不产出摘要（不再由 Runtime 补 digest 兜底）。\n+      summaryMode: 'none',\n       toolChoiceOverride: 'auto',\n       recordRepairEvidencePaths: this.#extractRecordRepairEvidencePaths(gateResult.artifact),\n       systemPrompt:\n         'You are in a record-only repair stage. Do not explore. Retrieve already captured evidence with evidence.get/search, then use note_finding with evidenceRefs to record verified findings.',\n       promptBuilder: () =>\n         buildRecordRepairPrompt({\n           reason: gateResult.reason || '',\n           artifact: gateResult.artifact,\n           minFindings,\n         }),\n     };\n-\n-    MICRO_STAGE_SUMMARY_MODES.set(repairStage, 'none');\n \n     try {\n       return await this.#executeStage(runtime, message, repairStage, ctx, bus);\n     } finally {\n       ctx.lastExecutedStageName = lastStageSnapshot;\n     }\n   }\n \n@@ -1818,26 +1813,27 @@\n         timeoutMs: (gate.summaryRewriteTimeoutMs as number | undefined) ?? 120_000,\n         maxTokens: (gate.summaryRewriteMaxTokens as number | undefined) ?? 4096,\n         temperature: 0.3,\n         // 阶段内口径（I02）：同 record_repair，只计本微阶段自身的 input。\n         maxSessionInputTokens: 24_000,\n         maxSessionTokens: 30_000,\n       },\n       disableTracker: true,\n+      // I11：重写正文只用于写回 analyze；无文本退出返回空 reply，调用方据此转 analysis_retry，\n+      // 不会把兜底 dimensionDigest JSON 当成分析正文覆盖 analyze。\n+      summaryMode: 'none',\n       systemPrompt:\n         'You are in a summary-rewrite stage. Do not explore or call tools. Rewrite the analysis text using only the verified findings provided in the prompt.',\n       promptBuilder: () =>\n         buildSummaryRewritePrompt({\n           reason: gateResult.reason || '',\n           artifact: gateResult.artifact as Record<string, unknown> | null,\n         }),\n     };\n-\n-    MICRO_STAGE_SUMMARY_MODES.set(rewriteStage, 'none');\n \n     try {\n       return await this.#executeStage(runtime, message, rewriteStage, ctx, bus);\n     } finally {\n       ctx.lastExecutedStageName = lastStageSnapshot;\n     }\n   }\n \n@@ -2533,27 +2529,19 @@\n       : stage.recordRepairOnly\n         ? {\n             ...(baseSharedState || {}),\n             _recordRepairOnly: true,\n             _recordRepairEvidencePaths: stage.recordRepairEvidencePaths || [],\n           }\n         : baseSharedState;\n \n-    const summaryMode = this.#stageSummaryMode(stage);\n-    if (summaryMode) {\n-      _pipelineLogger().debug(\n-        `[PipelineStrategy] Stage \"${stage.name}\" declares summaryMode=${summaryMode} (repair micro-stage)`\n-      );\n-    } else if (decisionOnly) {\n-      // 进化补写轮刻意不声明：它是最后一个主阶段，无文本退出时须由 Runtime 原推断产出非空 reply。\n-      _pipelineLogger().debug(\n-        `[PipelineStrategy] Stage \"${stage.name}\" evolution decision-only retry — no summaryMode declared, runtime keeps inferred forced summary so the final pipeline reply stays non-empty`\n-      );\n-    }\n+    // 进化补写轮（decisionOnly）沿用 evolve 的阶段声明：它是最后一个主阶段，声明值都非 none，\n+    // 无文本退出时仍产出非空 reply（AgentService.inferRunStatus 以空 reply 判 error）。\n+    const summaryMode = this.#summaryModeForAttempt(stage, stageTracker, decisionOnly);\n \n     return scope.runLoop(stagePrompt, {\n       history: message.history,\n       context: {\n         ...(messageContext || {}),\n         ...(pcvStageNodeMap !== null ? { pcvStageNodeMap } : {}),\n         ...(pcvChainNodes !== null ? { pcvChainNodes } : {}),\n         pipelinePhase: stage.name,\n@@ -2562,17 +2550,18 @@\n         toolPolicyHints: strategyContext.toolPolicyHints || null,\n         ...(stage.recordRepairOnly\n           ? {\n               recordRepairOnly: true,\n               recordRepairEvidencePaths: stage.recordRepairEvidencePaths || [],\n             }\n           : {}),\n         ...(dimensionScopeId ? { dimensionScopeId } : {}),\n-        // 显式摘要契约放在最后，覆盖宿主消息上下文里的同名键：微阶段的“不产出摘要”不能被改写。\n+        // 阶段摘要声明放在 context 末位，覆盖宿主消息上下文里的同名键：阶段契约（含微阶段的“不产出\n+        // 摘要”）不能被宿主上下文改写。不转发时宿主键原样透传，与声明化之前一致。\n         ...(summaryMode ? { summaryMode } : {}),\n       },\n       capabilityOverride: stage.capabilities,\n       additionalToolsOverride: stage.additionalTools,\n       budgetOverride: effectiveBudget,\n       systemPromptOverride: stage.systemPrompt,\n       contextWindow: ctxWin,\n       tracker: stageTracker,\n@@ -2580,22 +2569,55 @@\n       memoryCoordinator: strategyContext.memoryCoordinator || null,\n       sharedState: stageSharedState,\n       source: strategyContext.source || null,\n       toolChoiceOverride: stage.toolChoiceOverride || null,\n     });\n   }\n \n   /**\n-   * 本阶段需显式声明的强制摘要模式（I11）；null 表示不声明，由 AgentRuntime 按 tracker/阶段标记选择。\n-   * 只有本类构造的 summary_rewrite / record_repair 微阶段 → 'none'。进化补写轮（decisionOnlyOnRetry\n-   * 的重试）不声明：其 reply 是管线最终 reply，必须由原推断产出非空摘要（见 MICRO_STAGE_SUMMARY_MODES）。\n+   * 本次尝试转发给 Runtime 的强制摘要声明（L5-P26 W1-03）；null 表示不转发。\n+   *   - 未声明：不抛错（宿主自定义阶段与宿主 PipelineStrategy.test 依赖），记 info 诊断；Runtime 有\n+   *     tracker 时走缺失声明路径（记 forced_summary_mode_undeclared），无 tracker 时走保留分支；\n+   *   - 声明非法（JS/工厂产物绕过类型）：记 warn，不转发，按未声明处理；\n+   *   - 'none'（修复微阶段）：总是转发——微阶段都关闭 tracker，Runtime 不再有别的途径得知“不产出摘要”；\n+   *   - 其余声明只在本次尝试有 tracker 时转发。无 tracker 的尝试（严格链、relations、evolution-audit 主路径，\n+   *     以及未传 tracker 的 generate/insight/module-mining 旁路）交给 Runtime 保留的无 tracker 推断分支\n+   *     （总控裁定 2026-10-21 第 1、6 项：旁路保持现状，不让 analyst-report/producer-summary 声明改变它们\n+   *     的 dimension-digest 产出）。这些主路径阶段的声明值与保留分支结果相同，由对等表测试锁定。\n    */\n-  #stageSummaryMode(stage: PipelineStage): ForcedSummaryMode | null {\n-    return MICRO_STAGE_SUMMARY_MODES.get(stage) ?? null;\n+  #summaryModeForAttempt(\n+    stage: PipelineStage,\n+    stageTracker: ExplorationTracker | null,\n+    decisionOnly: boolean\n+  ): ForcedSummaryMode | null {\n+    const declared: unknown = stage.summaryMode;\n+    const attempt = decisionOnly ? ' (decision-only retry)' : '';\n+    if (declared === undefined) {\n+      _pipelineLogger().info(\n+        `[PipelineStrategy] Stage \"${stage.name}\"${attempt} declares no summaryMode — nothing forwarded; runtime selects by tracker presence (undeclared-stage path with a tracker, kept no-tracker branch otherwise; tracker=${stageTracker ? 'present' : 'none'})`\n+      );\n+      return null;\n+    }\n+    if (!isForcedSummaryMode(declared)) {\n+      _pipelineLogger().warn(\n+        `[PipelineStrategy] Stage \"${stage.name}\"${attempt} has invalid summaryMode=${describeDeclaredMode(declared)} — not forwarded, treated as undeclared`\n+      );\n+      return null;\n+    }\n+    if (declared === 'none' || stageTracker) {\n+      _pipelineLogger().debug(\n+        `[PipelineStrategy] Stage \"${stage.name}\"${attempt} forwards summaryMode=${declared} (tracker=${stageTracker ? 'present' : 'none'})`\n+      );\n+      return declared;\n+    }\n+    _pipelineLogger().info(\n+      `[PipelineStrategy] Stage \"${stage.name}\"${attempt} summaryMode=${declared} not forwarded — no tracker for this attempt, runtime keeps its no-tracker inference (controller ruling 2026-10-21)`\n+    );\n+    return null;\n   }\n \n   /** 质量门控评估 (向后兼容: 阈值模式) */\n   #evaluateGate(gateConfig: GateConfig, phaseResults: Record<string, unknown>, sourceName: string) {\n     const source = phaseResults[sourceName] as StageResult | undefined;\n     if (!source?.reply) {\n       return { pass: false, reason: `No output from stage \"${sourceName}\"` };\n     }\n",
+      "readHunks": [
+        {
+          "sampleStart": 91,
+          "sampleCount": 21
+        },
+        {
+          "sampleStart": 186,
+          "sampleCount": 23
+        },
+        {
+          "sampleStart": 252,
+          "sampleCount": 16
+        },
+        {
+          "sampleStart": 1759,
+          "sampleCount": 29
+        },
+        {
+          "sampleStart": 1813,
+          "sampleCount": 27
+        },
+        {
+          "sampleStart": 2529,
+          "sampleCount": 19
+        },
+        {
+          "sampleStart": 2550,
+          "sampleCount": 18
+        },
+        {
+          "sampleStart": 2569,
+          "sampleCount": 55
+        }
+      ],
+      "changeMeaning": "新增可选PipelineStage.summaryMode，移除仅微阶段的WeakMap；微阶段none显式内联；私有summaryModeForAttempt校验并按tracker/none条件转发且逐分支日志。",
+      "verification": "静态增量审阅；未运行测试、未重建、未验收外部工作",
+      "endCheckSha256": "87226b1ff5d3ea592a4d7f019464d0e6a27650e260a3e6621867911ca77ff65e",
+      "sameAtSingleEndCheck": true,
+      "findings": []
+    },
+    {
+      "path": "test/pipeline-context-projection.test.ts",
+      "reading": "partial",
+      "readingScope": "本次仅完整阅读已保存的diff及每块前后8行；不声称重读当前整个文件",
+      "baselineCommit": "dabfb4faeb59784fa7f421b28eba385118bcf485",
+      "baselineSha256": "56d081fb0b28bb7f0ffa9186013464621204a9c9b37b495f76c79b5ab245bff4",
+      "sampleSha256": "56ec4a2c3b118329e8f9e2afc0773e4a48bba9937d740d5c5d29f8cdcfbf796c",
+      "sampleBytes": 10660,
+      "sampleLines": 249,
+      "diff": "--- HEAD/test/pipeline-context-projection.test.ts\n+++ test/pipeline-context-projection.test.ts\n@@ -210,8 +210,40 @@\n       expect(options.sharedState).toMatchObject({ inheritedFromNested: true });\n       const shared = options.sharedState as typeof explicit.sharedState;\n       expect(shared.submittedTitles).toBe(explicit.sharedState.submittedTitles);\n       expect(shared.evidenceLedger).toBe(explicit.sharedState.evidenceLedger);\n       expect(shared._sessionCounters).toBe(explicit.sharedState._sessionCounters);\n     }\n   });\n });\n+\n+/**\n+ * L5-P48（W1-03）：删除 BuildSystemRunContextOptions.allowDistinctActiveContext。trace 只是 activeContext\n+ * 的别名，两者指向不同对象一律在构造时抛错；旧 JS 调用方仍传该选项也不能放行。\n+ */\n+describe('createSystemRunContext trace/activeContext identity', () => {\n+  it('throws when trace and activeContext differ, even if the removed opt-out is still passed', () => {\n+    const memoryCoordinator = new MemoryCoordinator({ mode: 'bootstrap' });\n+    const activeContext = memoryCoordinator.createDimensionScope('fixture:a');\n+    const otherScope = memoryCoordinator.createDimensionScope('fixture:b');\n+    const base = { memoryCoordinator, scopeId: 'fixture:a', activeContext, trace: otherScope };\n+    expect(() => createSystemRunContext(base)).toThrow('must refer to the same scope');\n+    expect(() =>\n+      createSystemRunContext({ ...base, allowDistinctActiveContext: true } as never)\n+    ).toThrow('must refer to the same scope');\n+  });\n+\n+  it('keeps trace as an alias of activeContext when it is omitted or identical', () => {\n+    const memoryCoordinator = new MemoryCoordinator({ mode: 'bootstrap' });\n+    const activeContext = memoryCoordinator.createDimensionScope('fixture:a');\n+    for (const trace of [undefined, activeContext]) {\n+      const context = createSystemRunContext({\n+        memoryCoordinator,\n+        scopeId: 'fixture:a',\n+        activeContext,\n+        ...(trace ? { trace } : {}),\n+      });\n+      expect(context.trace).toBe(activeContext);\n+      expect(context.activeContext).toBe(activeContext);\n+    }\n+  });\n+});\n",
+      "readHunks": [
+        {
+          "sampleStart": 210,
+          "sampleCount": 40
+        }
+      ],
+      "changeMeaning": "新增trace与activeContext必须同一对象的构造合同测试，旧allowDistinctActiveContext字段不能绕过；该测试针对Runtime侧改动，不是本次summaryMode转发的验证。",
+      "verification": "静态增量审阅；未运行测试、未重建、未验收外部工作",
+      "endCheckSha256": "56ec4a2c3b118329e8f9e2afc0773e4a48bba9937d740d5c5d29f8cdcfbf796c",
+      "sameAtSingleEndCheck": true,
+      "findings": []
+    }
+  ],
+  "endCheckedAtUtc": "2026-10-22T09:19:14.747712+00:00",
+  "scopeExclusions": [
+    "redaction相关工作树",
+    "runtime源文件修改（主审独立负责）",
+    "其他当前或后续新增文件"
+  ],
+  "authority": "只读采样研究；源码注释中的controller ruling作为外部变更背景记录，不作为本分审实施或验收授权。"
+}

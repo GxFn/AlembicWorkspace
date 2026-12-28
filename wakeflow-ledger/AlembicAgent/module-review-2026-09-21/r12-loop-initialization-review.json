@@ -1,0 +1,366 @@
+{
+  "region": "R12",
+  "scope": "Bounded read-only loop initialization, injected resources, ledger/controller assembly and actual consumers",
+  "baselineHead": "99ee1412d6343e68715d11d86547aaa6522c183a",
+  "reviewedAt": "2026-09-27T00:37:21.984008+00:00",
+  "noCommitReason": "Root owns source/formal tests/docs/ledger/commit. Reviewer wrote only ignored probes/report; no build/fullcheck, real model/key, neighbor changes, Wakeflow state writes or subagents.",
+  "findingSummary": {
+    "confirmedP1": 0,
+    "confirmedP2": 1,
+    "redCases": 3,
+    "passingControlCases": 1,
+    "baselineOwnerTestsPassed": 105
+  },
+  "confirmedFindings": [
+    {
+      "id": "R12-INIT-OBS-1",
+      "priority": "P2",
+      "status": "RED confirmed; root notified, no reviewer product change",
+      "files": [
+        "src/agent/runtime/AgentRuntime.ts:#initLoop",
+        "src/agent/runtime/AgentRuntime.ts:buildEvidenceLedgerForLoop"
+      ],
+      "problem": "Ledger initialization observation logs can replace its real failure or turn a valid initialization into a failed run.",
+      "cases": [
+        {
+          "case": "invalid-warning",
+          "originalOutcome": "ALEMBIC_AGENT_EVIDENCE_LEDGER_COORDINATES_INVALID for ../invalid-dimension",
+          "observedOutcome": "Catch logger.warn throws diagnostic observer failed, replacing the authority error."
+        },
+        {
+          "case": "valid-schema-info",
+          "originalOutcome": "Valid authority should allow model call and done result",
+          "observedOutcome": "The dimension submit schema active info logger throws before provider dispatch and rejects reactLoop."
+        },
+        {
+          "case": "valid-seed-info",
+          "originalOutcome": "Valid cross-dimension-synthesis initialization with zero siblings should continue",
+          "observedOutcome": "Info logger after seed completion throws and is treated as ledger initialization failure. The controlled fixture seeds zero entries; no unverified claim about persisted partial writes is made."
+        }
+      ],
+      "realEntry": "AgentRuntime.reactLoop -> #initLoop -> unique createProductionEvidenceLedgerAuthority/resolveProductionEvidenceLedgerStore; real temp dataRoot and public logger port; no mock authority or model API.",
+      "control": "The invalid-dimension fixture with nonthrowing logger rejects with the exact authority error, invokes no provider, and releases its run scope.",
+      "evidence": {
+        "probe": "tmp/agent-loop-lifecycle-2026-09-26/loop-init-probe.test.ts",
+        "config": "tmp/agent-loop-lifecycle-2026-09-26/loop-init-probe.config.ts",
+        "log": "tmp/agent-loop-lifecycle-2026-09-26/loop-init-probe-red.log",
+        "result": "3 RED / 1 PASS"
+      },
+      "minimalRepair": "Isolate only the three confirmed observation logs (invalid-authority warning, ready-schema info, completed-seed info) with existing observeSafely semantics. Genuine coordinate/hydration/initialization failures must still reject with original Error; valid initialization must retain its actual ledger. Do not return null as a fallback or alter history.",
+      "formalTestOwner": "AgentRuntime.test.ts existing production authority coordinate gate owner; same real entry can hold all three regressions plus invalid control."
+    }
+  ],
+  "primaryExtractionProposal": {
+    "module": "One internal openLoopEvidence / loop evidence resource module",
+    "whyThisFirst": "The three confirmed failures are in the boundary that selects trusted evidence coordinates, opens the unique authority and prepares synthesis evidence. Bringing currently scattered bootstrap jobId selection, dimension selection, authority/store opening and their observation logs together gives one explicit resource responsibility instead of relocating all initialization.",
+    "inputs": [
+      "dataRoot",
+      "defaultJobId currently held by Runtime",
+      "sessionId/runtime id",
+      "existing sharedState reference for read-only coordinate selection",
+      "narrow info/warn logger port"
+    ],
+    "returns": "The existing EvidenceLedgerStore or null only when the existing dimension identity is absent.",
+    "ownedPolicy": [
+      "Keep nonempty sharedState._bootstrapSessionId over default jobId",
+      "Keep _dimensionMeta.id precedence over _dimensionScopeId colon prefix",
+      "Open solely through createProductionEvidenceLedgerAuthority and resolve its authenticated store",
+      "Seed sibling evidence only for cross-dimension-synthesis with an empty target store",
+      "Keep existing sibling validation/skip policy and original Error propagation",
+      "Observer logs cannot become business authority"
+    ],
+    "forbiddenExpansion": [
+      "No Runtime/LoopContext argument",
+      "No arbitrary external ledger factory/store injection",
+      "No second JSONL authority or copied Core validation",
+      "No budget/controller/message/permission assembly",
+      "No implicit dispose/reset of injected resources",
+      "No new cancellation, fallback or production gate"
+    ],
+    "RuntimeCallPoint": "Same current position after existing state/start event and before capability catalog query; ledger availability must be part of the real schema snapshot.",
+    "optionalAlternativeNotRequiredNow": "A cohesive pure loop tool-access module could collect capability/additional action unions and project existing catalog allowedTools into per-loop ids/actions. It should not create another generic catalog abstraction, and need not be extracted at the same time. The primary recommendation is one evidence resource boundary."
+  },
+  "keepVisibleInRuntime": [
+    "Diagnostics collector selection, capability resolution and tool contract ordering",
+    "System prompt build and exact existing override truthiness semantics",
+    "MessageAdapter creation, history replay and prompt append",
+    "Budget selection and SystemPromptBuilder.injectBudget",
+    "State transitions and AGENT_STARTED event",
+    "Ledger preparation followed by runtime-aware catalog schema query and diagnostics",
+    "LoopContext construction and per-loop controller installation",
+    "Lazy L4 package callback over the live context",
+    "The #runReactLoop execution try/finally and run/view cleanup ownership"
+  ],
+  "initializationOrder": [
+    "Resolve DiagnosticsCollector and capabilities; validate/collect capability action allowlists plus additional tools.",
+    "Build system prompt unless existing truthy override applies.",
+    "Create message adapter over supplied ContextWindow or a new simple array. Replay assistant history as assistant, other history as user; append current prompt. Do not replace or normalize this existing contract.",
+    "Choose budgetOverride || policies.getBudget() || defaults; inject system/tracker budget text.",
+    "Perform existing safe start/plan_ready transitions and publish AGENT_STARTED.",
+    "Resolve job/dimension evidence authority; hydrate/seed existing evidence using current coordinates.",
+    "Query catalog with actual agentId/sharedState/memoryCoordinator/evidenceLedger; derive schemas and allowed ids/actions from the same projection; record stage toolset/unavailability diagnostics.",
+    "Construct LoopContext preserving current references, initialize loop-local counters/PCV and fresh resource view identity.",
+    "Bind ExitController to current policies receiver and set BudgetController with runtime cumulative usage reference and a lazy current-state L4 callback.",
+    "Enter loop and finally release its view; outer run scope always owns run release."
+  ],
+  "ownershipAndCompatibility": [
+    {
+      "state": "LoopContext",
+      "owner": "One reactLoop",
+      "rules": "Fresh viewId, counters, reply, toolCalls, tokenUsage, error counters and PCV. source/toolChoice defaults and grounding nullish precedence remain unchanged; public LoopContext stays available."
+    },
+    {
+      "state": "Tool resource run/view",
+      "owner": "Runtime AsyncLocalStorage run, individual LoopContext view",
+      "rules": "Same Runtime nested stages reuse a live run but obtain distinct views. Direct later loops receive new runs. Other Runtime instances must not inherit the owner run. Closed runs reject late loops. resourceScope.revision is read from current MessageAdapter state each time, not an init snapshot."
+    },
+    {
+      "state": "ContextWindow/history",
+      "owner": "Caller/strategy for supplied window; adapter for loop projection",
+      "rules": "Existing history and current prompt append are observable. Preparation failure is not authorization to erase caller history; retries/new-stage resets remain PipelineStrategy responsibilities. No wholesale cloning, truncation or rollback proposed."
+    },
+    {
+      "state": "MemoryCoordinator/ActiveContext/sharedState",
+      "owner": "SystemRunContext factory/caller",
+      "rules": "Reference reuse is intentional across stages; sets, counter boxes, memory scope and trace ownership must remain intact. Memory _dimensionScopeId is not Runtime resource run/view identity."
+    },
+    {
+      "state": "Budget",
+      "owner": "Caller/policies for selected config; controllers for accounting",
+      "rules": "Keep budgetOverride || policy || defaults selection and object identity. BudgetController cumulativeUsage points to Runtime.tokenUsage; direct loops accumulate across stage use, execute resets at run entry. Do not replace with a copied usage object."
+    },
+    {
+      "state": "ExitController",
+      "owner": "Each loop",
+      "rules": "Factory binds policies.validateDuring receiver, captures effective stage timeout/start/maxIterations and preserves session-limit compatibility behavior. Do not change budget semantics while extracting setup."
+    },
+    {
+      "state": "L4 package source",
+      "owner": "Runtime closure over active LoopContext",
+      "rules": "Read current phase/status, trace, diagnostic snapshot, projected messages and toolCalls when L4 actually executes; an initialization-time package snapshot would be stale."
+    },
+    {
+      "state": "Allowed tools",
+      "owner": "Loop snapshot from capability intent constrained by catalog runtime availability",
+      "rules": "Explicit empty remains no tools; wildcard/null action union semantics and additional-tools union remain. Do not derive permissions only from names of emitted schemas or query catalog before ledger/memory are known."
+    }
+  ],
+  "failureCancellationReentryAssessment": {
+    "preparationFailure": "#initLoop precedes #runReactLoop try/finally; before the context is returned, no tool view has been allocated by the host. The outer #withToolResourceRun finally still releases the run. Do not claim a view leak merely because an unused viewId might have been created before a later controller error.",
+    "cancel": "Actual provider/tool dispatch now has separate final signal fences. Initialization still performs the existing message/resource preparation before the first ExitController check. This review does not invent a new history rollback or preparation-cancellation policy.",
+    "reentry": "Existing AsyncLocalStorage owner/closed checks and per-loop fresh view IDs are meaningful controls, covered by real runtime resource tests. Shared ContextWindow parallel work is serialized by existing FanOut policy. This review does not add a new concurrent-execute API contract.",
+    "observerErrors": "The three RED logs are specific violations of the existing observation boundary; they can be fixed without changing control policies or success criteria."
+  },
+  "MainConsumers": [
+    {
+      "path": "../Alembic/lib/injection/modules/AgentModule.ts",
+      "meaning": "Registers SystemRunContextFactory with the current AI model and AgentRuntimeBuilder with real host/container ports."
+    },
+    {
+      "path": "../Alembic/lib/recipe-pipeline/generate/execution/DimensionRuntimeBuilder.ts",
+      "meaning": "Creates a ContextWindow, computes analyst budget from it, and constructs dimension SystemRunContext using existing MemoryCoordinator/ActiveContext and dimension metadata."
+    },
+    {
+      "path": "../Alembic/lib/recipe-pipeline/generate/execution/AgentRunInputBuilders.ts",
+      "meaning": "Passes the same system window/trace/memory/sharedState and session abort signal to AgentService."
+    },
+    {
+      "path": "../Alembic/lib/http/routes/ai.ts",
+      "meaning": "HTTP chat passes request or ConversationStore history through AgentRunInput; this is a real history consumer, so initializer cleanup must not arbitrarily alter it."
+    }
+  ],
+  "validation": [
+    {
+      "command": "PATH=\"$PWD/tmp/npm-cache/_npx/52027bd8fc0022aa/node_modules/.bin:$PATH\" node node_modules/vitest/vitest.mjs run test/AgentRuntime.test.ts test/tool-availability.test.ts test/tool-resource-scope.test.ts --maxWorkers=2",
+      "log": "tmp/agent-loop-lifecycle-2026-09-26/loop-init-baseline-owners.log",
+      "files": 3,
+      "passed": 105,
+      "failed": 0,
+      "exitCode": 0
+    },
+    {
+      "command": "PATH=\"$PWD/tmp/npm-cache/_npx/52027bd8fc0022aa/node_modules/.bin:$PATH\" node node_modules/vitest/vitest.mjs run --config tmp/agent-loop-lifecycle-2026-09-26/loop-init-probe.config.ts --maxWorkers=1",
+      "log": "tmp/agent-loop-lifecycle-2026-09-26/loop-init-probe-red.log",
+      "files": 1,
+      "passed": 1,
+      "failed": 3,
+      "exitCode": 1,
+      "config": "Spread base and replace test.include; no mergeConfig broadening."
+    }
+  ],
+  "successFailureCancelOwners": [
+    {
+      "owner": "test/AgentRuntime.test.ts",
+      "retain": "Authority coordinate rejection, actual no-provider failure, empty/missing schema diagnostics and Runtime initialization success. Add the confirmed three observation-log cases here."
+    },
+    {
+      "owner": "test/tool-availability.test.ts",
+      "retain": "Known runtime with missing ledger/coordinator versus catalog-only query, explicit empty/action masks, host availability constraints and cancellation before allocation/effect."
+    },
+    {
+      "owner": "test/tool-resource-scope.test.ts",
+      "retain": "Shared run/distinct stage views, new direct-run identity, late closed-run rejection, success/failure/cancel/timeout cleanup, read-view revisions and legacy window compatibility."
+    },
+    {
+      "owner": "test/agent-lifecycle.test.ts and test/pipeline-context-projection.test.ts",
+      "retain": "Actual Service option/resource projection, stage reuse/reset, shared SystemRunContext serialization and failure/cancel partial receipts."
+    },
+    {
+      "owner": "test/BudgetController.test.ts and test/ContextWindow.test.ts",
+      "retain": "Budget/controller/L4 behavior and source-of-truth history. Initialization extraction should not replace these with tests that mirror field assignment."
+    },
+    {
+      "owner": "test/contract-surface.test.ts and existing public probes",
+      "retain": "Public 15 entrypoints / 451 bindings; no new initializer helper public export."
+    }
+  ],
+  "followupCrossPlan": "After root change, rerun the same four ledger-entry probes. For any extraction, use fixed 99ee141 controls for normal initialization call order, source/budget/default precedence, resource identities, ledger-before-catalog availability and lazy current-state L4 reads. No permanent new test file is necessary.",
+  "sources": [
+    {
+      "path": "src/agent/runtime/AgentRuntime.ts",
+      "sha256": "3413e6b8767576fe247a89b9ccc048dd9a3cdca908de214d4b16bd23379b256f",
+      "role": "Per-loop orchestration and resource ownership",
+      "coverage": "Full #initLoop/#runReactLoop plus entry/ALS, controllers, tool collection/query, ledger helper and true consumers",
+      "conclusion": "Retain lifecycle order and state writes; isolate confirmed observer-log failures."
+    },
+    {
+      "path": "src/agent/runtime/LoopContext.ts",
+      "sha256": "15cbc0b97bc19b7344af19be186762ff91cea2e1558228889a78f77a2aad55b6",
+      "role": "Public mutable state carrier for one reactLoop",
+      "coverage": "full",
+      "conclusion": "Each loop owns counters, error state, token totals, PCV and a fresh viewId; injected dependencies and configuration remain existing references."
+    },
+    {
+      "path": "src/agent/runtime/MessageAdapter.ts",
+      "sha256": "5b4da00e2d8f9075871e647f8567187c93d2fc9db711fc83f088ce98cc0529c3",
+      "role": "Simple history or supplied ContextWindow bridge; evolving read-view revision",
+      "coverage": "construction, append/history and resource getters",
+      "conclusion": "Preserve history mapping and supplied window identity. The resource revision must remain dynamic, not captured once at init."
+    },
+    {
+      "path": "src/agent/runtime/ExitController.ts",
+      "sha256": "b23b004b8d4d4824cd1a752a3a783ed1b0de604d81c11962bed6e6ef9da89d54",
+      "role": "Ordered cancel/deadline/tracker/policy exit control",
+      "coverage": "constructor/checkBeforeIteration/factory and relevant consumers",
+      "conclusion": "Keep bound policies.validateDuring receiver and current budget/session bypass semantics; do not fold it into a setup god helper."
+    },
+    {
+      "path": "src/agent/runtime/BudgetController.ts",
+      "sha256": "36b5532c0b8d1585eb1fe32dba8f0902a54b112a640e5e361b8134605626f22a",
+      "role": "Per-loop controller over runtime cumulative usage and shared ContextWindow",
+      "coverage": "construction, usage/quota and L4 callback consumers",
+      "conclusion": "Keep cumulativeUsage alias to runtime.tokenUsage and lazily read current ctx data for L4."
+    },
+    {
+      "path": "src/agent/runtime/SystemPromptBuilder.ts",
+      "sha256": "803ddc5c3899a559381d800d5ce4d79c72b054b62cccc948c4535284a218efbb",
+      "role": "Existing static prompt and stage budget text owner",
+      "coverage": "build and injectBudget branches",
+      "conclusion": "Keep truthy systemPromptOverride fallback and injection order; do not duplicate prompt assembly."
+    },
+    {
+      "path": "src/agent/runtime/SystemRunContext.ts",
+      "sha256": "cb19c70ef640d063b649a9aa6c82af688a11ff62fb94583541c72e4f263ac5ad",
+      "role": "Memory scope and shared resource projection",
+      "coverage": "full",
+      "conclusion": "Trace/activeContext equality and nested shared identities are intentional. This memory scope is distinct from Runtime run/view resource IDs."
+    },
+    {
+      "path": "src/agent/service/SystemRunContextFactory.ts",
+      "sha256": "ff24dfe7898c3c69359541762b79f0d15d6307a4ab65202f010368ed864a1c9a",
+      "role": "Factory for per-system-run memory scope, tracker and ContextWindow",
+      "coverage": "full",
+      "conclusion": "Factory resources flow through Service and Pipeline by reference; no replacement copies or extra dispose ownership in init."
+    },
+    {
+      "path": "src/agent/service/AgentService.ts",
+      "sha256": "936b5359d37c129f05ddcd32a94d0706369a20b4e888442cb2b9073a7574362b",
+      "role": "Canonical input to Runtime options; outer error/partial boundary",
+      "coverage": "buildRuntimeOptions and history/resource forwarding",
+      "conclusion": "Preserve metadata/context source mapping and direct resource references."
+    },
+    {
+      "path": "src/agent/service/AgentRuntimeBuilder.ts",
+      "sha256": "44c071d341215dc67b8ea6253a51748074eb96539303df8e8daa818031abfd15",
+      "role": "Build Runtime per compiled profile with real host injection",
+      "coverage": "build consumer",
+      "conclusion": "Capabilities are instantiated with host opts here. Loop override resolution remains existing behavior rather than introducing new containers."
+    },
+    {
+      "path": "src/agent/evidence/ProductionEvidenceLedgerAuthority.ts",
+      "sha256": "4014dcbabe72ea56969db1596310e0b8600f3c69a3fb19246829e7149a803c3a",
+      "role": "Only production authority coordinate gate and authenticated store binding",
+      "coverage": "factory/private store resolver",
+      "conclusion": "Keep public Core contracts and unique Agent authority; never inject an arbitrary store factory or fall back silently on invalid coordinates."
+    },
+    {
+      "path": "src/agent/evidence/EvidenceLedgerStore.ts",
+      "sha256": "893b66cb96bea22c5ab0d1046c20a4737f1061825616d4cfe40976bc18843755",
+      "role": "Durable JSONL/hydration and sibling seed owner",
+      "coverage": "seedLedgerFromJobSiblings plus authority consumer",
+      "conclusion": "Sibling seeding owns validated source reads and existing skip policy; the new wrapper must not recertify foreign evidence or change seed policy."
+    },
+    {
+      "path": "src/agent/strategies/SingleStrategy.ts",
+      "sha256": "c55c5333cccafdfe909d3955769a784d760ea72da8bb510c8c71b6c4e1b8a181",
+      "role": "Forwards message history and runtime opts into reactLoop",
+      "coverage": "real consumer",
+      "conclusion": "History is real chat input, not disposable setup scratch data."
+    },
+    {
+      "path": "src/agent/strategies/PipelineStrategy.ts",
+      "sha256": "06bb84ef8790953cf3a5f3fe859696298b152ac521f03ed528d0639452ac8202",
+      "role": "Sequential stage attempts with controlled ContextWindow reset/reuse",
+      "coverage": "resource projection and stage reset/retry consumers",
+      "conclusion": "Stage resource reuse, same-stage retries and new-stage resets remain strategy decisions."
+    },
+    {
+      "path": "src/agent/strategies/FanOutStrategy.ts",
+      "sha256": "7f5fff327510b8513e072a43bbeccec00817ddf9a06be4225433399b78d2d285",
+      "role": "Fanout execution over optional shared mutable system resources",
+      "coverage": "existing mutable-resource serialization consumer and owner tests",
+      "conclusion": "Do not add initializer cloning or reinterpret shared resources to manufacture parallel safety."
+    }
+  ],
+  "neighborHashes": [
+    {
+      "path": "../Alembic/lib/injection/modules/AgentModule.ts",
+      "sha256": "0c9c0c75731f2d322e712713228b7d79d036578f93e6927ca708c3656ffa8ebb"
+    },
+    {
+      "path": "../Alembic/lib/recipe-pipeline/generate/execution/DimensionRuntimeBuilder.ts",
+      "sha256": "5d728c37fe1da8bfd7f3b1b33e0ce40bd5e5d8b73e05134bf0a8c06e5ae2d8b7"
+    },
+    {
+      "path": "../Alembic/lib/recipe-pipeline/generate/execution/AgentRunInputBuilders.ts",
+      "sha256": "f2e070eccac57394b359d480cbe783acec5ee08848f26a5beb6fe5a7f7aebef6"
+    },
+    {
+      "path": "../Alembic/lib/http/routes/ai.ts",
+      "sha256": "859bb2c28e4b18191a19db85868018305f013798466c580be8a1e87f2a09f33c"
+    }
+  ],
+  "evidenceHashes": [
+    {
+      "path": "tmp/agent-loop-lifecycle-2026-09-26/loop-init-baseline-snapshot.json",
+      "sha256": "f69933cd177a85470b8546948b9ad4b15d8c5e074cf28e3899c1c7216f8358b3"
+    },
+    {
+      "path": "tmp/agent-loop-lifecycle-2026-09-26/loop-init-probe.test.ts",
+      "sha256": "0314622335536e4828bdf3ed4986c916af31380d13aa583d0536cbc6ff4e6c96"
+    },
+    {
+      "path": "tmp/agent-loop-lifecycle-2026-09-26/loop-init-probe.config.ts",
+      "sha256": "56ce87569bfcaf6a956dcd73f97708ef1c906eb0837fc89a3b6cff503d902fe8"
+    },
+    {
+      "path": "tmp/agent-loop-lifecycle-2026-09-26/loop-init-probe-red.log",
+      "sha256": "45da437c531a8a70696194852251131d4d926d4f129459a8e0ec0d60d6ed8601"
+    },
+    {
+      "path": "tmp/agent-loop-lifecycle-2026-09-26/loop-init-baseline-owners.log",
+      "sha256": "f09b022ac555a2bf384a7dc73b61097b362addf58041f7551cde1bb7d72b04e7"
+    }
+  ],
+  "nextStep": "Root owns implementation and same-entry GREEN/full validation. All reviewer dynamic processes are complete."
+}

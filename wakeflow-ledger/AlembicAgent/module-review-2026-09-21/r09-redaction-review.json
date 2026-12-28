@@ -1,0 +1,94 @@
+{
+  "reviewType": "R09 bounded read-only redaction review",
+  "baselineCommit": "d0a6f8c",
+  "status": "advisory findings reproduced",
+  "file": {
+    "path": "src/agent/utils/Redaction.ts",
+    "reviewedWholeFile": true,
+    "lines": 24,
+    "reviewedSha256": "7bd75581867781463251a758a6d57fdab04eaa88fe92b422baab3696f5388605",
+    "role": "Single developer-visible text redactor shared by Runtime process artifacts, hook failure diagnostics and production evidence persistence; this is a bounded existing-key transform, not a general DLP scanner."
+  },
+  "consumers": [
+    {
+      "path": "src/agent/runtime/AgentRuntime.ts",
+      "seams": [
+        "llmOutputDeveloperText",
+        "tool_end process content",
+        "nudge developer text",
+        "formatDeveloperVisibleLlmInput/message",
+        "stringifyDeveloperData fallback/sanitizeDeveloperData string leaves"
+      ],
+      "note": "Structured metadata is additionally key-sanitized before JSON.stringify. Raw LLM/tool/source text still calls redactDeveloperText directly, so fixing only structured metadata would not close the quoted-assignment leak."
+    },
+    {
+      "path": "src/agent/runtime/HookSystem.ts",
+      "seams": [
+        "recordHookError message before diagnostic attachment and logger.warn"
+      ],
+      "note": "Hook error strings pass through the same helper."
+    },
+    {
+      "path": "src/agent/evidence/ProductionEvidenceLedgerAuthority.ts",
+      "seams": [
+        "createProductionEvidenceLedgerAuthority fixed redactor injection"
+      ],
+      "note": "Public production factory does not accept a caller replacement redactor."
+    },
+    {
+      "path": "src/agent/evidence/EvidenceLedgerStore.ts",
+      "seams": [
+        "append -> #redactAndCap -> canonical contentHash -> JSONL",
+        "checkFreshness applies same redactor/cap to current source"
+      ],
+      "note": "Raw private/compatibility store constructor can omit redactor; real production factory always injects it. Outer JSONL serialization stays valid even when redacted inner JSON text is malformed."
+    }
+  ],
+  "findings": [
+    {
+      "id": "REDACT-01",
+      "severity": "P2",
+      "line": 19,
+      "title": "Quoted assignment redaction leaves the remainder of the same sensitive value visible",
+      "reproduction": "Supported password/api_key assignments with a quoted multiword synthetic value replace only the first sufficiently long word. Remaining synthetic tail persists unchanged. Both single and double quotes reproduce.",
+      "reachability": "Direct helper and actual ProductionEvidenceLedgerAuthority.capture -> persisted JSONL content both reproduce. Runtime developer text and HookSystem error strings share this path.",
+      "repair": "Consume the complete quoted value for the already supported key set, honoring matching quote/escape semantics and preserving surrounding non-sensitive text. Keep existing bare-value behavior without inventing new secret classes.",
+      "tests": [
+        "redacts an entire supported quoted assignment: double quote",
+        "redacts an entire supported quoted assignment: single quote",
+        "production ledger persistence cannot retain the tail of a quoted secret assignment"
+      ]
+    },
+    {
+      "id": "REDACT-02",
+      "severity": "P2",
+      "line": 19,
+      "title": "Numeric values under an existing secret JSON key become invalid JSON",
+      "reproduction": "A legitimate JSON document containing a long numeric password value is transformed into an unquoted [redacted] token. JSON.parse(redactedText) fails while the normal sibling property was otherwise valid. All input values are synthetic.",
+      "reachability": "Raw JSON source/tool/LLM text reaches this helper directly; production ledger content is a string and does not repair its inner JSON syntax.",
+      "repair": "When replacing a JSON scalar for the existing key set, emit a valid JSON redacted value. Distinguish the inner source text from its separately valid outer ledger JSONL envelope.",
+      "tests": [
+        "preserves valid JSON while replacing a numeric value for an already supported secret key"
+      ]
+    }
+  ],
+  "validation": {
+    "config": "tmp/agent-public-review-2026-09-26/redaction-probe.config.ts",
+    "probe": "tmp/agent-public-review-2026-09-26/redaction-probe.test.ts",
+    "log": "tmp/agent-public-review-2026-09-26/redaction-probe-red.log",
+    "result": "4 RED /1 ordinary-text+already-redacted JSON control PASS",
+    "environment": "Node22 scoped Vitest; explicit include replaces base; actual temp ledger persistence; only deliberately synthetic non-secret strings; no live provider/API credentials."
+  },
+  "testRecommendation": [
+    "Keep redactor semantic cases table-driven under test/Redaction.test.ts; its JSON parseability assertions guard externally meaningful output rather than mirroring source text.",
+    "Retain one production factory persistence/freshness regression under existing ledger/production authority test owner to prove the fixed helper is actually injected. Do not duplicate every regex leaf in the heavy integration owner.",
+    "The test and source comments claiming extraction-era behavior is byte-for-byte frozen are stale relative to later JSON fixes; describe supported contracts rather than forbid all future bug fixes."
+  ],
+  "boundaries": [
+    "No new key names, credential providers, filesystem secret discovery, scanning service, runtime network behavior or logging of sensitive data is proposed.",
+    "A helper correction applies to newly captured evidence and freshly formatted developer text. Existing append-only ledger hydration does not rewrite historical rows; no automatic historical-data migration or actual-user-secret inventory was performed or claimed.",
+    "Provider input/output behavior outside developer artifacts is not globally redacted by this module; do not claim a universal secret scanner."
+  ],
+  "reviewerChanges": "Only ignored probes/config/report; no src/test/ledger changes, build/fullcheck, neighboring writes or real keys.",
+  "finalReview": "tmp/agent-public-review-2026-09-26/redaction-final-review.json"
+}

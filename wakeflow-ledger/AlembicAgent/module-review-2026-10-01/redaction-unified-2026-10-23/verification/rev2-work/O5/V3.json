@@ -1,0 +1,49 @@
+{
+ "id": "V3",
+ "ok": true,
+ "verdicts": [
+  {
+   "gap": "幂等（INV-05/K4）：“幂等靠构造”的三个反例——(1) 转义引号值并上从反斜杠起的裸值 E；(2) rel.auth-scheme 凭据条件不接受标记核；(3) 采纳的暂停 PEM 状态机在自身输出上的再入未分析",
+   "status": "partial",
+   "evidence": "【已修部分】(1) 按原形态已修：设计 L565 把“反斜杠串+引号”定为原子记号，L571、L604 规定 E 从记号之后起算、在下一个记号处停。逐字推演：`{\\\"password\\\":\\\"hunter2SYNTHETIC\\\"}` 第一遍得到 `{\\\"password\\\":\\\"[redacted]\\\"}`；第二遍转义引号值和 E 都只覆盖标记核，按 L589 不产区间。(2) 按原形态已修：L735、L742 让凭据条件接受完整标记核。`Authorization: Bearer SYNTHETICtok123` 第一遍得到 `Authorization: Bearer [redacted-token]`；第二遍 Bearer 后是“空白+标记核”，照样放行；fmt.bearer 要求 `[A-Za-z0-9._~+/=-]+`，遇 `[` 不命中。HEAD 的输出与此相同（tmp/verify-redesign/V3/history-probe.ts）。我还试了截断说明紧贴标记、`[redacted-private-key]...`、ZE-1 两侧邻接、url-userinfo 与 cookie 的标记核，没有找到反例。\n【未修部分】(3) L907–911 的 PEM 再入引理有两个前提不成立。\n(a) 块覆盖（L469）对整段只写一个标记，段内的裸换行按 L869 追加在标记之后。所以多行段在 y 里只有第一行带 `[redacted-private-key]`，其余行都是空行，暂停状态机把空行按 carrierOnly 跳过；这与 L909 不符。块覆盖还会把停止行和停止行之后的代码一起吞掉（L473 DC-08；18c 不建议批准），这与 L910、L911 不符。结果是 y 中的停止行后移到下一条可见的非载体行。\n实测方法：用 v3 冻结副本代表块覆盖区间，再在 y 上跑暂停状态机；把标记换成 24 字符 base64，模拟返工点 4（L486）“标记计为 ≥16 的段”的规定。脚本为 <workspace>/AlembicAgent/tmp/verify-redesign/V3/pem-prose.ts 和 pem-reentry.ts。\n例 A：x=`-----BEGIN PRIVATE KEY-----\\nMIIE…(64)\\n\\nNext paragraph here.\\nThe end of log 42\\n`，y=`-----BEGIN PRIVATE KEY-----\\n[redacted-private-key]\\n\\n.\\nThe end of log 42\\n`。第二遍给出 `pem-stop-line \"The end of log 42\"`，即 f(f(x))≠f(x)。\n例 B（DC-08 形态）：`// -----BEGIN PRIVATE KEY-----\\n// see below\\nreturn parse(x1SYNTHETIC);`，第二遍新遮 `x1SYNTHETIC`。\n(b) L908 只保证裸换行守恒，但 L483 把非 JSON 区域的字面 `\\n` 也当逻辑行分隔，而 L871 只在 JSON 结构载体里放回转义换行，所以块覆盖段里的字面 `\\n` 被吞，逻辑行发生合并。例 C：`key = '-----BEGIN PRIVATE KEY-----\\nMIIE…\\nsee note\\nfoo(x1SYNTHETIC)'` 第一遍得到 `…-----\\n[redacted-private-key](x1SYNTHETIC)'`，第二遍这一行被判为正文行，新遮 `(x1SYNTHETIC`。不论标记按哪种语义计，这一例都会发生。\nHEAD 对 A、B、C 都在 2 轮内收敛，且幂等（head-pem.ts）。\n(4) 同一区域另有反例：另一读法吞掉闭定界。L1014 与 L1022 的 A2 只在同 (k,q) 的读法之间跳过，所以不同引号的读法取并集。`password=\"abcSYNTHETIC token='x\" rest' tail`：password 的 `\"` 值与 token 的 `'` 值连成一段，y=`password=\"[redacted]' tail`；第二遍 `\"` 找不到闭引号，按 L570 遮到文末，新遮 `' tail`。转义引号载体同理：`{\\\"password\\\":\\\"abc token='x\\\"} rest' tail` 第一遍得到 `{\\\"password\\\":\\\"[redacted]' tail`，第二遍转义引号值没有同组闭记号，遮到文末。L604“两种读法的结果都恰好是标记核”只在闭记号还在时成立。v2、v3、HEAD 对这一输入的输出是 `password=\"[redacted]\" rest' tail`，幂等。\n(5) 边界吸附与原反例 1 的机制相同，只是换成空白或逗号。L872 对“奇数反斜杠串加被转义字符”一律吸附，而 E 遇空白或逗号就停（L577）。`export PASSWORD=abcSYNTHETIC\\ defSYNTHETIC` 的 E=`abcSYNTHETIC\\`，吸附把空格吞进段，y=`…=[redacted]defSYNTHETIC`；第二遍 E=`[redacted]defSYNTHETIC`，按 L589 整段遮，不幂等。`password=abc\\,def` 同理。四个历史版本和 HEAD 对它都输出 `[redacted] defSYNTHETIC`（逗号例为 `[redacted],defSYNTHETIC`），幂等。",
+   "requiredFix": "1) PEM：按实际渲染重写 L907–916 的再入引理，并修改规则，任选其一：\n- PEM 类硬段按逻辑行拆开渲染：原本有内容的每行各写一个标记，正文类行写 `[redacted-private-key]`，停止行和块覆盖吞进来的后续行写不计正文的 `[redacted]`；\n- 或在第二遍对“块覆盖段内的空行”给出与第一遍一致的判定。\n同时，块覆盖段内非 JSON 区域的字面 `\\n`、`\\r\\n` 必须像 v3 那样原样放回，以保持逻辑行。在 9.6 幂等语料和 RU-3 K11 中加入三类样本：截断私钥后接散文、注释 BEGIN 后接代码（DC-08）、单引号字面 `\\n` 载体。\n2) 引号与转义引号值：规定“段吞掉某读法的闭定界、开定界仍可见”时的处理，例如对这种读法同时产出它的未闭合读法（遮到文末或字面量终点），或把开定界一并并入该段。把不同 q 交叠的用例写进性质测试。\n3) 边界吸附：让 E 把“奇数反斜杠+任一字符”当作一个单元，不在转义空白或转义逗号处停；或者把吸附限于视图里的合法转义单元。补上 `\\ `、`\\,`、`\\<TAB>` 用例。\n4) 修正以上各点之前，“幂等靠构造、生产不做确认轮”（L898、L919）没有依据。"
+  }
+ ],
+ "newIssues": [
+  {
+   "area": "渲染 §4.4 L871（转义换行规范化重出）与 §4.6 构造要素 5（L900）",
+   "severity": "major",
+   "issue": "修订轮恢复了“结构载体里被吞的转义换行规范化重出”，但公式写成按层级 d 输出 (2^d − 1) 个反斜杠加 n。这是转义引号的层数公式。换行的正确层数公式是 2^(d−1)，与现行 render.ts:189 的口径“k 个反斜杠是第 1+log2(k) 层”一致。按错误公式，d≥2 时会写出 `\\\\\\n`：第 1 层解码后变成“反斜杠+裸换行”，嵌套 JSON 不再合法，第二遍又重新遮一次，所以不幂等。L900“规范化重出的转义换行在第二遍解码为同样的结构换行”不成立。",
+   "evidence": "<workspace>/AlembicAgent/tmp/verify-redesign/V3/newline-level.mjs 的实测结果：\n- JSON.stringify 两层嵌套时，换行转义带 2 个反斜杠；三层时带 4 个。\n- 按设计公式（d=2 写 3 个）得到 y=`{\"a\":\"{\\\"password\\\":\\\"[redacted]\\\\\\n\\\"}\"}`。它的第 1 层文本含裸换行，JSON.parse 报 `Bad escaped character`。\n- 按 2^(d−1) 写，第 1 层仍是合法 JSON。\n第二遍推演：第 1 层 password 的引号值内部是 `[redacted]\\`+LF，其中 `\\` 是可见字符，按 L589 产出区间，并按 d=1 重出为 1 个反斜杠，得到 y2≠y。\nHEAD 对两层嵌套的私钥 JSON（服务账号 JSON 嵌在工具输出里）输出 `\\\\n`（2 个反斜杠），2 轮内幂等（head-pem.ts）。",
+   "suggestedFix": "把公式改为 2^(d−1) 个反斜杠加 n 或 r，并写明 d 与 render.ts 层级口径一致。9.6 的载体合法性与幂等性质测试补上 d=2、3 的嵌套 JSON 样本，例如两层编码的 private_key。"
+  },
+  {
+   "area": "PEM §3.4.4 返工点 4（L486）与恢复的 pem.block-cover（L469、L473）",
+   "severity": "major",
+   "issue": "返工点 4 规定“[redacted-private-key] 计为一个 ≥16 的段”，修订轮又恢复了块覆盖。两者叠加后，块覆盖整段只写一个标记，被吞的停止行和后续行在 y 中变成空行或只剩残余字符；第二遍会把停止行判到更后面那条可见行，并把它遮掉。在暂停补丁原有的语义下（标记不算段，也不算载体），这些形态第二遍不产区间，所以是这条修订规则把原本幂等的形态变成了不幂等。DB-18 怎么选都不能消除：18a 获批时停止行仍在段内，18c 不建议批准。",
+   "evidence": "<workspace>/AlembicAgent/tmp/verify-redesign/V3/pem-reentry.ts 与 pem-prose.ts 的结果：\n- dc08 与 trunc 两例的 y，按暂停语义跑状态机输出 `(no spans)`；按返工点 4 跑，分别输出 `pem-stop-line \"x1SYNTHETIC\"` 和 `pem-body \"bar1234SYNTHETIC\"`。\n- prose 例按返工点 4 输出 `pem-stop-line \"The end of log 42\"`。\n这些 y 都等于 v3(x)，与 HEAD(x) 相同，也就是块覆盖区间按 L869 渲染的结果。",
+   "suggestedFix": "二选一：\n- 让 PEM 类硬段按逻辑行逐行渲染标记，停止行和 18c 吞进来的行写 `[redacted]`，这样 y 中停止行的位置不变；\n- 或撤回“标记计为 ≥16 段”，改为证明“标记行即停止行”的语义下的再入。\n两种做法都要把这三类形态加入幂等回归。"
+  },
+  {
+   "area": "PEM 逻辑行分隔（L483）与块覆盖渲染（L469、L869、L871）",
+   "severity": "major",
+   "issue": "返工点 2 把非 JSON 区域的字面 `\\n` 当作 PEM 逻辑行分隔，覆盖 SEC-08 的单引号串截断私钥。但块覆盖只放回裸换行，L871 也只在 JSON 结构载体里重出转义换行，所以段内的字面 `\\n` 被吞掉。这带来两个后果：一是第二遍逻辑行合并，残余字符并入正文行后被新遮，不幂等；二是相对 v3 和 HEAD 的可见文本发生变化（v3 保留 `\\n` 断行），而 8.5（L1335–1344）没有列出这一变化。",
+   "evidence": "pem-reentry.ts 的 sq 例：x=`key = '-----BEGIN PRIVATE KEY-----\\nMIIE…\\nsee note\\nfoo(x1SYNTHETIC)'`。\n- v3(x) 和 HEAD(x) 为 `…-----\\n[redacted-private-key]\\n\\n(x1SYNTHETIC)'`。\n- 按设计渲染得到 `…-----\\n[redacted-private-key](x1SYNTHETIC)'`；第二遍状态机给出 `pem-body \"…(x1SYNTHETIC\"`（按暂停语义则是 `pem-stop-line \"x1SYNTHETIC\"`）。",
+   "suggestedFix": "块覆盖段（以及所有 PEM 类段）内的非 JSON 字面转义换行要像 v3 一样作为结构记号放回。若决定不放回，就必须在 8.5 披露差异，并给出逻辑行合并时的再入论证。"
+  },
+  {
+   "area": "封闭放行 rel.line-gutter（L736；DB-01、DB-07，Q-02 建议批准）与悬空键（L620、L622、L628）",
+   "severity": "major",
+   "issue": "rel.line-gutter 放行的可见字节只有“行号与其后的 `:`、`|`、制表符”，不含 `NN: ` 形态里冒号后的空格，所以这个空格留在被遮段内，被渲染吞掉，得到 `6:[redacted]`。而第二遍识别行号栏要求 `^\\s*\\d{1,7}: `，必须有空格。于是第二遍认不出行号栏，分支 2 从 `6` 起求值，把 `6:` 也遮掉。DB-07 自己的示例在建议批准的配置下就不幂等。rel.code-search-gutter 的可见字节含 `: `，D8 情形不受影响。",
+   "evidence": "推演 DB-07 示例（L1266）`5: token:\\n6: v`：第一遍关键字区间按“默认在关键字区间内照样遮”（L628）覆盖 `6: v`，放行 `6:` 之后 y=`5: token:\\n6:[redacted]`。第二遍下一行不符合行号栏文法，L628 的识别条件不满足；分支 2（L622）的值 E=`6:[redacted]` 含可见字节，于是 y2=`5: token:\\n[redacted]`。\nDB-01 示例（L1260）`10: const password =\\n11: getPassword();` 同理：y=`11:[redacted]`，y2=`[redacted]`。\nHEAD 对同类输入 `10: password:\\n11:   SYNTHETICvalue` 2 轮幂等（history-probe.ts）。",
+   "suggestedFix": "把 rel.line-gutter 对 `NN: ` 形态的可见字节扩到行号栏文法里的那一个空格，与 rel.code-search-gutter 一致；或让行号栏识别也接受“`NN:` 紧接标记核”。把 DB-01 和 DB-07 的示例加入幂等回归。"
+  },
+  {
+   "area": "封闭放行 rel.auth-scheme（L735、L742、INV-14 L972）",
+   "severity": "minor",
+   "issue": "放行只露出方案词。如果方案词所在的软段同时覆盖了方案词、空白和凭据（例如 R4 允许 `:` 后换行时，`kv.dangling` 分支 1 的“其他行”整行软遮），方案词与凭据之间的空白就留在被遮段内并被吞掉，得到 `Bearer[redacted]`。第二遍“其后是空白”不成立，L459“只有方案词、没有凭据时遮方案词”生效，方案词被重新遮住。另外，L05b 的引号凭据 `Bearer \"x\"` 第一遍之后是 `\"[redacted-token]\"`，设计没有写明“完整标记核”是否包含带引号的形态。",
+   "evidence": "推演 `Authorization:\\n  Bearer SYNTHETICtok123`：\n- 第一遍分支 1（L620）软遮 `Bearer SYNTHETICtok123`，hdr.authorization 硬遮凭据，放行 `Bearer`，剩余软段是“空格+凭据”，渲染为 y=`Authorization:\\n  Bearer[redacted]`。\n- 第二遍放行条件失败，hdr.authorization 把 `Bearer` 当作“只有方案词”遮住，y2=`Authorization:\\n  [redacted]`。\nHEAD 与四个历史版本都输出 `Authorization:\\n  Bearer [redacted-token]`，幂等（history-probe.ts）。",
+   "suggestedFix": "把放行的可见字节定义为方案词加上其后直到凭据起点的空白；谓词明确接受带引号的标记核。把这两种形态加入 RU-3 K11 的幂等用例。"
+  }
+ ]
+}

@@ -1,0 +1,11 @@
+{
+  "verdict": "confirmed",
+  "reasoning": "探针稳定复现：ESLint 默认 stylish 输出（文件名独占一行、问题行为 '  1:5  error  msg  rule'）中没有任何一行能匹配 ESLINT_LINE_RE（它要求同一行内 file:line:col），因此 issues 为空；但 ESLINT_SUMMARY_RE 命中 '✖ 3 problems (2 errors, 1 warning)'，tryEslint 在 55-60 行直接返回计数，formatResult 因 issues 为空不输出 'Top issues' 与 '... more issues not shown'。parse() 与 OutputCompressor.compress(raw,{command:'eslint .'}) 的输出都恰为 '2 errors, 1 warnings'，文件、行号、规则全部丢失，且 OutputCompressor 认为解析成功（result!==null），不会走 reportFallback，也就没有任何诊断事件说明信息被丢弃。生产可达：../Alembic/lib/tools/ToolContextFactory.ts 实例化 OutputCompressor 并注入 ToolContext.compressor，terminal handler 的 compressOutput 调用 compress(raw,{command})。降级理由：触发面较窄——路由正则 /^(eslint|biome|tsc|npx\\s+tsc)\\b/ 只覆盖裸 `eslint` 开头的命令，`npx eslint`、`npm run lint`、`pnpm lint` 都不会进入该解析器（回退原文）；计数本身是对的，Agent 可以换 `--format unix` 重跑补救。属于真实可达但边缘的信息丢失，判为 medium 而非 high。仓内无任何 stylish 格式或 'problems (' 摘要的测试用例（test-gap）。",
+  "reachable": "yes",
+  "realCallChain": "../Alembic/lib/tools/ToolContextFactory.ts:104 new OutputCompressor() → ToolContext.compressor → src/tools/runtime/handlers/terminal.ts:456 compressOutput → ctx.compressor.compress(raw,{command:'eslint .'}) → OutputCompressor.compressSync 匹配 /^(eslint|...)\\b/ 选 lint-output → LintOutputParser.parse → tryEslint：ESLINT_LINE_RE 无一命中、ESLINT_SUMMARY_RE 命中 → 返回 {errors:2,warnings:1,issues:[]} → formatResult 只输出计数行",
+  "probe": "文件：AlembicAgent/tmp/review-probes/U13-F3/eslint-stylish.probe.test.ts；命令：cd AlembicAgent && npx vitest run --config tmp/review-probes/vitest.probe.config.mts --maxWorkers=1 U13-F3；结果：5/5 通过。断言 parse(stylish) === '2 errors, 1 warnings'（不含 a.ts、no-var），OutputCompressor.compress(stylish,{command:'eslint .'}) === '2 errors, 1 warnings'，单问题 stylish 也只得到 '1 errors, 0 warnings'。即错误行为被稳定复现。",
+  "adjustedSeverity": "medium",
+  "fixGuidance": "在 tryEslint 中识别 stylish 结构：不缩进的非空、非摘要行记为当前文件，`^\\s+(\\d+):\\d+\\s+(error|warning)\\s+(.+?)\\s{2,}(\\S+)$` 记为该文件的 issue（计数遍历全量、明细保留前 10 条）。若 summary 命中但未解析出任何明细，返回 null 让 OutputCompressor 回退原文并经 reportFallback 记录 unrecognized-output，避免“只有计数没有明细”的静默降级。补充 stylish（含多文件、单数 problem、--fix 提示行）的单元用例。公开签名不变；宿主可见的 terminal 输出会多出明细行。",
+  "behaviorChange": "visible",
+  "contractRisk": "parse 签名与 OutputCompressor 接口不变，不涉及公开面冻结清单；变化仅为 terminal 工具对 `eslint` 命令的压缩文本更完整（或回退原文），可能略增 token 占用，仍受 tokenBudget 截断约束。"
+}

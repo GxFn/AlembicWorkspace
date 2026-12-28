@@ -1,0 +1,173 @@
+{
+  "schemaVersion": 1,
+  "baseline": "b2221132ee5289d9218f5d5f6619f00c17f908dd",
+  "scope": {
+    "readOnly": true,
+    "productEdits": false,
+    "noBuild": true,
+    "noCommit": true,
+    "noNeighborEdits": true,
+    "noR07Expansion": true
+  },
+  "files": [
+    {
+      "path": "src/agent/memory/ActiveContext.ts",
+      "sha256AtReviewReport": "14d1a6ca89e9114f377b59499ff34efa0f2ce44a67721d6f6c46376d42098248",
+      "lines": 1437,
+      "reviewDepth": "changed scope and exact consumer/adapter boundaries; not whole Runtime or SDK review"
+    },
+    {
+      "path": "src/agent/memory/MemoryReadPolicy.ts",
+      "sha256AtReviewReport": "f2eb25744e34a5df815e81e8d88a9fe35dfbef6f22aa3df1c15d43772d843c73",
+      "lines": 105,
+      "reviewDepth": "changed scope and exact consumer/adapter boundaries; not whole Runtime or SDK review"
+    },
+    {
+      "path": "src/agent/context/ContextWindow.ts",
+      "sha256AtReviewReport": "4c8009084794651a32e305a8558256fe00d64311d5767e7f37ca08e985d086a5",
+      "lines": 1408,
+      "reviewDepth": "changed scope and exact consumer/adapter boundaries; not whole Runtime or SDK review"
+    },
+    {
+      "path": "src/agent/context/l4MemoryPackage.ts",
+      "sha256AtReviewReport": "531cbd19630aeebe64d63541abc3c32b0242ebc04707e1fdb8542dd6923e1072",
+      "lines": 554,
+      "reviewDepth": "changed scope and exact consumer/adapter boundaries; not whole Runtime or SDK review"
+    },
+    {
+      "path": "src/agent/utils/toolOutcomes.ts",
+      "sha256AtReviewReport": "011d47341c6d1c8893103d71e351fa22efd52b1d4323bec2a8130ec02ab253ac",
+      "lines": 178,
+      "reviewDepth": "changed scope and exact consumer/adapter boundaries; not whole Runtime or SDK review"
+    },
+    {
+      "path": "src/agent/runtime/MessageAdapter.ts",
+      "sha256AtReviewReport": "5b4da00e2d8f9075871e647f8567187c93d2fc9db711fc83f088ce98cc0529c3",
+      "lines": 381,
+      "reviewDepth": "changed scope and exact consumer/adapter boundaries; not whole Runtime or SDK review"
+    },
+    {
+      "path": "src/agent/runtime/AgentRuntime.ts",
+      "sha256AtReviewReport": "77012992ec8c105b82823ae9ac0a4e2031dd22d8bfcf27d5f05a7012f2335f19",
+      "lines": 3011,
+      "reviewDepth": "changed scope and exact consumer/adapter boundaries; not whole Runtime or SDK review"
+    },
+    {
+      "path": "src/ai/transport/sdkProtocol.ts",
+      "sha256AtReviewReport": "c3543b1bce8f810035b401401b62b09f158108593706a8b0bf55cf210b84bc98",
+      "lines": 281,
+      "reviewDepth": "changed scope and exact consumer/adapter boundaries; not whole Runtime or SDK review"
+    }
+  ],
+  "outcome": "review-input-passed",
+  "acceptedEvidence": [
+    "Complete CJK/emoji scratchpad + ledger budgets 0 through 260 meet shared estimateTokens; no hard truncation marker.",
+    "distill covers 0,1,3,4,8 observations; repeated distill is stable and leaves retention counters unchanged.",
+    "Nested plan history and action snapshots own their arrays/objects; getPlanStepsMutable intentionally remains writable.",
+    "Rejected asynchronous memory diagnostics are observed without changing read output.",
+    "Aborted/timed-out persistent reads return empty result, abort host signal, release timers, and ignore late result.",
+    "L4 raw-view content edits and cancellation discard stale provider summary while retaining usage and actual history.",
+    "Actual Runtime receipt fact survives text limiting and adapter projection; explicit false defeats a forged success body.",
+    "Raw three-argument legacy clipped text remains unknown and is excluded; short valid legacy JSON remains accepted.",
+    "Provider SDK prompt excludes the internal persistedSubmission metadata.",
+    "L4 submission retention and logger-safe completion receipts now pass the same remaining regression paths.",
+    "files array partial read: L4 evidenceRefs and ActiveContext readSet/action paths include only successful member; failed/unattempted requested files excluded.",
+    "legacy batchResults partial read: same successful member semantics.",
+    "nested text-only host success preserves read path and requested line; failed envelope body containing fake path/content remains failed summary/failureSet and never enters evidenceRefs/readSet."
+  ],
+  "findings": [
+    {
+      "id": "WM06-CROSS-1",
+      "severity": "P2",
+      "title": "Confirmed submission extraction still depends on already truncated model history",
+      "files": [
+        "src/agent/context/ContextWindow.ts",
+        "src/agent/runtime/AgentRuntime.ts",
+        "src/agent/runtime/MessageAdapter.ts"
+      ],
+      "evidence": "working-context-cross-probe.log 1st RED; real limitToolResult(knowledge) clips a legitimate long created receipt at500chars; reset extraction JSON.parse fails and omits confirmed-title.",
+      "cause": "Runtime passes envelope.text through limiter before appendToolResult; submissionResult places persistedReview fields before created/id/lifecycle.",
+      "agreedRepair": "Root proposed optional persistedSubmission boolean in appendToolResult metadata, generated from Runtime isPersistedSubmission(toolEntry), preserving three-arg compatibility. Explicit false overrides textual JSON; unknown legacy parse is still permitted.",
+      "nextValidation": "Completed actual runtime probe plus legacy missing-fact control; full repository acceptance remains parent-owned.",
+      "status": "resolved-and-independently-rechecked",
+      "resolvedEvidence": "working-context-cross-green.log: actual AgentRuntime.reactLoop starts knowledge submit, real tool envelope has long confirmed created payload, 500char history keeps persistedSubmission=true via adapter; reset retains title. Blocked envelope with forged created display has false and never retains; toSdkPrompt excludes metadata."
+    },
+    {
+      "id": "WM06-CROSS-2",
+      "severity": "P2",
+      "title": "Successful L4 replacement drops confirmed short submission history before retention extraction",
+      "files": [
+        "src/agent/context/ContextWindow.ts"
+      ],
+      "evidence": "working-context-cross-probe.log 2nd RED: short valid created receipt -> successful compactL4 -> resetForNewStage -> getCompactedSubmits empty.",
+      "minimumFix": "Extract confirmed submissions before replacing history in compactL4; cover direct explicit L4 without prior L3 pass.",
+      "status": "resolved-and-independently-rechecked",
+      "resolvedEvidence": "Direct compactL4 before L3 now extracts short confirmed created receipt; later stage reset retains the title."
+    },
+    {
+      "id": "WM06-CROSS-3",
+      "severity": "P2",
+      "title": "ContextWindow diagnostic failure misreports a completed L4 mutation and loses paid usage",
+      "files": [
+        "src/agent/context/ContextWindow.ts"
+      ],
+      "evidence": "working-context-cross-probe.log 3rd RED: provider summary+usage13 returns, messages already contain l4_memory_summary; Logger.info throws in read-view invalidation; catch returns removed0/failedtrue and omits usage.",
+      "minimumFix": "Use existing observeSafely for ContextWindow logging, including stale/cancel/validation paths; confirmed state change and provider usage must survive diagnostics.",
+      "status": "resolved-and-independently-rechecked",
+      "resolvedEvidence": "Logger.info throws at read-view invalidation after successful L4 mutation; operation returns removed=1 and usage.inputTokens=13 with no failed flag."
+    }
+  ],
+  "validation": {
+    "command": "PATH=\"$PWD/tmp/npm-cache/_npx/52027bd8fc0022aa/node_modules/.bin:$PATH\" node node_modules/vitest/vitest.mjs run --config tmp/agent-context-review-2026-09-26/working-context-cross.vitest.config.ts --reporter verbose",
+    "testFiles": 1,
+    "tests": 20,
+    "passed": 20,
+    "failed": 0,
+    "log": "tmp/agent-context-review-2026-09-26/working-context-cross-green-final.log",
+    "probe": "tmp/agent-context-review-2026-09-26/working-context-cross.probe.test.ts",
+    "config": "tmp/agent-context-review-2026-09-26/working-context-cross.vitest.config.ts",
+    "fullRepositoryAcceptance": false,
+    "upgradeReason": "Original limited-text RED exposed missing structured fact wiring. GREEN exercises actual Runtime-generated fact, adapter and same limit/reset path; added denied-display and unknown-legacy controls rather than guessing persisted outcome from truncated text.",
+    "logSha256": "5dbc593694428c9d64a3b4d396521a9d33ce70e0bad3b77c83552f433027e01b",
+    "probeSha256": "644c83d42db8130a43ce2879adc6419f10d93bd04d17998c45ff0d9336d30e24",
+    "inputsFile": "tmp/agent-context-review-2026-09-26/working-context-cross-final-inputs.json",
+    "inputHashesStableBeforeAfter": true
+  },
+  "providerReadback": "toSdkPrompt source inspection plus actual Runtime history conversion assertion: user/tool/assistant fields are reconstructed, and persistedSubmission is absent from SDK prompt.",
+  "knownUnfinished": "No unresolved P1/P2 in the changed working-memory, ContextWindow, appendToolResult and L4 evidence normalization chain reviewed here. Entire PlanTracker region and repository build/check remain outside this delegated acceptance scope.",
+  "noCommitReason": "Delegated read-only cross-review; ignored probes/report only",
+  "previousOutcome": "needs-rework; preserved in r06-working-context-cross-review-initial.json",
+  "initialValidation": {
+    "command": "PATH=\"$PWD/tmp/npm-cache/_npx/52027bd8fc0022aa/node_modules/.bin:$PATH\" node node_modules/vitest/vitest.mjs run --config tmp/agent-context-review-2026-09-26/working-context-cross.vitest.config.ts --reporter verbose",
+    "testFiles": 1,
+    "tests": 15,
+    "passed": 12,
+    "failed": 3,
+    "log": "tmp/agent-context-review-2026-09-26/working-context-cross-probe.log",
+    "probe": "tmp/agent-context-review-2026-09-26/working-context-cross.probe.test.ts",
+    "config": "tmp/agent-context-review-2026-09-26/working-context-cross.vitest.config.ts",
+    "fullRepositoryAcceptance": false
+  },
+  "completion": "Independent scoped cross-review done; parent owns final frozen validation, product changes and commit.",
+  "finalLocalRepairReview": {
+    "source": [
+      "src/agent/context/l4MemoryPackage.ts",
+      "src/agent/memory/ActiveContext.ts",
+      "src/agent/utils/toolOutcomes.ts"
+    ],
+    "conclusion": "No new P1/P2 in scoped normalization and successful-read-path reuse.",
+    "evidence": [
+      "files array partial read: L4 evidenceRefs and ActiveContext readSet/action paths include only successful member; failed/unattempted requested files excluded.",
+      "legacy batchResults partial read: same successful member semantics.",
+      "nested text-only host success preserves read path and requested line; failed envelope body containing fake path/content remains failed summary/failureSet and never enters evidenceRefs/readSet."
+    ],
+    "consumerCheck": "Current code.read batch handler returns ok if any member succeeds and member-level ok/error facts; shared successfulReadPaths matches this real shape."
+  },
+  "previousGreenSummary": {
+    "tests": 17,
+    "passed": 17,
+    "failed": 0,
+    "log": "tmp/agent-context-review-2026-09-26/working-context-cross-green.log",
+    "logSha256": "11fe34ff64cb4b4cbf36c46daa2a458ef653fe855376c94b33481c1aa459114f"
+  }
+}

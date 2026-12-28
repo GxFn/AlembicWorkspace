@@ -1,0 +1,128 @@
+[
+ {
+  "area": "历史并集覆盖（INV-01，§3.5.2，§3.9 中 S/R4/R7 的归宿）",
+  "gap": "设计声称“裸值 E ⊇ v0∪v1∪v2，跨行覆盖由悬空键保留，R4 由 T1 覆盖”。以下三类历史上被遮的秘密在新规则下没有任何规则命中，第 8 节也没有列出：\n(a) 四个版本的分隔符都是 `\\s*[:=]\\s*`，键与分隔符之间允许跨换行。实测 v0–v3 都遮 `const password\\n  = \"SYNTHETICmultiline\";` 和 `password\\n= SYNTHETICvalue123`。新设计规定键之后只允许水平空白，kv.dangling 只处理分隔符之后的换行。\n(b) R4 `authorization\\s*[:=]\\s*Basic\\s+`。实测 v2、v3 遮 `HTTP_AUTHORIZATION=Basic …`、`authorization = Basic …`、`Authorization: Basic\\n  …`。设计写“R4 合并后删除，T1 已覆盖”，但 hdr.authorization 只认 `:` 加水平空白：detectors.ts:2170 注释写明“= 形态由底线的键规则负责”，authSchemeEnd 只跳空格和制表符。关键字层 E 只遮 `Basic`，凭据外露。\n(c) v2、v3 的 R7/R12 对键做 JSON.parse，实测会遮 `{\"password\": \"SYNTHETICesc\"}`。新设计在原文上认键，键字面量的子视图里又没有分隔符，整值外露。\n第 8.3 节“v0 遮过的其余位置全部保留”因此不成立。若样本库不含这些形态，门禁也抓不到。需要补规则（键后 `\\s*` 跨行、hdr.authorization 支持 `=` 与跨行、键文本解码），并补样本。",
+  "source": "U1 §3.0（S、K1）、§3.4 R4、§3.7 R7；U5 SEC-01、SEC-11；src/agent/utils/redaction/detectors.ts:1727-1756、:2170；设计 §3.5.2、§3.9、§8.3",
+  "severity": "major"
+ },
+ {
+  "area": "已批准必遮项（阶段 4 测试要求 8）",
+  "gap": "已批准设计的阶段 4 测试要求 8（随 D1–D14 批准）规定失败目录的 25 个共有缺口全部遮住。本设计精度层只强制“catalog 中四版都漏的 14 条”，实测这 14 条是 L12f、L07g、L09a/b、L11a、V2-1..3、V4-3、V4-5、V6-1..4，L10a、L12a–e 等不在强制集合里。其中三条按设计机制泄漏，历史门禁也抓不到：\n- L10a `{\"token\": [`a]`, \"SYNTHETICb\"]};`：容器配对只把 `\"`、`'` 当字符串定界符，反引号里的 `]` 让容器提前闭合，`\"SYNTHETICb\"` 外露。PAIR-7/DIFF-09 的这一泄漏面在第 8 节没有处置。\n- L12c `PASSWORD==\"SYNTHETICq\"`：分隔符取 `=`，值以 `=` 开头走 E，E 遇 `\"` 停止，只得到 `=`；这个 `=` 再被 rel.ze1 放行，`\"SYNTHETICq\"` 全部露出。它与 DF-01、L5-P04 要保留原样的 `if (token == \"x\")` 字节同形，这一冲突没有进入第 8 节或第 13 节。\n- L12b `'password' => '…'` 是已批准必遮项，设计却把引号键的 `=>` 标为待定 Q-14；若用户否决 Q-14，就违反已批准要求。",
+  "source": "redaction-design-2026-10-19.md:500-501（阶段 4 测试要求 8）；test/fixtures/redaction-catalog/catalog.json 的 L10a、L12b、L12c；U5 PAIR-7、DIFF-09；设计 §3.5.2、§9.3 第 3 层、Q-14",
+  "severity": "major"
+ },
+ {
+  "area": "D8 代理字节与硬区间",
+  "gap": "D8 与 RED-P4f 包说明第 1 条规定：检测在全文上运行，渲染时清除代理字节区间上的遮蔽，不分是哪条规则产生的遮蔽。本设计让包括 DF-02 rel.evidence-annotation、DF-03 rel.code-search-gutter 在内的所有放行都只扣软区间。而 pem.body 明确“包括行号和路径前缀上的段”，产出硬区间；pem.stop-line 把 BEGIN 后第一条非正文行的 base64 段也硬遮。后果有两个：\n- code.search 结果里 PEM 正文行的 `NN: ` 无法还原，submitEvidenceExpansion 的 `/^(\\d+):/` 行号派生失效（U4 1.3）；\n- `head -3 key.pem` 这类没有 END 的输出之后追加的 `[evidence] E-1=…` 标注行会成为停止行，被整行硬遮，而 v3 与 HEAD 不遮这一行。\n这是对用户决定 D8 的收窄，设计没有把它列为差异。可选修法：生产者声明的 D8 放行允许扣硬区间，或者 PEM 规则排除已声明的代理字节区间。",
+  "source": "redaction-design-2026-10-19.md §4.6 代理字节、D8；workflows/run22-args.json RED-P4f 第 1 条；暂停补丁 pemStateMachine.ts 文件头“代理字节的还原由 4f 做”；U5 FP-01、FP-02；U4 1.3",
+  "severity": "major"
+ },
+ {
+  "area": "幂等（INV-05/K4）",
+  "gap": "“幂等靠构造”有三个反例：\n(1) §3.5.3–3.5.4 在“反斜杠串 + 引号”的值起点上让转义引号值读法“并上裸值 E”。E 从反斜杠起、遇引号即停，只得到 1 个字符 `\\`。第二遍时转义引号读法因已遮判定不产区间，但 E 仍产出 `\\`，边界吸附后扩成 `\\\"`，按 §4.4 会再写一个标记。触发它的是 `{\\\"password\\\":\\\"…\\\"}` 这种最常见的嵌套载体。\n(2) rel.auth-scheme 要求方案词之后跟着满足 token68 或 auth-param 文法的凭据。第一遍之后凭据已是 `[redacted-token]`，含 `[`，不满足 token68，于是第二遍方案词被遮。\n(3) 采纳的暂停 PEM 状态机，文件头自述“PEM 生成器与代码样本上两到三轮收敛”。设计删除多轮、生产也不做确认轮，却没有分析状态机在自身输出上的再入（停止行前移、省略标记紧贴标记等）。\nK4 的 seed 重新 append 依赖 f(f(x)) = f(x)；不幂等会导致内容哈希与 freshness 失配，条目反复 stale。",
+  "source": "U4 K4；U5 INV-05；设计 §3.5.3–3.5.4、§3.8.2 rel.auth-scheme、§4.6；tmp/review-patches/RED-P4c-paused（pemStateMachine.ts 文件头“不动点”段）",
+  "severity": "major"
+ },
+ {
+  "area": "JSON 载体合法性（FP-09）与 wrapped 层级",
+  "gap": "原文视图始终运行，而几种“遮到文末/行尾”的读法不受所在 JSON 字符串字面量边界约束：未闭合引号、找不到闭记号的转义引号值、未闭合容器、url-userinfo 不配平时回退到行尾。v2/v3 由 R8 逐字面量处理，所以能保持合法。实测：\n- v3 对 `{\"stdout\":\"cfg = {\\\"password\\\": [1, 2\"}` 输出合法 JSON；\n- v2/v3 对 `{\"stdout\":\"{\\\"pass\\\": 1}\\npassword: \\\"unterminated\"}` 输出合法 JSON。\n新设计的原文视图会越过 `\"}`，相对 v2/v3 既多遮又破坏 JSON。HEAD 的 url-userinfo 在没有 `@` 时回退遮到行尾（8c 记录），设计也照搬了。\n另外，原文视图新增的转义引号键识别，会对 `{\"stdout\":\"{\\\"password\\\": 12345678}\"}` 产出层级 0 的 wrapped 区间，子视图对同一位置产出层级 1 的区间。§4.3 写“层级与引号取自那个区间”，没有定义两个都恰好覆盖时取哪一个；若取层级 0，就会在字面量里写出未转义的 `\"[redacted]\"`。\n因此 §9.6 的“原本合法的 JSON 输入，输出仍是合法 JSON”按现设计不可能通过。RU-0 对现行门面运行的结构层也会失败：v2/v3/HEAD 对 `{\"a\":\"password='abc\",\"b\":\"x\"}` 的输出已经不是合法 JSON。\n需要定义两点：原文视图的读法在 JSON 字面量边界处截断；wrapped 层级按键引号的反斜杠数推导，或取最大层级。",
+  "source": "U5 FP-09、CAR-04；U4 K13（test/helpers/developerRedaction.ts 钉住的嵌套 JSON 确切输出）；audit-round8c-votes.json RED-P4b4 误伤视角（url-userinfo 回退）；设计 §4.1、§4.3、§4.4、§9.6、RU-0",
+  "severity": "major"
+ },
+ {
+  "area": "v3 PEM 覆盖位置未列为差异（§3.4.4、DB-06、DB-08）",
+  "gap": "设计删除了“与 HEAD PEM 区间取并集”这层底线，只保留状态机。但 v3 R13 把 BEGIN 之后的整段替换成一个标记，这些位置都在 m（位 8、16）里：\n- 行间缩进；\n- 字符类内的 `//` 前缀；\n- RFC 1421/PGP 头行，如 Proc-Type、DEK-Info、Version、Comment。\n实测 v3 会遮掉 YAML 缩进 PEM 第二行的缩进，也会遮掉加密 PEM 的 Proc-Type 与 DEK-Info 整行。采纳的状态机只遮 base64 段和段间标点：`//`、`+`、`==` 被定义为“载体标点不是段”，没有长段的头行被跳过，行首缩进也不遮。这些都是相对 v3/HEAD 的少遮，第 8 节没有对应条目。\nDB-08 还写“必须仍遮：正文行的前缀”，与采纳的状态机行为矛盾。\n同类问题：v2 会遮 YAML 序列 `password:\\n  - x` 中的 `-`，DB-06 只列了块指示符和子键名。",
+  "source": "U1 §3.13 R13 原文及 [p6]、[pem-encrypted]；暂停补丁 pemStateMachine.ts 文件头的“区间覆盖”与“载体标点”说明；设计 §3.4.4、DB-06、DB-08",
+  "severity": "major"
+ },
+ {
+  "area": "HEAD 失败即关与级联位置进入样本期望；DA-02 口径",
+  "gap": "位 16/32/64 直接取 HEAD 门面与台账的 origin。豁免只含裸换行、载体转义换行、既有标记和定界引号，没有排除以下 HEAD 产物：\n- 失败即关骨架：单引号代码含字面 `\\n` 时整篇变成 `[redacted-unaligned]`，U5 FP-08 与 8c 都记为 HEAD 仍存在；\n- unaligned 与 untrusted 行遮蔽；\n- 不动点级联。\n第 8 节对这类位置只有 DA-02。DA-02 的描述是“T3 标记上的级联 4 行”，历史位只写 H/Hs，漏了 Ht（位 32）。而它的机械判定是“只被 H/Hs 遮，且不被 T1∪T3 单趟区间覆盖”，会把整篇骨架的位置，以及任何只被 HEAD 多轮级联遮住的字符，一并归入可批准差异。8c 记录过这种级联：`Cookie: sid=api_key=token=…` 中后续的关键字前缀在第 2 轮才由 v0 遮住。因此批准范围远大于描述，用户按描述批准时可能连带放行秘密字符。\n另一方面，§8.1 规定“默认不批准，修规则恢复遮蔽”，对骨架输出无法执行。需要在推导时显式豁免或单列失败即关位置，把 DA-02 收窄到语法字符，并覆盖位 32。",
+  "source": "U5 FP-08、DIFF-11；audit-round8c-votes.json RED-P4b4 leadsTriage（级联触发前缀）、RED-P4e2 out-of-scope-real（render-skeleton）；设计 §9.1 exemption、DA-02、§8.1",
+  "severity": "major"
+ },
+ {
+  "area": "DB-12 词典单源的泄漏面分析",
+  "gap": "processEvents 和 PCV 现行的键规则是子串匹配 `/api[_-]?key|token|secret|password|authorization|credential/i`，敏感词出现在键名任意位置都算。改用词典单源后，只认后缀键和复合键。DB-12 只分析了 `tokenBudget`、`maxTokens`、`apiKeyId`，并建议批准。但 `secretValue`、`apiKeyValue`、`passwordPlain`、`tokenString`、`client_secret_value`、`authorizationHeader` 这类键同样失去整值替换；它们的字符串叶子只经过不带键上下文的文本脱敏，值本身会外露。`credentials` 还取决于 Q-13。§8.2 的“必须仍遮”列和泄漏面分析都没有覆盖这一类，交给用户批准的依据不完整。",
+  "source": "U4 B8（processEvents.ts:563-575）；U5 K13；设计 §3.5.8、DB-12、Q-15",
+  "severity": "major"
+ },
+ {
+  "area": "RED-P3b 夹具外迁与投影守卫",
+  "gap": "G5 声称覆盖 RED-P3b，但拆包和验收锚点里缺两项：\n(a) 投影守卫测试：扫描 src、test、scripts 下的 .ts/.tsx/.mts/.js/.mjs，用见证闸门规则断言零命中。W1-11 与 run22 的 RED-P3b 包说明都要求它。\n(b) 现有 .ts 测试中带正文的合成 PEM 的迁移，例如 test/Redaction.test.ts、agent-runtime-internal-cleanup.test.ts、evidence-ledger-readback.test.ts、production-evidence-witness-profile.test.ts、witness-gate-rules.test.ts。\n设计反而把含 `-----BEGIN` 字面量的 fuzzCorpus.ts 作为 .ts 冻结保留。\n另外，HIS-09 要求所有秘密示例都是带 SYNTHETIC 标记的合成值，而计划导入的审计攻击输入里有无标记的随机 token（例如 8c 证据中的 ghp_ 随机串），设计没有规范化或守卫步骤。",
+  "source": "U5 CON-18、HIS-09；w1-w2-plan-2026-10-21.md W1-11；workflows/run22-args.json RED-P3b；设计 G5、§9.1、§9.7、§11",
+  "severity": "major"
+ },
+ {
+  "area": "线性论证：YAML 子集引理",
+  "gap": "A2 对 YAML 内层悬空子键的处理，是“落在外层块的行集内就跳过”，实际上按键位置跳过；依据是“内层块 ⊆ 外层块”。但外层嵌套映射对后代的 `子键: 值` 行只用 E 遮值，遇空白即停；内层若是块标量 `|` 或 `>`，本应整行遮。内层被跳过之后，块标量里形如 `k: hello SYNTH` 的行会露出 `SYNTH`。引理只证明了行集包含，没有证明遮蔽位置包含。反过来若不跳过，深层缩进链又会退化为 O(n·d)。修法是让外层读法识别子键的块指示符，并整块遮住。",
+  "source": "设计 §3.5.5、§6.2 的 A2 与子集引理",
+  "severity": "minor"
+ },
+ {
+  "area": "线性与内存论证的其余漏洞",
+  "gap": "(1) 视图预算是全局的，按 DFS 顺序消耗，上限固定为 2n，与深度无关。三层自然嵌套（例如三重 JSON.stringify，每层内容几乎不缩短）总量约 3n，必然超额；先被消耗的预算会让后面无关的区域整段变成 `[redacted-nested-value]`。MM-18“只在对抗输入上”没有依据，也与 FP-08“失败局部化”冲突。\n(2) 内存表把分段映射记为 ≤12 字节/字符。按设计自己的计数（段数 ≤ 2 × 转义数，转义总数 ≤ 1.5n，每段 3 个 Int32），最坏约 36 字节/字符；区间的标记、形态、层级、ruleId 也没计入。48 字节/字符的上界和内存门禁因此不成立。\n(3) 区间映射回原文需要在分段表里定位。§6.2 记为 O(n+s)，但没有给出单调指针方案；按二分是 O(s log n)。\n(4) rel.url-query-tail 的“所在记号含 ://”和 rel.file-line-ref 的“<非空白串>.<ext>”检查的是整个记号，不是有界窗口。同一长记号里有多个软段时逐个回扫，是 O(k·L)，与“锚定在段或行上的有界检查”不符，需要按记号预计算。\n(5) typed-declaration 的语句边界包含“深度 0 的逗号”，需要按深度找下一个逗号，“每行一个单调指针”不够，需要前缀深度表。\n(6) 快路径的前提“只有 \\u、\\/ 能在解码视图里生成触发词”不成立：触发词 `\"data\"` 可以由 `\\\"` 生成。目前靠 secret 触发词兜住，应写进论证或调整触发词。",
+  "source": "设计 §3.3、§3.5.6、§3.8.1、§4.1、§6.2、§6.3、MM-18；U5 FP-08",
+  "severity": "minor"
+ },
+ {
+  "area": "悬空键分支 1 对代码的误伤未如实披露",
+  "gap": "kv.dangling 的分支 1 只看“下一非空行缩进更深”，不区分 `:`（YAML）与 `=`（代码）。对 `const password =\\n    fetch(\\n      url,\\n    );` 这类 prettier 折行，会把所有更深缩进的后续行遮到行尾，直到缩进回落。v2 只遮下一行的首个记号。MM-06 却只写“悬空 = 后下一行代码的首个记号”，低估了多遮范围。需要限定分支 1 适用的分隔符，或在 §8.4 如实列出。",
+  "source": "设计 §3.5.5、MM-06；U1 [m15]",
+  "severity": "minor"
+ },
+ {
+  "area": "DA-01 未获批时的默认行为",
+  "gap": "四个历史版本和 HEAD 都不遮 `Authorization: Bearer x`、`Authorization: Basic x` 里的方案词：v0/v1 因为方案词不足 8 个字符，v2/v3 因为 E4 放行。按设计“未批准默认维持遮蔽”，DA-01 未获批时，`Bearer` 和 `Basic` 会被关键字层的软区间遮成 `[redacted]`。这是对最常见认证头的新增误伤，§8.4 没有列。DA-01 标的“历史位 v2、v3、H”只对 Token、Digest 成立。",
+  "source": "U1 §3.4 E4 与 [b1]；设计 §3.5.3 认证键、DA-01、§8.4",
+  "severity": "minor"
+ },
+ {
+  "area": "见证闸门子集（Q-12）与 DB-03 的交互",
+  "gap": "Q-12 建议把 OpenAI 的 `sk-` 纳入闸门子集，而 fmt.openai-key 默认没有左边界（DB-03 待定）。D5 批准闸门的依据是“在三仓源码中命中为 0”；没有左边界的 `sk-` 会在 `task-scheduler-module`、`risk-assessment-v2` 这类标识符上命中，拒绝整份文件。设计没有给闸门单独的边界参数，也没有把这一交互写进 Q-12。",
+  "source": "redaction-design-2026-10-19 D5；设计 §3.4.1、DB-03、Q-12、RU-8 G4",
+  "severity": "minor"
+ },
+ {
+  "area": "不变量表述",
+  "gap": "INV-04 写“遮蔽的减少只来自 releases.ts 的已批准谓词”，但 releases.ts 之外还有几条减少遮蔽的通道，边界测试守不住它们：\n- DB-03 改的是规则参数；\n- DB-04/05/06/08、DA-02/03、DB-10 是“引擎本来就不产出”；\n- 规则的 `enabled.disabled` 开关。\nINV-03 要求 source、config、no-file 与未知来源逐字相同，且任意来源 ⊇ 未知来源；但台账对 code.search 声明 codeSearchGutter 后，同一文本会比未知来源少遮。应注明 INV-03 在相同声明下比较，并把 D8 声明列为显式例外。\n另外 Q-18 只把 input-too-large 列为 FP-08 的例外，而 engine-error、newline-mismatch 同样输出整篇骨架。",
+  "source": "U5 INV-03、INV-04、FP-08；U4 K6；设计 §3.8、§5、Q-18",
+  "severity": "minor"
+ },
+ {
+  "area": "残余漏遮与 backlog 清单",
+  "gap": "按 OLD-12 的口径，规则声明范围外的写法要进 backlog，但 §8.7 只列了 5 项。U5 §3.4 和第八轮记录的以下各项，设计既没有修，也没有列：\n- TOML `\"\"\"`/`'''` 多行串（L13 只写了 HCL heredoc 与 YAML plain）；\n- properties 空白分隔；\n- HTTPie 头格式；\n- kubectl 引号未闭合子值的续行；\n- terminal env 的 `KEY=abc\"..\"` 紧贴引号，以及 `/` 前导；\n- 见证闸门：PGP 多词头值；以 U+2028、NEL、零宽空格、` | ` 分隔；去掉全部换行的 PKCS#1；\n- 没有数字段的 `xoxa-`、`xoxr-`；\n- 裸键 `token => \"x\"`（Perl/Ruby；设计只对引号键启用 =>）；\n- 前缀 token 后接 `-word`（gitleaks 右边界的取舍）；\n- SAS 的 `sig=` 出现在片段开头。\n另外，“Set-Cookie 逗号折叠进 G 维度”与 DSP-07“只遮第一对的值”矛盾，设计没有说明 G 的判据。",
+  "source": "U5 §3.4、OLD-12；audit-round8c-votes.json RED-P4b4 与 RED-P4e2 的 leadsTriage；audit-round6-votes.json:112、:127；设计 §3.4.3、§3.6、§8.7",
+  "severity": "minor"
+ },
+ {
+  "area": "超线性排查形态覆盖",
+  "gap": "sweep 与第八轮的部分形态没有进入 §6.4 对抗清单或拆包锚点：\n- SAS 规则的对抗形态（PERF-K 点名）；\n- 底线主导形态 `'x://'+':@'.repeat(n)`（8c 建议列入验收）；\n- 认证头近似头名、每行一个未闭合 `${`；\n- sweep 的确切 B 族形态：`'tokens='.repeat`、`'token=|'.repeat`、`'token:x<'.repeat`、`'https://h/cb?'+'token_type=bearer&'.repeat`。\nsplitNameTokens 改为手写分词（RU-5），既没有线性锚点，也没有“与原正则逐例等价”的验证；sweep 复测者曾做过 2013 例等价核对。\n两个未核实项没有任何处置，既不核实也不进 backlog：EvidenceCollector citedRanges/#addCodeSnippet 的 O(A²)，以及 EvidenceLedgerStore.stats() 每次落账全量遍历。",
+  "source": "AlembicAgent/tmp/ctl/sweep-partial.json（evidence 组 findings 第 4 条与 suspectsNotConfirmed；detectors 组 suspects；verifies 中 splitNameTokens 的两票）；audit-round8c-votes.json RED-P4b4 性能视角 leadsTriage；U5 PERF-K、PERF-N；设计 §6.4、§11 RU-5、RU-10",
+  "severity": "minor"
+ },
+ {
+  "area": "误伤棘轮归因",
+  "gap": "已批准设计的测试要求 5（对应 HIS-08）规定“新增改写行必须能归到某条已批准规则的正例”；RED-P5 要求误伤棘轮报告 ZE-1 还原的行数。本设计只保留了 G 越界多遮“只报告不阻塞”和三仓改写行数对比，没有归因要求，也没有说明这是对已批准要求的降级。",
+  "source": "redaction-design-2026-10-19.md:500 测试要求 5；U5 HIS-08；workflows/run20-args.json RED-P5 验收；设计 §9.3 第 3 层、RU-6",
+  "severity": "minor"
+ },
+ {
+  "area": "拆包顺序与文件事实",
+  "gap": "RU-5 把 evidenceFileClass.ts 移进 redactionEngine/sourceClass.ts，并改 EvidenceCapture.ts、EvidenceLedgerStore.ts 和旧 sourcePolicy.ts 的导入。这与 §2.2 及 E7 的过渡期守护直接冲突：守护要求“切换提交之前，src 中除 redactionEngine 自身外没有文件导入它”。移动应放到 RU-6，或在守护里登记例外。\n另外，§2.2 列的四个导入方中，src/tools/runtime/handlers/evidence.ts 并不导入该文件，只在注释里提到。layer-contract 规定 tools 层不得在运行时导入 agent 层，照此“改路径”反而会引入违规导入。",
+  "source": "设计 §2.2、§11 RU-1 E7、RU-5；config/layer-contract.json allowedRuntimeImports；git grep evidenceFileClass",
+  "severity": "minor"
+ },
+ {
+  "area": "权威标注",
+  "gap": "G2 把“规则账、推导记录、回归样本、差异批准记录”整体标为【用户决定】10-23，但“回归样本作为测试数据保存”是待确认的总控解读（Q-01）；G1 已正确注明，G2 没有。§0.1 引用的“误伤也需要处理”与 checkpoint:140 的原话“误伤也要处理”不一致。按用户要求，标为用户决定时只能引用用户所选的原文。",
+  "source": "decisions.md:328；checkpoint-2026-10-12.md:140；用户记忆 decision-attribution；设计 §0.1、§1.1 G2",
+  "severity": "minor"
+ },
+ {
+  "area": "RED-P4f 遗留第 2 条与 FP-03 接线",
+  "gap": "RED-P4f 包说明“dbc078f 复查遗留”第 2 条的总控裁定是：被吞掉的转义换行“规范化重出 \\n，只暴露换行个数”。本设计 §4.4 改为放回“转义换行原字节”，没有说明推翻的理由。\n另外，FP-03（D8 的 sourceRefs 豁免）的接线写成“若可定位”，没有给出落点。若以后经 DeveloperRedactor 传入 resolvedSourceRefs，§6.6 的缓存键只含标注位，缓存将不再透明。",
+  "source": "workflows/run22-args.json RED-P4f“dbc078f 复查遗留”；U5 FP-03；设计 §3.8.3、§4.4、§6.6",
+  "severity": "minor"
+ }
+]

@@ -1,0 +1,279 @@
+{
+  "unitId": "U05",
+  "moduleSummary": "U05 是 src/ai/registry 的模型元数据层：5 个静态模型表（claude/deepseek/google/ollama/openai，共 35 条）经 ModelRegistry 汇总为进程级单例，供 LLMGateway 解析 modelRef、ParameterGuard 过滤/钳制参数、ContextWindow 估算上下文预算；ModelQuirks 把“模型行为特化”投影为布尔旗标供 agent runtime 读取（内核零 provider 名分支）；ProviderConfig 提供 5 个 provider 的默认模型、凭据环境变量名和默认 endpoint。分层正确（只依赖 ModelDefs 类型，无 shared/agent 反向依赖），宿主 ../Alembic 不直接消费这些符号。主要问题不在控制流而在“声明数据是单一事实源”这一承诺没有兑现：OpenAI GPT-5 家族的参数约束与实际 SDK 行为相反，导致默认模型每次调用都打 warn；未注册模型的动态兜底静默发生并把输出上限钳到 8192；V4 判定在 quirks/transport/registry 三处各自维护；约一半声明字段（capabilities、deprecated、effortLevels、requiresContentPassback）无消费者。没有 critical/high 级缺陷。",
+  "files": [
+    {
+      "path": "src/ai/registry/ModelQuirks.ts",
+      "lines": 72,
+      "readCompletely": true,
+      "responsibility": "把 modelRef 解析为 provider 行为特化档案（强制 tool_choice 不可用、analyze 首轮接地守卫适格、toolChoice=none 时隐藏 schema、接地策略附加句、文本工具调用兼容桥），注册表命中优先用声明数据，未命中回退旧内核同款名字正则；另持有文本兼容桥 call-id 前缀和来源标记常量。不拥有实际的参数过滤（ParameterGuard）或 wire 协议改写（DeepSeekTransport）。",
+      "interface": [
+        { "name": "ModelQuirkProfile", "kind": "interface", "contract": "5 个只读旗标；usesTextToolCallCompat 当前无生产消费者。" },
+        { "name": "TEXT_COMPAT_CALL_ID_PREFIX", "kind": "const", "contract": "'call_deepseek_compat_'；须与 deepseekToolCallCompat.ts 生成的 id 前缀一致（目前靠手抄字面量保持一致）。" },
+        { "name": "TEXT_COMPAT_CALL_SOURCE", "kind": "const", "contract": "'deepseek_text_compat'，AgentRuntime 标注工具调用来源。" },
+        { "name": "NATIVE_TOOL_CALL_SOURCE", "kind": "const", "contract": "'native_or_provider_tool_call'，非兼容桥调用的来源标签。" },
+        { "name": "isTextCompatToolCallId", "kind": "function", "contract": "输入 string|null|undefined；按前缀判断是否兼容桥生成的调用；不抛错。" },
+        { "name": "resolveModelQuirks", "kind": "function", "contract": "输入 modelRef（'provider:apiModelId'、裸 apiModelId、null）；先 registry.get 精确 id，再 findByApiModelId 裸 id，未命中走名字正则；纯函数、不抛错、无缓存、无日志。" }
+      ],
+      "consumers": [
+        "src/agent/runtime/ProviderToolChoicePolicy.ts（forcedToolChoiceUnsupported 决定 PCV tool-choice mode；analyzeGroundingGuardEligible 决定首轮接地守卫）",
+        "src/agent/runtime/llmInput.ts（dropToolSchemasWhenToolChoiceNone 决定 toolChoice=none 时是否隐藏 schema）",
+        "src/agent/runtime/PcvNodeEvidenceRecorder.ts（forcedToolChoiceUnsupported 写入 PCV 证据）",
+        "src/agent/runtime/AnalyzeGroundingGuard.ts（groundingPolicyProviderNote 拼接接地策略文案）",
+        "src/agent/runtime/AgentRuntime.ts（isTextCompatToolCallId/来源常量标注 function call 来源）",
+        "宿主 ../Alembic/lib、bin：无直接使用；不在公开面（src/ai/index.ts 未导出）"
+      ],
+      "dependencies": ["./ModelRegistry.js（getModelRegistry 单例）"],
+      "failureHandling": "纯同步计算，不抛错；null/空 ref 归一为 ''。注册表命中与正则回退两条分支均无诊断日志（属于判定而非降级，可接受，但未注册 ref 走名字回退时无法从日志看出）。",
+      "testCoverage": "test/ai-provider.test.ts 的 describe('resolveModelQuirks') 覆盖 V4/deepseek-chat/deepseek-reasoner/gemini/未注册 V4 名/null 与 isTextCompatToolCallId。缺口：全部用裸 ref，未覆盖生产实际传入的 'deepseek:deepseek-v4-flash' 前缀形态（AgentRuntime 构造为 `${aiProvider.name}:${model}`）；未覆盖与 DeepSeekTransport V4_PATTERN 的一致性；未断言兼容桥生成 id 与前缀常量一致。",
+      "layerFit": "合适：provider 名判定限定在 src/ai，内核只读旗标，符合 ai → shared 分层。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/ai/registry/ModelRegistry.ts",
+      "lines": 144,
+      "readCompletely": true,
+      "responsibility": "汇总 5 个静态模型表为 Map<id, ModelDef>，提供精确/裸 id/provider+id 查找、未注册模型的保守动态定义、按 provider/能力列举和运行时注册；导出进程级单例 getModelRegistry。不拥有参数过滤、provider 别名归一化或 transport 选择。",
+      "interface": [
+        { "name": "ModelRegistry", "kind": "class", "contract": "公开（ai 子路径与根 facade）。get(id) 精确查找；findByApiModelId(apiModelId) 返回首个匹配；resolve(provider, apiModelId) 不做别名归一；resolveOrCreate(provider, apiModelId) 未命中时以 `provider as ProviderId` 未校验强转创建动态定义（128K 上下文、8192 输出、temperature 0..2、toolChoice 允许），静默无日志；listByProvider/listActive/findByCapability 过滤 deprecated；getContextWindow；register 覆盖同 id；size。均不抛错。" },
+        { "name": "getModelRegistry", "kind": "function", "contract": "惰性创建并返回全局单例；无 reset；register() 的改动对整个进程（含 ModelQuirks）生效。" }
+      ],
+      "consumers": [
+        "src/ai/gateway/LLMGateway.ts（#resolveModel：前缀形态走 resolveOrCreate，裸形态走 get/findByApiModelId 再 resolveOrCreate）",
+        "src/ai/registry/ModelQuirks.ts（get/findByApiModelId 取声明数据）",
+        "src/agent/context/ContextWindow.ts（resolveTokenBudget：resolve(providerHint, modelName) 取 contextWindow，未命中回退自有正则表）",
+        "src/ai/index.ts（公开再导出 ModelRegistry/getModelRegistry）",
+        "宿主 ../Alembic/lib、bin：无使用"
+      ],
+      "dependencies": ["./ModelDefs.js（类型）", "./models/claude.js", "./models/deepseek.js", "./models/google.js", "./models/ollama.js", "./models/openai.js"],
+      "failureHandling": "所有查找未命中返回 undefined；resolveOrCreate 的动态兜底是降级路径但不打日志也不返回“动态”标记，调用方无法区分；provider 参数不校验。",
+      "testCoverage": "test/ai-provider.test.ts：resolveOrCreate('openai','dynamic-test') 字段形状、resolve('claude','claude-opus-4-7')/resolve('deepseek','deepseek-v4-pro') 作为 ParameterGuard 夹具。缺口：无注册表不变量测试（id 唯一且等于 provider:apiModelId、apiModelId 全局唯一——findByApiModelId 依赖它、defaultModelId/migrateToId 可解析、defaultEffort ∈ allowedValues）；listByProvider/listActive/findByCapability/getContextWindow/register 无测试。",
+      "layerFit": "合适（ai 层元数据）。但头注释声称已“替代 ContextWindow.MODEL_CONTEXT_WINDOWS 正则表”并列出 Host UI/Routes 消费方，与事实不符。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/ai/registry/ProviderConfig.ts",
+      "lines": 56,
+      "readCompletely": true,
+      "responsibility": "5 个 provider 的静态描述：显示名、默认模型 id、凭据/endpoint 环境变量名、默认 baseUrl；getProviderConfig 按精确 id 查找。不做别名归一化（由 configuration.canonicalProvider 负责），不读环境变量。",
+      "interface": [
+        { "name": "PROVIDER_CONFIGS", "kind": "const", "contract": "公开可变数组，顺序即 configuration 的 fallback 枚举顺序与 LLMGateway 连接装配顺序；ollama.keyEnvVar 为 '' 哨兵（表示无需凭据）。" },
+        { "name": "getProviderConfig", "kind": "function", "contract": "输入 string，精确、大小写敏感匹配；未命中返回 undefined，不抛错。" }
+      ],
+      "consumers": [
+        "src/ai/configuration.ts（canonicalProvider、defaultModel、providerKeyEnv、resolveConnection、detectProvider、availableFallbacks、aiConfigInfo）",
+        "src/ai/gateway/LLMGateway.ts（构造时为每个 provider resolveConnection）",
+        "src/ai/index.ts（公开再导出）",
+        "宿主 ../Alembic：不直接导入；但 ../Alembic/lib/infrastructure/config/RuntimeConfigLoadReceipt.ts:7 另抄了一份 DeepSeek 默认 endpoint"
+      ],
+      "dependencies": ["./ModelDefs.js（ProviderConfig 类型）"],
+      "failureHandling": "纯数据；未知 id 由 configuration.providerConfig 抛 'Unknown AI provider'。",
+      "testCoverage": "test/ai-provider.test.ts 断言 PROVIDER_CONFIGS 非空与 openai 条目；未断言每个 defaultModelId 都能在注册表解析（目前人工确认 5 个均已注册）。",
+      "layerFit": "合适。头注释提到的 LlmConfigModal.tsx/ai.ts 不在本仓，属轻微文档漂移。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/ai/registry/models/claude.ts",
+      "lines": 172,
+      "readCompletely": true,
+      "responsibility": "Claude 9 条模型声明（Opus 4.7/4.6/4.5/4.1、Sonnet 4.6/4.5、Haiku 4.5，及 2 条已过 retireDate 的 deprecated）：容量、推理模式、参数约束（Opus 4.7 禁 temperature/topP/topK）。",
+      "interface": [
+        { "name": "CLAUDE_MODELS", "kind": "const", "contract": "ModelDef[]；只登记别名 id，不含带日期的快照 id（除两条 deprecated）；capabilities 对象在条目间共享引用。" }
+      ],
+      "consumers": ["src/ai/registry/ModelRegistry.ts（汇总）"],
+      "dependencies": ["../ModelDefs.js（类型）"],
+      "failureHandling": "纯数据。",
+      "testCoverage": "间接：test/ai-provider.test.ts 用 claude-opus-4-7 验证 ParameterGuard 过滤 temperature/topP/topK。无数据不变量测试。",
+      "layerFit": "合适。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/ai/registry/models/deepseek.ts",
+      "lines": 93,
+      "readCompletely": true,
+      "responsibility": "DeepSeek V4 Flash/Pro 与 legacy deepseek-chat/deepseek-reasoner 声明；V4 用 toolChoice.allowed=false 作为“强制 tool_choice 不可用”的单一声明源（ModelQuirks 与 ParameterGuard 均读取）。",
+      "interface": [
+        { "name": "DEEPSEEK_MODELS", "kind": "const", "contract": "ModelDef[]；V4 reasoningEffort allowedValues ['high','max']；deepseek-reasoner capabilities.toolCalling=false（无人执行该约束）。" }
+      ],
+      "consumers": ["src/ai/registry/ModelRegistry.ts（汇总；经 ModelQuirks/ParameterGuard 间接消费 toolChoice/reasoningEffort 规则）"],
+      "dependencies": ["../ModelDefs.js（类型）"],
+      "failureHandling": "纯数据。",
+      "testCoverage": "间接：test/ai-provider.test.ts 用 deepseek-v4-pro 验证 toolChoice 过滤原因；resolveModelQuirks 用例覆盖 v4-flash/chat/reasoner。",
+      "layerFit": "合适；但 V4 thinking 下禁 temperature 的事实只写在 DeepSeekTransport，没有在声明里表达。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/ai/registry/models/google.ts",
+      "lines": 147,
+      "readCompletely": true,
+      "responsibility": "Gemini 3.x preview、2.5 稳定版与 legacy 2.0/1.5 共 8 条声明。",
+      "interface": [
+        { "name": "GOOGLE_MODELS", "kind": "const", "contract": "ModelDef[]；声明了 effortLevels/defaultEffort，但没有 reasoningEffort 参数规则，ParameterGuard 会把任何 reasoningEffort 过滤掉。" }
+      ],
+      "consumers": ["src/ai/registry/ModelRegistry.ts（汇总）"],
+      "dependencies": ["../ModelDefs.js（类型）"],
+      "failureHandling": "纯数据。",
+      "testCoverage": "无直接测试；ModelQuirks 用例仅以 gemini-2.5-pro 验证 dropSchemas。",
+      "layerFit": "合适。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/ai/registry/models/ollama.ts",
+      "lines": 73,
+      "readCompletely": true,
+      "responsibility": "常见本地 Ollama 模型（llama3/llama3.2/qwen2/mistral）的保守默认；未注册本地模型交给 createDynamicDef。",
+      "interface": [
+        { "name": "OLLAMA_MODELS", "kind": "const", "contract": "ModelDef[]；ollama:llama3 是 ProviderConfig 默认模型（8K 上下文、4096 输出）。" }
+      ],
+      "consumers": ["src/ai/registry/ModelRegistry.ts（汇总）"],
+      "dependencies": ["../ModelDefs.js（类型）"],
+      "failureHandling": "纯数据。",
+      "testCoverage": "无直接测试。",
+      "layerFit": "合适。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/ai/registry/models/openai.ts",
+      "lines": 219,
+      "readCompletely": true,
+      "responsibility": "OpenAI GPT-5.5/5.4/5 家族与 legacy gpt-4o 共 10 条声明：容量、reasoning_effort 级别、参数约束。",
+      "interface": [
+        { "name": "OPENAI_MODELS", "kind": "const", "contract": "ModelDef[]；所有 GPT-5 系声明 temperature 允许 0..2（与固定版本 @ai-sdk/openai 对推理模型的处理相反）；gpt-5/gpt-5-mini/gpt-5-nano 没有 reasoningEffort 规则；gpt-5-nano 标为 reasoning.supported=false。" }
+      ],
+      "consumers": ["src/ai/registry/ModelRegistry.ts（汇总；ProviderConfig 默认 openai:gpt-5.5）"],
+      "dependencies": ["../ModelDefs.js（类型）"],
+      "failureHandling": "纯数据。",
+      "testCoverage": "test/ai-provider.test.ts 仅断言默认模型 id；无参数约束与 SDK 行为一致性测试。",
+      "layerFit": "合适。",
+      "verdict": "needs-fix"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U05-F1",
+      "file": "src/ai/registry/models/openai.ts",
+      "line": 28,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "GPT-5 家族声明 temperature 可用，但固定版本 SDK 对推理模型强制剥离，默认模型每次调用都打 warn 且守卫审计失真",
+      "evidence": "openai.ts:28 `temperature: { allowed: true, min: 0, max: 2 },`（gpt-5.5，其余 GPT-5 条目 51/75/98/121/144/167/185/199 相同）；AiProvider.ts:339 `temperature: opts.temperature ?? 0.7,`（另 315/242/355 默认 0.7/0.3）；node_modules/@ai-sdk/openai@4.0.71 dist/index.js:58 `isReasoningModel = ... gptVersion.major >= 5 && !isGptChatModel`，:1224-1230 `if (resolvedReasoningEffort !== \"none\" || !modelCapabilities.supportsNonReasoningParameters) { ... baseArgs.temperature = void 0; warnings.push({ type: \"unsupported\", feature: \"temperature\" ...`；sdkProtocol.ts:55-58 对每条 warning 打 `Logger.warn('[ai-sdk] provider=... warning=... feature=...; inspect model capabilities')`。另：gpt-5/gpt-5-mini（161-169、179-187）reasoning.mode='reasoning_effort' 却没有 reasoningEffort 规则；gpt-5-nano（197）`reasoning: { supported: false }`。",
+      "failureScenario": "默认 provider openai、默认模型 openai:gpt-5.5：AiProvider 每次 chat/chatWithTools/chatStructured 都传 temperature 0.7/0.3 → ParameterGuard 依注册表判定合法、filtered 为空 → OpenAiTransport 不传 reasoningEffort → SDK 判为推理模型剥离 temperature 并返回 warning → 每次调用一条 warn 日志“inspect model capabilities”。长扫描（数百轮）把真正的 SDK 警告淹没；Gateway 的 filtered 审计声称 temperature 已生效，与实际请求不符。直接调用 LLMGateway 并传 reasoningEffort 的调用方在 gpt-5/gpt-5-mini 上会被 ParameterGuard 以“不支持 reasoningEffort”静默过滤（仅 debug）。",
+      "suggestedFix": "把 GPT-5 系 temperature/topP 改为 `{ allowed: false, reason: 'OpenAI reasoning model: SDK strips temperature unless reasoningEffort=none (5.1+)' }`，让 ParameterGuard 在网关层过滤并记录原因（只改数据，不改公开类型与宿主可见行为——实际 wire 请求本来就不含 temperature，只是少了 warn 噪音）；若要保留 5.1+ 在 effort=none 时的 temperature，需在 ParameterGuard 为 temperature 增加 disabledWhen 语义（单独评估）。同时为 gpt-5/gpt-5-mini/gpt-5-nano 补 reasoningEffort 规则（minimal/low/medium/high）并把 gpt-5-nano 改为 reasoning.supported=true。补一条测试：对 OPENAI_MODELS 断言 temperature 规则与 @ai-sdk/openai getOpenAILanguageModelCapabilities 的 isReasoningModel 一致。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U05-F2",
+      "file": "src/ai/registry/ModelRegistry.ts",
+      "line": 74,
+      "severity": "medium",
+      "category": "observability",
+      "title": "resolveOrCreate 的动态兜底静默发生，并把未注册模型的输出上限钳到 8192",
+      "evidence": "ModelRegistry.ts:74-79 `resolveOrCreate(...) { return ( this.resolve(provider, apiModelId) ?? this.createDynamicDef(provider as ProviderId, apiModelId) ); }`，:118-119 `contextWindow: 128_000, maxOutputTokens: 8_192,`，整段无日志也无“动态”标记；LLMGateway.ts:319-328 前缀形态 modelRef 直接调用 `registry.resolveOrCreate(provider, model)`，只有无前缀分支（:339-343）打了 unregistered_model_fallback；ParameterGuard.#guardMaxTokens `out.maxTokens = Math.min(val, model.maxOutputTokens);` 钳制不写 filtered。",
+      "failureScenario": "运行时 modelRef 恒为 `${aiProvider.name}:${model}`（AgentRuntime.ts:236-238、AiProvider._modelRef），因此所有生产调用都走前缀分支。用户设置 ALEMBIC_AI_MODEL=claude-sonnet-4-5-20250929（带日期的快照 id）或 gemini-3-pro-preview 等未登记名 → 静默得到动态定义 → chatStructured 默认 maxTokens 32768 被钳到 8192 → 大型结构化输出（挖掘候选 JSON）被截断、extractJSON/schema 校验失败返回 null，日志里没有任何一条说明“模型未注册、已按保守默认运行”，排查只能靠读源码。",
+      "suggestedFix": "在 resolveOrCreate 走 createDynamicDef 时用 @alembic/core/logging 打一条可定位诊断（如 `[ModelRegistry] dynamic_model_def provider=... model=... maxOutputTokens=8192 contextWindow=128000`，按 id 去重只打一次），或让 createDynamicDef 先按最长 apiModelId 前缀继承同 provider 已登记家族（'claude-sonnet-4-5-20250929' → claude-sonnet-4-5）再退到保守默认。前者不改公开签名；后者改变未注册模型的有效参数上限（宿主可见：输出不再被钳到 8192），需在变更说明中注明。ParameterGuard 钳制 maxTokens 时也应写入 filtered（属 U-ParameterGuard 单元）。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U05-F3",
+      "file": "src/ai/registry/ModelQuirks.ts",
+      "line": 40,
+      "severity": "low",
+      "category": "duplication",
+      "title": "DeepSeek V4 判定在 ModelQuirks、DeepSeekTransport、注册表三处各自维护且口径不同",
+      "evidence": "ModelQuirks.ts:40 `const V4_NAME_RE = /deepseek.*v4|deepseek-v4/i;`（第二个分支被第一个完全覆盖，是死分支）；DeepSeekTransport.ts:18 `const V4_PATTERN = /deepseek-(?:v4|flash|pro)/i;` 且 :69-70 对 isV4 直接 `toolChoice: isV4 ? undefined : request.toolChoice, temperature: isV4 && hasTools ? undefined : ...`（不打日志、不读注册表）；deepseek.ts:33/54 用 `toolChoice: { allowed: false, ... }` 声明。",
+      "failureScenario": "模型名 'deepseek-pro-0901' 或 'deepseek-flash'（未登记）：ModelQuirks 走正则回退判定 forcedToolChoiceUnsupported=false、analyzeGroundingGuardEligible=false，运行时按“可强制 tool_choice”编排 analyze 首轮；DeepSeekTransport 却按 V4 静默丢弃 tool_choice 与 temperature，PCV 证据 observedToolChoiceMode=null，与实际请求不一致。反之 'deepseek-v4' 以外的命名变化也会让三处结论分叉。当前默认模型 deepseek-v4-flash 三处一致，因此为潜在漂移。",
+      "suggestedFix": "把 V4 判定收敛为一个 src/ai 内导出的函数（例如在 ModelQuirks 增加 isDeepSeekV4Family(ref)，或由 DeepSeekTransport 通过 getModelRegistry().resolve('deepseek', model) 读取 toolChoice 规则），两处共用；删除 V4_NAME_RE 的冗余分支。不改公开面，不改当前已登记模型的行为。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U05-F4",
+      "file": "src/ai/registry/ModelQuirks.ts",
+      "line": 31,
+      "severity": "low",
+      "category": "duplication",
+      "title": "兼容桥 call-id 前缀常量与生成处手抄字面量，注释“同宿”不实",
+      "evidence": "ModelQuirks.ts:30-31 `/** 文本兼容桥的 call-id 前缀与来源标记(与 transport 的 deepseekToolCallCompat 同宿)。 */ export const TEXT_COMPAT_CALL_ID_PREFIX = 'call_deepseek_compat_';`；src/ai/deepseekToolCallCompat.ts:83 `id: \\`call_deepseek_compat_${calls.length + 1}\\`,`（不导入常量）；AgentRuntime.ts:2469 `return isTextCompatToolCallId(call.id) ? TEXT_COMPAT_CALL_SOURCE : NATIVE_TOOL_CALL_SOURCE;`。",
+      "failureScenario": "任一处改动前缀（如为避免跨轮 id 重复改成带随机后缀的新前缀）而另一处未同步时，AgentRuntime 会把 DeepSeek 文本兼容桥转译出的调用标成 native_or_provider_tool_call，PCV/ActiveContext 把兼容转译当作 provider 原生 tool_calls 证据，违背该标记存在的目的；现有测试各自写死字面量，不会报错。",
+      "suggestedFix": "deepseekToolCallCompat.ts 改为 `import { TEXT_COMPAT_CALL_ID_PREFIX } from './registry/ModelQuirks.js'` 生成 id（或把常量下沉到 deepseekToolCallCompat.ts 由 ModelQuirks 再导出），修正注释；加一条测试断言 parseDeepSeekTextToolCalls 的结果满足 isTextCompatToolCallId。内部改动，不涉及公开面。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U05-F5",
+      "file": "src/ai/registry/ModelQuirks.ts",
+      "line": 70,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "usesTextToolCallCompat 旗标无生产消费者且语义与实际 transport 不符",
+      "evidence": "ModelQuirks.ts:26-27 `/** provider 走文本工具调用兼容桥(transport 层把文本解析为 functionCalls)。 */ usesTextToolCallCompat: boolean;`，:70 `usesTextToolCallCompat: isDeepSeek,`；rg 全仓只有 test/ai-provider.test.ts:296/304 读取。兼容桥实际只在 DeepSeekTransport.ts:102 调用。",
+      "failureScenario": "modelRef 'openai:deepseek-v4-flash'（经 OpenAI 兼容代理访问 DeepSeek，走 OpenAiTransport，没有兼容桥）时旗标仍为 true；下一个按该旗标决定是否期待文本工具调用的消费者会得出错误结论。当前无人读取，不影响运行。",
+      "suggestedFix": "删除该字段及对应测试断言（ModelQuirks 未进入公开面，属内部改动）；若要保留，应改为由“实际 transport 是否 DeepSeekTransport”（即 def.provider==='deepseek' 或前缀为 deepseek）推导，而非名字正则。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U05-F6",
+      "file": "src/ai/registry/ModelRegistry.ts",
+      "line": 77,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "provider 参数既不归一化别名也不校验，resolveOrCreate 以 as 强转造出非法 ProviderId",
+      "evidence": "ModelRegistry.ts:54 `resolve(provider: string, apiModelId: string)` 直接拼 `${provider}:${apiModelId}`；:77 `this.createDynamicDef(provider as ProviderId, apiModelId)`；ContextWindow.ts:242-243 `const providerHint = provider || process.env.ALEMBIC_AI_PROVIDER || ''; const regDef = providerHint ? registry.resolve(providerHint, modelName) : undefined;`；configuration.ts:25-29 另有 ALIASES（gemini/google-gemini/anthropic）。",
+      "failureScenario": "ALEMBIC_AI_PROVIDER=auto（自动探测的常见配置）或别名 gemini/anthropic 时，ContextWindow 调 resolve('auto'|'gemini', 'gemini-3-flash-preview') 必然未命中，注册表在预算计算中完全不起作用，只能靠 ContextWindow 自带的重复正则表；公开 API 调用 getModelRegistry().resolveOrCreate('anthropic', 'x') 会得到 provider:'anthropic' 的 ModelDef，交给 LLMGateway 时 #getTransport 找不到对应 transport。当前 LLMGateway 先经 configuredProvider 归一化，未触发。",
+      "suggestedFix": "在 resolve/resolveOrCreate 入口用 configuration.canonicalProvider 归一化（同在 src/ai，无环依赖），无法归一时 resolve 返回 undefined、resolveOrCreate 抛 Error('Unknown AI provider')，去掉 as 强转；ContextWindow 侧改为在 providerHint 缺失时用 findByApiModelId（属 ContextWindow 单元）。resolveOrCreate 对非法 provider 由“返回畸形定义”改为抛错，属公开行为收紧，需随决定②（公开面收窄）一并评估。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U05-F7",
+      "file": "src/ai/registry/ModelRegistry.ts",
+      "line": 82,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "半数查询 API 无任何消费者，头注释声称的“替代 ContextWindow 正则表 / Host UI 列表”均未发生",
+      "evidence": "ModelRegistry.ts:5 `替代 ContextWindow.MODEL_CONTEXT_WINDOWS 正则表和各 Provider 中的硬编码判断。`、:10 `Host UI / Routes: 查询可用模型列表`；listByProvider(:82)、listActive(:87)、findByCapability(:92)、getContextWindow(:97)、register(:102)、size(:107) 在 src 与 ../Alembic/lib、bin 中零调用；resolve 的遍历回退（:61-65）对内置条目不可达（内置 id 恒为 provider:apiModelId）；ContextWindow.ts:173-215 仍保留整张与注册表数值重复的正则表。",
+      "failureScenario": "新增/修改模型容量时需要同时改 models/*.ts 与 ContextWindow 正则表；只改注册表时，在 ALEMBIC_AI_PROVIDER 未设或为 auto 的部署里（见 F6）预算仍取旧正则值，两者悄然分叉。头注释误导维护者以为正则表已退役。",
+      "suggestedFix": "修正头注释为真实消费方（LLMGateway、ModelQuirks、ContextWindow 预算）；无消费者的查询方法与 register 是否删除依赖待定决定②（公开面收窄，451 个绑定），在决定前不改导出；ContextWindow 正则表收敛到注册表属 ContextWindow 单元。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U05-F8",
+      "file": "src/ai/registry/models/deepseek.ts",
+      "line": 81,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "大量声明字段无消费者：capabilities、deprecated/migrateToId、effortLevels、requiresContentPassback",
+      "evidence": "deepseek.ts:81 `capabilities: { ...BASE_DEEPSEEK_CAPS, toolCalling: false },`（全仓无 `capabilities.toolCalling` 读取，Gateway 照常把 tools 发给 deepseek-reasoner）；deepseek.ts:72/91、openai.ts:217、claude.ts:155/170 的 `deprecated: { retireDate, migrateToId }` 只被无消费者的 listActive/listByProvider/findByCapability 读取，四个 retireDate（2026-06-15、2026-07-14、2026-07-24）均已早于今天 2026-10-01；google.ts:24-25 等 effortLevels/defaultEffort 在无 reasoningEffort 规则时永远不生效；requiresContentPassback 全仓无读取。",
+      "failureScenario": "用户沿用 ALEMBIC_AI_MODEL=deepseek-chat 或 gpt-4o：注册表明知其已过退役日期并给出 migrateToId，但 Gateway/ModelQuirks 不发任何告警，若厂商已下线，用户只能看到通用 4xx/model_not_found；deepseek-reasoner 的 toolCalling=false 声明与实际下发 tools 的行为矛盾，读者会误以为有能力门控。",
+      "suggestedFix": "二选一并写明：(a) 在 LLMGateway#resolveModel 命中 deprecated 定义时打一次 warn（含 retireDate 与 migrateToId），并在 capabilities.toolCalling=false 时拒绝或剥离 tools 并记诊断；(b) 若这些字段只是描述性元数据，在 ModelDefs.ts 注释中明确“仅供展示、不参与执行”。(a) 改变宿主可见日志/请求，(b) 仅文档；字段本身属公开类型，删除需随决定②。",
+      "confidence": "medium",
+      "scope": "public-api"
+    },
+    {
+      "id": "U05-F9",
+      "file": "src/ai/registry/ModelRegistry.ts",
+      "line": 21,
+      "severity": "low",
+      "category": "test-gap",
+      "title": "注册表数据不变量与 quirks 生产形态 modelRef 均无测试",
+      "evidence": "ModelRegistry.ts:21-27 合并 5 张表后 :34 `this.#models.set(def.id, def);`（重复 id 会静默覆盖）；:44-50 findByApiModelId 返回“首个匹配”，依赖 apiModelId 全局唯一；test/ai-provider.test.ts:289-326 的 resolveModelQuirks 用例全部是裸 ref（'deepseek-v4-flash'），而 AgentRuntime.ts:236-238 生产传入 'deepseek:deepseek-v4-flash'。",
+      "failureScenario": "新增一条与现有 id 或 apiModelId 重复的模型（例如在 ollama 表登记本地 'deepseek-v4-flash'）时，Map 静默覆盖或 findByApiModelId 命中错误 provider，ModelQuirks 对裸 ref 的判定随之改变，现有测试全部通过；前缀形态的 get 分支若被改坏，quirks 测试也不会发现。",
+      "suggestedFix": "在 test/ai-provider.test.ts 增加数据不变量用例：id 唯一且等于 `${provider}:${apiModelId}`、apiModelId 全局唯一、ProviderConfig.defaultModelId 与 deprecated.migrateToId 均可 get、defaultEffort ∈ reasoningEffort.allowedValues、effortLevels 与 allowedValues 一致；resolveModelQuirks 增加 'deepseek:deepseek-v4-flash' 与 'google:gemini-2.5-pro' 前缀用例。仅测试改动。",
+      "confidence": "high",
+      "scope": "module"
+    }
+  ],
+  "crossFileNotes": [
+    "“模型约束单一事实源”实际分散在四处：models/*.ts 声明、ParameterGuard（只对 toolChoice 支持 disabledWhen）、DeepSeekTransport（V4 时硬编码剥离 toolChoice/temperature 且不打日志，DeepSeekTransport.ts:69-70）、固定版本 @ai-sdk/openai 自带的推理模型能力表（剥离 temperature/topP）。建议以注册表为准，把 transport/SDK 的隐式剥离反映为声明（temperature 的 disabledWhen:'thinking' 需扩展 ParameterGuard），并让 transport 侧剥离打诊断日志——涉及 U05、ParameterGuard、DeepSeekTransport 三个单元。",
+    "ContextWindow.MODEL_CONTEXT_WINDOWS（src/agent/context/ContextWindow.ts:173-215）与注册表 contextWindow 数值完全重复；resolveTokenBudget 只在 providerHint 可用时查注册表且不归一化别名/auto，也不用 findByApiModelId，导致自动探测部署下注册表不参与预算。建议 ContextWindow 改用 findByApiModelId/规范化 provider，再删除正则表（属 agent/context 单元）。",
+    "SystemRunContextFactory.createContextWindow（src/agent/service/SystemRunContextFactory.ts:29-32）从不传 provider，完全依赖 process.env.ALEMBIC_AI_PROVIDER；AiProvider.name 本可直接提供 providerHint。",
+    "LLMGateway#resolveModel 的无前缀分支先调 registry.get(modelRef)，但该分支只在 modelRef 不含 ':' 时进入，而所有注册 id 都含 ':'，get 必然未命中，是死调用（属 gateway 单元）。",
+    "deepseekToolCallCompat.ts:83 生成的 id 每个响应都从 call_deepseek_compat_1 起编，跨轮次会出现重复 tool call id；若该 id 进入回传给 provider 的 transcript，可能与上一轮工具结果冲突（属 ai/transport 单元，需追踪 normalizeToolTranscriptForChatCompletions）。",
+    "宿主 ../Alembic/lib/infrastructure/config/RuntimeConfigLoadReceipt.ts:7 另抄 DeepSeek 默认 endpoint，与 ProviderConfig.ts:33 重复；属跨仓重复，是否由宿主改读 PROVIDER_CONFIGS 依赖决定②/③。",
+    "ModelQuirks 未进入公开面而 ModelRegistry/ProviderConfig/全部 ModelDef 类型都在公开面；宿主生产代码对本单元零直接引用，本单元导出是决定②（公开面收窄）的直接候选。"
+  ]
+}

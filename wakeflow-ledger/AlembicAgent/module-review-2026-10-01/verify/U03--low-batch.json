@@ -1,0 +1,60 @@
+{
+  "verdicts": [
+    {
+      "findingId": "U03-F4",
+      "verdict": "confirmed",
+      "reasoning": "toolTranscript.ts:52-58 cloneWithoutToolCalls 只删 tool_calls/toolCalls/reasoning_content/reasoningContent，assistantToolCallsAsText（L69-73）展开 clone 后仍带原 continuation。sdkProtocol.ts:174 对每条 assistant 消息都调用 replaySdkContinuation；sdkContinuation.ts:190-192 在当前 toolCalls 中找不到 tool-call part 时 reject('tool_projection_changed')（content 已被改写，也可能先命中 text_projection_changed 或 projection_binding_changed），每次都 warn '[ai-sdk] continuation_filtered ... native metadata omitted'。DeepSeekTransport.ts:48-52 已对转写单独 warn。行为结果正确（续接被丢弃、回落到纯文本），问题只是每次请求一条错误归因的告警噪声，属实但低严重度。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "在 cloneWithoutToolCalls 中同时 delete clone.continuation（转写后已不是原生协议回执，原生续接本就不可回放）；在 test/llm-input-correctness.test.ts 补一个用例：带 content-replay-v1 continuation 的不完整工具轮次被转写后结果不含 continuation。内部函数，不改公开面。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U03-F5",
+      "verdict": "confirmed",
+      "reasoning": "deepseekToolCallCompat.ts:83 以 calls.length+1 生成 id，每个响应都从 call_deepseek_compat_1 开始。跨轮次重复会影响：processEvents correlationId、EvidenceCapture.ts:182/186/215/223/243 写入证据台账的 callId、PcvNodeEvidenceRecorder 的 finding ref（含 callId 的 shortHash，随后 dedupeBy ref）；此外 strategies/pipeline/attempt.ts:36-39 的 sameObservation 优先按 callId 配对观察与返回的 toolCalls，同名工具多轮兼容调用时只能依赖顺序与 matched 集合避免错配。当前顺序一致时不会错配，但追溯唯一性确实缺失。AgentRuntime.ts:2467 只按前缀判定来源，改后缀不影响。现有测试（llm-input-correctness、transport-protocols、provider-facades）字面量断言 call_deepseek_compat_1，需要同步改为前缀断言。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "保留 TEXT_COMPAT_CALL_ID_PREFIX 前缀，追加每响应唯一段，例如 `call_deepseek_compat_${randomUUID().slice(0, 8)}_${n}`（或由 DeepSeekTransport 传入响应序号以保持可复现）；同步把三个测试中对 'call_deepseek_compat_1' 的精确断言改为前缀/模式断言。不改公开面。",
+      "behaviorChange": "visible"
+    },
+    {
+      "findingId": "U03-F6",
+      "verdict": "confirmed",
+      "reasoning": "rg 确认 resolveWithFallback、gateway.getModelDef、getLLMGateway、resetLLMGateway 在 src（除 gateway/index.ts 再导出）、../Alembic/lib、../Alembic/bin 均无调用；生产唯一 new LLMGateway 在 AiProvider.ts:292，探活走 AiProvider.probe（AiFactory.ts:115、Alembic/lib/http/routes/ai.ts:321）。getLLMGateway 带 config 重建实例是 L499-503 注释记录的有意修复，并非疏漏，但重建会丢弃旧实例的熔断/并发状态这一点属实；probe 中 `(err as Error).message` 违反类型守卫规则，空文本返回 false 无日志。getLLMGateway/resetLLMGateway/LLMGateway 在 config/agent-public-api-signatures.json 中登记，删除属 public-api 变更，依赖待决事项②。无生产路径触发，属公开面残留。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "依赖待决事项②（公开面收窄）：若收窄，删除 probe/resolveWithFallback/getModelDef 与 getLLMGateway/resetLLMGateway 单例（同步 config/agent-public-api-signatures.json、gateway/index.ts 与 test/LLMGateway.test.ts）。若保留：probe 改为 `err instanceof Error ? err.message : String(err)`，空文本时记录 debug 诊断；getLLMGateway 在已有实例且传入新 config 时记录 warn 说明旧实例的熔断/并发状态被丢弃。",
+      "behaviorChange": "public-api"
+    },
+    {
+      "findingId": "U03-F7",
+      "verdict": "confirmed",
+      "reasoning": "contracts.ts:6 `export type ApiResponse = Record<string, any>` 全仓仅定义处与 AgentRuntimeResponsibility.ts:202 的说明文字（声明 Loose ApiResponse 不得外泄）出现；FileContentEntry/LanguageProfile 只被 AiProvider._detectLanguageProfile（AiProvider.ts:399）使用，该方法在 src、test、../Alembic/lib、../Alembic/bin、../AlembicCore/src 中零调用（Core 有同名但独立的 LanguageProfile，与之无关）。AiProvider.ts 的 export type * 将其带入公开 d.ts，与责任声明矛盾。纯类型/方法，不影响运行时绑定计数，但仍属公开 d.ts 变化。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "依赖待决事项②：决策后删除 ApiResponse、FileContentEntry、LanguageProfile 与 AiProvider._detectLanguageProfile（AiProvider 属其他审阅单元，需协同）；在 ApiResponse 删除前至少不要新增消费者。",
+      "behaviorChange": "public-api"
+    },
+    {
+      "findingId": "U03-F8",
+      "verdict": "confirmed",
+      "reasoning": "errors.ts:81-84 返回类型声明 `Error & { code?: string }`，但 reason 为 DOMException AbortError 时原样返回，其 code 为数字 20（遗留 ABORT_ERR 常量），类型声明不实。rg 确认本仓、宿主与 Core 均无按 code === 'ABORT_ERR' 判定的代码，当前只按 name 判定，未触发；createLlmAbortError 不在公开签名清单中。属类型契约漂移，下一个按 code 判定的调用方会踩，低严重度。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "二选一：①对 name==='AbortError' 但 code!=='ABORT_ERR' 的 reason 也包装为新 Error（name=AbortError、code='ABORT_ERR'、cause=reason），仅已归一化的错误原样返回——注意需确认调用方没有依赖 `err === signal.reason` 的同一性；②更保守：返回类型改为 `Error & { code?: string | number }` 并加简体中文注释说明取消只能按 name 判定。不改公开面。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U03-F9",
+      "verdict": "confirmed",
+      "reasoning": "LLMGateway.ts:120-126 构造时对全部 PROVIDER_CONFIGS 调用 resolveConnection，而 AiProvider.ts:292 每个 Provider 实例只配置自身 provider；因此 ALEMBIC_OPENAI_API_STYLE 写错会在 DeepSeek/Google 等任意 Provider 的 Gateway 构造时打印 openai 的 invalid_api_style，ALEMBIC_DEEPSEEK_REASONING_EFFORT 写错同理会在其他 Provider 上打印，属实。但“OpenAI 自身因 Transport 二次解析而重复告警”不成立：#resolveTransportConfig（L468-471）把已归一化的 apiStyle='chat'/reasoningEffort='high' 传给 Transport，LLMTransport.ts:250 再次 resolveConnection 时不会再命中这两条 warn。主体（无关 provider 的告警、多 Provider 时倍增）属实，低严重度。注意 L118 注释表明连接在构造时冻结是有意设计，修复不能改为惰性读取环境。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "保持冻结语义：仍在构造时解析全部 provider，但只对 config.providers 中出现的 provider 输出配置告警（例如给 resolveConnection 增加可选的 quiet/诊断开关，或构造时对未配置 provider 静默解析）。不要改为首次 #getTransport 才解析（会改变未配置 provider 的凭据/endpoint 冻结时点）。修正描述：Transport 二次解析不重复 style/effort 告警，无需为此改 LLMTransport 构造签名。不改公开面。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U03-F10",
+      "verdict": "confirmed",
+      "reasoning": "toolTranscript.ts:124 的 opts.forceToolFree 唯一生产调用方 DeepSeekTransport.ts:45 不传 opts，test/llm-input-correctness.test.ts:145 也不传；rg 全仓无 forceToolFree 其他出现。函数未出现在公开签名清单。属无人使用的死分支，低严重度。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "删除 opts 参数与 `!opts.forceToolFree &&` 条件；若将来需要全量转文本，再以调用方显式命名的函数提供并补测试。不改公开面。",
+      "behaviorChange": "none"
+    }
+  ]
+}

@@ -1,0 +1,627 @@
+{
+ "generated": "2026-10-21",
+ "note": "第六轮审计（run15a 的 7 个第五轮补修提交）。",
+ "audits": [
+  {
+   "key": "L6-P16r5",
+   "commit": "bf3abc4",
+   "verdict": "defect",
+   "summary": "结论 defect，严重度 low：主张点名的根因已消除，但同一类问题以更窄的形式残留，注释和提交说明又一次说得比实际行为宽。\n\n已修好的部分：\n- r4 的首字符分支 [a-z.~$] 和裸 \\/ 分支都已删除。审计列出的措辞在 bf3abc4 上配 git status/ls 都保持 pending、计入计划外，完整后果链也恢复为 ca6b33b 的行为（第 8 轮发出偏差检查）。这些措辞是：执行 SQL 查询、执行 HTTP 请求、运行 Electron 主进程、执行 reducer、执行 pipeline、执行 tool 调用、执行/重试、执行 / 重试、执行/retry，以及执行 git 操作、运行 Node 服务、运行 Swift 并发任务。\n- 15 条新 RED 用例在父提交上全部失败、在本提交上全部通过；14 条正向用例是回退守护，不是自证式测试。\n- 快照 quick 检查通过：tsc、8 个 lint、141/141 测试；biome 干净。\n- 规则检查无问题：没有 catch any、as any、throw 非 Error、缺花括号；注释是简体中文；没有新增需要诊断的 fallback 路径。\n- 范围：只改包内两个文件，没有新增 export，公开面不变；包说明里没有用户决定。召回下降如实披露，属于 P16 已接受的取舍。\n- 新正则在长输入上是线性的，没有回溯爆炸。\n\n残留问题（issues[0]）：\n- ARGUMENT 分支只要求命令名后跟任意 ASCII 词，STANDALONE 名单对作名词用的 make/grep/curl/jest 也会命中。\n- 因此“执行 node visitor”“执行 git hooks”“执行 Swift async 任务”“运行 Node 18”“运行 docker container”等写法，仍让无关终端命令把带文件目标的阅读步骤标成完成，完整后果链原样复现：耗尽保持吞掉偏离，第 9 轮回顾把没读过的文件列为已完成。\n- 其中“Swift async 任务”和已修好的“Swift 并发任务”只差一个词。这仍是主张原文里“中英混写的非命令宾语”这一类，只是触发面缩小了。\n\n措辞问题（issues[1]）：\n- 第 257 行注释称参数是“子命令、选项、路径”，第 335 行称“拉丁非命令宾语都不命中”，提交说明称“rule comment now matches the behavior”。实施阶段的复查者在提交前已经提示过，提交没有采纳。\n- 上一轮审计已确认“注释与实测不符”属于主张的一部分。\n\n线索判定：英文分支和裸“命令/终端”属于范围外但真实，已有登记；召回下降属于已接受的取舍。对宿主的影响仅限 DimensionRuntimeBuilder 的 planning nudge 内容，AlembicCore 没有消费方。\n\n另外：审计期间工作树里出现了 PlanTracker.ts 和测试文件的 L6-P16r6 在途改动，加了 terminal 文件目标门槛并更正注释，看起来正针对上述残留。它们不是本审计的对象，也没有审计。我没有修改任何受跟踪文件，也没有做任何 git 写操作；临时快照 tmp/audit-p16r5-q3 已删除。",
+   "crossRepoImpacts": [
+    "Alembic 宿主：lib/recipe-pipeline/generate/execution/DimensionRuntimeBuilder.ts:272 通过 ExplorationTracker.resolve({source:'system',strategy:'analyst'}) 创建 tracker，所以本提交对宿主唯一可见的影响是 analyst 运行时 planning nudge 的内容。中英混写的阅读步骤不再被误列为“✅ 已完成”，连续偏离会重新触发偏差检查并占用 replan 配额。残留的白名单名词用法，如“执行 node visitor”“执行 git hooks”，在宿主中仍会被误列为已完成。API、类型和导出都没有变化。Alembic/test/unit/AgentPublicSurfaceSmoke.test.ts:82 只调用 resolve，宿主测试里没有断言 nudge 文本：在 Alembic/lib、Alembic/test 中 grep“计划偏差检查”“计划进度回顾”“consecutiveOffPlan”均无结果。AlembicCore 没有 PlanTracker 或 ExplorationTracker 的消费方。"
+   ],
+   "leadsTriage": [
+    {
+     "lead": "nonBlocking[0]：ARGUMENT 分支只要求命令名后跟任意 ASCII 词，“执行 git hooks”“运行 Node 18”“运行 docker container”“执行 make 目标”仍会让 ls、git status 把阅读步骤标成完成",
+     "disposition": "defect-claimed",
+     "note": "属实，已写进 issues[0]。我另外复现了“执行 node visitor”“执行 Swift async 任务”“执行 bundle split”“运行 go routine”“执行 grep 搜索”“运行 jest 的配置”，以及完整后果链：bf3abc4 第 9 轮回顾把没读过的文件列为已完成，ca6b33b 第 8 轮发出偏差检查。这些属于主张原文“中英混写的非命令宾语”这一类，也没有任何用户或控制器决定接受这类误完成，所以不归为取舍。严重度定为 low，因为触发面已从任意拉丁词缩到约 60 个白名单名。"
+    },
+    {
+     "lead": "nonBlocking[1]：ARGUMENT 注释写“子命令、选项、路径”、规则注释写“拉丁非命令宾语都不命中”，措辞过度",
+     "disposition": "defect-claimed",
+     "note": "属实，已写进 issues[1]。复查者建议提交前改掉，提交没有采纳，反而在提交说明里写了“rule comment now matches the behavior”。上一轮审计已确认注释与实测不符属于主张的一部分。"
+    },
+    {
+     "lead": "nonBlocking[2]：提交说明的可见变化 (1)(2) 已实测属实，建议注明“命令名 + ASCII 词”的名词写法仍会命中",
+     "disposition": "defect-claimed",
+     "note": "我核对的结论：提交说明列出的修复措辞和召回下降都属实，前者包括 SQL、HTTP、Electron、reducer、pipeline、tool、三种斜杠写法，以及“git 操作”“Node 服务”“Swift 并发任务”；后者包括“运行 Python 脚本”“运行 Docker 容器”“执行 git 查看”“运行 /usr/local/bin/x”“运行 bin/setup”“运行 lint”，在父提交上是 done，在 bf3abc4 上是 pending。但提交说明没有披露残留，“rule comment now matches the behavior”也不准确，这部分并入 issues[1]。另外，复查者举的召回例子“运行 Python 脚本生成报告”不成立：“报告”使它成为总结步骤，在父提交上本来就是 pending。提交说明没有用这个例子。"
+    },
+    {
+     "lead": "nonBlocking[3]：召回下降会让真实执行过命令的步骤计为计划外，可能触发偏差 nudge",
+     "disposition": "accepted-tradeoff",
+     "note": "P16 已接受“匹配收紧会让部分步骤更难自动完成”。r3 之前的基线 ca6b33b 根本没有 terminal 语义规则，探针中 ca6b33b 对所有命令步骤都是 pending，所以相对基线不算回退。提交说明已如实披露。"
+    },
+    {
+     "lead": "nonBlocking[4]：英文分支 \\b(run|exec…|commands?|shell|terminal)\\b 与裸“命令/终端”仍命中路径片段和散文",
+     "disposition": "out-of-scope-real",
+     "note": "属实且不在本包范围：audit5 的 L6-P16r4 leadsTriage[1] 已归为同族的范围外问题，本提交也说明这部分没有改动。实测：“运行 npm-run-all”经 \\brun\\b 命中；“执行 bash 命令的封装”“执行 git 命令查看历史”经裸“命令”命中。"
+    },
+    {
+     "lead": "notes[0]：工作树里有其他包的在途改动，没有动；提交说明用 ca6b33b 作为 pre-r3 基线",
+     "disposition": "not-real",
+     "note": "不是缺陷。git show --stat 显示 bf3abc4 只改了包内两个文件。对已修复的措辞，ca6b33b 实测全部 pending，所以“restoring the pre-r3 behavior as of ca6b33b”成立。另：审计期间工作树里出现了 PlanTracker.ts 和 ExplorationStrategies.test.ts 的新在途改动（mtime 20:34-20:36，注释标 L6-P16r6，内容是 terminal 文件目标门槛和注释更正）。这些不是我改的，也不属于 bf3abc4，没有审计。"
+    },
+    {
+     "lead": "notes[1] 1)：英文分支和裸“命令/终端”命中路径片段与散文，审计建议加 terminal 文件目标门槛",
+     "disposition": "out-of-scope-real",
+     "note": "与 nonBlocking[4] 是同一问题。根治方向（给 terminal 语义回退加文件目标门槛）同样能消除 issues[0] 的残留。"
+    },
+    {
+     "lead": "notes[1] 2)：命令名单是保守白名单，名单外写法会少完成，但不会误完成",
+     "disposition": "defect-claimed",
+     "note": "“不会误完成”不成立：名单内命令名的名词用法加 ASCII 词仍会误完成，证据见 issues[0]。名单外写法少完成这一半属实，属于已接受的取舍。"
+    },
+    {
+     "lead": "notes[1] 3)：下游只有 planning nudge 内容变化，API、类型、导出都不变，不影响 15 个出口、451 个绑定",
+     "disposition": "cross-repo",
+     "note": "已核实。diff 里没有新增 export，新常量和函数都是模块私有。宿主 DimensionRuntimeBuilder.ts:272 只用 ExplorationTracker.resolve，宿主测试不断言 nudge 文本，AlembicCore 没有消费方。已写进 crossRepoImpacts。"
+    },
+    {
+     "lead": "notes[1] 4)：建议的提交说明措辞",
+     "disposition": "not-real",
+     "note": "只是措辞建议。实际提交用的是另一标题，可见变化部分属实，不准确之处已在 issues[1] 指出。"
+    }
+   ],
+   "claims": [
+    {
+     "severity": "low",
+     "file": "src/agent/context/exploration/PlanTracker.ts",
+     "claim": "主张(1)点名的根因已经消除：首字符 [a-z.~$] 和裸 \\/ 两个分支都删掉了，审计列出的措辞和斜杠并列现在都保持 pending。但同一类“中英混写的非命令宾语”没有清干净。第 311 行 ARGUMENT 分支 `(?:git|node|go|swift|docker|java|python|bundle|...)[ \\t]+[\\w./~$-]` 只要求命令名后面跟任意一个 ASCII 词；第 310 行 STANDALONE 分支对作名词用的 make/ls/grep/curl/jest 也会命中。于是“执行 node visitor”“执行 git hooks”“执行 Swift async 任务”“运行 Node 18”“运行 docker container”“执行 bundle split”“运行 go routine”这类描述，仍能让无关的 git status、ls、git log 把带明确文件目标的阅读步骤标成完成，主张描述的整条后果链也原样复现。其中“执行 Swift async 任务”和本提交测试里已修好的“运行 Swift 并发任务”只差把“并发”换成 async。这与 r4 当时“只修到审计原例”是同一种模式，只是触发面从任意拉丁词缩到了约 60 个白名单命令名。",
+     "evidence": "复现方式：git archive bf3abc4、dbc078f(父提交)、ca6b33b(r3 前的基线) 到 AlembicAgent/tmp/audit-p16r5-q3/{new,parent,base}/AlembicAgent，软链 node_modules 和 AlembicCore。把 scratchpad 里的 zz-audit-r5-probe.test.ts 和 zz-audit-r5-chain.test.ts 放进 test/，执行 `PROBE_OUT=<f> npx vitest run --maxWorkers=1 test/zz-audit-r5-*.test.ts`。探针用真实的 ActiveContext.setPlan/startRound/recordToolCall 和 PlanTracker.updatePlanProgress/checkPlanning。\n(a) 计划“1. <步骤> / 2. 阅读 src/server.ts”，只做一次 terminal.exec `git status`。以下 15 条在 bf3abc4 上是 [done,pending]，在 ca6b33b 上是 [pending,pending]：\n- 阅读 src/ast/walker.ts 理解执行 node visitor 的顺序\n- 阅读 src/hooks/index.ts 理解执行 git hooks 的流程\n- 阅读 src/env.ts 了解运行 Node 18 时的差异\n- 阅读 src/container.ts 理解运行 docker container 的生命周期\n- 阅读 src/swift/Task.swift 理解执行 Swift async 任务\n- 阅读 src/bundler/split.ts 理解如何执行 bundle split\n- 阅读 src/conc/pool.go 理解运行 go routine 池\n- 阅读 src/build/Makefile.ts 理解执行 make 目标的依赖\n- 阅读 src/search/grep.ts 了解执行 grep 搜索的实现\n- 阅读 jest.config.js 了解运行 jest 的配置\n- 以及其余几条同类写法\n(b) 完整链路：计划“获取项目概览和目录结构 / 阅读 src/ast/walker.ts 理解执行 node visitor 的顺序 / 搜索错误处理和重试模式 / 总结分析发现”。第 2 轮 structure，第 3 轮 `git log -5 --oneline`，第 4 轮 search retry，第 5-8 轮读 src/a~d.ts。\n- bf3abc4：第 3 轮就把第 2 步标成 done。第 5-8 轮 countedActions=0、streakHeld=true，最终 consecutiveOffPlan=0、unplannedActions=0。checkPlanning(6/7/8) 都返回 null；checkPlanning(9) 返回“📋 计划进度回顾 (第 9/24 轮) ✅ 已完成 (3/4)”，里面列着从没读过的 walker.ts。\n- ca6b33b 同样输入：checkPlanning(8) 返回“📋 计划偏差检查…已连续 3 轮偏离原定计划”，该步骤列在 ⏳ 未完成下。\n- 换成 git hooks 配 `ls -la`、Swift async 配 `git status`，结果相同。\n正则直测：node 运行 scratchpad/latin.mjs（从 bf3abc4 源码第 214-311 行抽出的常量）。“执行 git hooks”“执行 node visitor”“运行 docker container”“运行 node 18”“执行 swift async 任务”“执行 make 目标”“执行 grep 搜索”“执行 curl 请求”都是 true；“执行 sql 查询”“执行/重试”“运行 swift 并发任务”是 false。",
+     "status": "confirmed",
+     "votes": [
+      {
+       "refuted": false,
+       "reasoning": "没能推翻。主张在真实调用路径上成立，下面是我实际核对过的内容。\n\n1) 源码（git show bf3abc4）。\n- TERMINAL_LATIN_COMMAND_OBJECT 的 ARGUMENT 分支是 `(?:git|node|...|swift|docker|go|bundle...)[ \\t]+[\\w./~$-]`：命令名后面只要跟一个 ASCII 字符就算命中，不判断它是不是子命令。\n- STANDALONE 分支只用 `(?![\\w-]|\\.\\w)` 排除后面接文件名字符的情况，所以 make、grep、jest、curl 后面接空格和中文时照样命中。\n- 首字符 [a-z.~$] 分支和裸 \\/ 分支确实已经删掉，主张对这一点的承认也属实。\n\n2) 调用链。\n- 生产路径：toolPipeline/observations.ts 调 trace.recordToolCall(call.name, call.args, …)，动作存进 ActiveContext 当前轮。\n- 之后 AgentRuntime.ts:2132 调 tracker.updatePlanProgress，经 ExplorationTracker 进入 PlanTracker.updatePlanProgress，再到 #findMatchingStep。\n- terminal 不是单文件取证动作，所以文件目标只是软信号，不会排除步骤。\n- 步骤 keywords 只抽引号词、CamelCase 和缩写，这些用例都不会走关键词路径。最终落到 matchesStepSemantics(小写描述) 和 terminal 正则。\n- terminal.exec 在 registry 里存在，availability 在有 sandboxExecutor 或 allowUnsandboxedTerminal 时开放，并由 AgentStageFactoryRegistry 注入 analyze 阶段。也就是说，这条链在宿主提供执行器时就是真实路径。\n\n3) 实测。我用 git archive 把 bf3abc4、dbc078f、ca6b33b 解到 AlembicAgent/tmp/skeptic-p16r5-cc，软链 node_modules 和 AlembicCore，自己写了一份探针跑 vitest。探针用的是真实的 ActiveContext.setPlan/startRound/recordToolCall 和 PlanTracker.updatePlanProgress/checkPlanning。\n- 单动作：计划为“1. 步骤 / 2. 阅读 src/server.ts”，只执行一次 git status 或 ls -la。下面这些写法在 bf3abc4 上都是 [done,pending]，在 ca6b33b 上都是 [pending,pending]：\n  - 执行 node visitor\n  - 执行 git hooks\n  - 运行 Node 18\n  - 运行 docker container\n  - 执行 Swift async 任务\n  - 执行 bundle split\n  - 运行 go routine\n  - 执行 make 目标\n  - 执行 grep 搜索\n  - 运行 jest 的配置\n- 对照组：“运行 Swift 并发任务”“执行 SQL 查询”“执行/重试流程”在 bf3abc4 上是 pending，在父提交 dbc078f 上是 done。说明 bf3abc4 只修好了这几种写法。\n- 完整链路：计划为“概览 / 阅读 walker.ts 理解执行 node visitor / 搜索 / 总结”，第 3 轮执行 git log -5 --oneline，第 5 到 8 轮读 src/a~d.ts。\n  - bf3abc4：第 3 轮就把第 2 步标成 done。第 5 到 8 轮每轮都是 countedActions=0、streakHeld=true，最终 consecutiveOffPlan=0、unplannedActions=0。checkPlanning(6/7/8) 都返回 null；checkPlanning(9) 返回“计划进度回顾 ✅ 已完成 (3/4)”，里面列着从没读过的 walker.ts。\n  - ca6b33b：同样输入下，checkPlanning(8) 返回“已连续 3 轮偏离原定计划”，该步骤列在“⏳ 未完成”下。\n  - 换成“执行 git hooks + ls -la”和“执行 Swift async 任务 + git status”，结果相同。\n  - 对照“运行 Swift 并发任务”在 bf3abc4 上会正常触发偏差检查。\n\n结论：这一类非命令宾语并不是 bf3abc4 新引入的，父提交里同样被误判为完成。但 bf3abc4 声称的效果并没有对这一类成立：提交信息说名词用法不再完成、恢复到 ca6b33b 的行为，实际只覆盖了被点名的写法，换一个同类 ASCII 词就恢复原来的后果链。这和主张描述的“只修到审计原例”一致。另外，工作树里未提交的 r6 改动注释（不计入本提交）也把“执行 git hooks”“运行 Node 18”“执行 make 目标”列为仍会命中，并改用文件目标门槛来补，这从侧面印证了主张。临时目录用完已删除，没有改动任何受 git 跟踪的文件，也没有做 git 写操作。"
+      },
+      {
+       "refuted": false,
+       "reasoning": "我没能推翻这条主张：主张描述的错误行为在 bf3abc4 上可以实际触发，而在 ca6b33b 上不会出现。\n\n一、读了什么\n1. 用 git show 看了 bf3abc4 的源码，位置是 src/agent/context/exploration/PlanTracker.ts 第 214-345 行。\n2. ARGUMENT 分支是 `(?:git|node|...|swift|docker|bundle|go...)[ \\t]+[\\w./~$-]`：命令名后面只要再跟一个 ASCII 字符，就会被当成命令宾语，后面那个词是不是名词不做判断。\n3. STANDALONE 分支（make、grep、jest、curl、ls 等）只排除后面紧跟文件名字符的写法，“make 目标”“jest 的配置”这类名词用法照样会命中。\n4. 确认 bf3abc4 是 HEAD 的祖先，并且 bf3abc4..HEAD 之间没有再改过 PlanTracker.ts。工作树里 PlanTracker.ts 的在途改动属于别的包，没有算进来。\n\n二、怎么测的\n1. 用 git archive 把 bf3abc4 和 ca6b33b 导到 AlembicAgent/tmp/skeptic-p16r5-q3/{new,base}/AlembicAgent，软链 node_modules 和 AlembicCore。\n2. 自己写了一次性测试 test/zz-skeptic-probe.test.ts。它照搬 ExplorationStrategies.test.ts 里 runPlanRound、planCheckState、stepStatuses 的写法，走真实的 ActiveContext.setPlan/startRound/recordToolCall，以及 PlanTracker.updatePlanProgress/checkPlanning。\n3. 两个快照上都用 npx vitest run --maxWorkers=1 跑通，用完已删除临时目录，git status 与开始时一致。\n\n三、结果（a）：单步场景\n计划为“1. <步骤> / 2. 阅读 src/server.ts”，只执行一次 terminal.exec git status。\n1. 在 bf3abc4 上，以下 10 条都是 [done,pending]，unplannedActions=0，consecutiveOffPlan=0：\n   - 执行 node visitor\n   - 执行 git hooks\n   - 运行 Node 18\n   - 运行 docker container\n   - 执行 Swift async 任务\n   - 执行 bundle split\n   - 运行 go routine 池\n   - 执行 make 目标\n   - 执行 grep 搜索\n   - 运行 jest 的配置\n2. 对照组在 bf3abc4 上保持 [pending,pending]：本提交测试里已修好的“运行 Swift 并发任务”，以及“执行 SQL 查询”。“async”和“并发”只差一个词，结果相反，与主张一致。\n3. 在 ca6b33b 上，全部 12 条都是 [pending,pending]，计划外动作计 1。\n\n四、结果（b）：完整链路\n计划为“概览 / 阅读 X 理解执行 ... / 搜索重试 / 总结”。第 2 轮 structure，第 3 轮 terminal 命令，第 4 轮 search retry，第 5-8 轮读 src/a~d.ts。测了三组：node visitor 配 git log -5 --oneline，git hooks 配 ls -la，Swift async 配 git status。\n1. bf3abc4：\n   - 第 3 轮就把第 2 步标成 done。\n   - 第 5-8 轮 consecutiveOffPlan 和 unplannedActions 都是 0。\n   - checkPlanning(6/7/8) 返回 null。\n   - checkPlanning(9) 返回“📋 计划进度回顾 (第 9/24 轮) ✅ 已完成 (3/4)”，里面列着从没读过的文件。\n2. ca6b33b：checkPlanning(8) 返回“📋 计划偏差检查…已连续 3 轮偏离原定计划”，该步骤列在“⏳ 未完成”下。\n\n五、结论\n主张所说的后果链可以原样复现。提交说明和代码注释写的目标是“名词用法不再被任意 terminal.exec 完成”，但实际只拦住了命令名后面不跟 ASCII 词的写法。这属于不完整修复：本提交没有引入新回归，但没有把 r3 之后的这类误完成恢复到 ca6b33b 的行为。因此 refuted=false。"
+      }
+     ]
+    },
+    {
+     "severity": "low",
+     "file": "src/agent/context/exploration/PlanTracker.ts",
+     "claim": "上一轮审计已确认“注释与实测不符”属于主张(1)的一部分，本提交的注释和提交说明又在更窄的范围内说得比实际行为宽。\n- 第 257 行写 ARGUMENT 名单“只有后面紧跟 ASCII 参数（子命令、选项、路径）时才算命令宾语”，但第 311 行的正则接受任意 ASCII 词，hooks、visitor、container、async 和版本号 18 都会被当成参数。\n- 第 335 行概括为“‘执行 SQL 查询’‘执行 tool 调用’这类拉丁非命令宾语……都不命中”，但上一条问题里的白名单名词用法照样命中。\n- 提交说明写“the rule comment now matches the behavior”。实施阶段的复查者在提交前已经指出这点，建议改成“紧跟任意 ASCII 词即按参数处理”并点名残留，提交没有采纳。\n- 实施者的风险说明称名单外写法“会少完成步骤，但不会误完成”，没提名单内名词用法仍会误完成。\n- 第 289 行注释说“按字面转义 '-'、'.' 等字符”，实际的转义字符类 `[.*+?^${}()|[\\]\\\\]` 不含 '-'。'-' 在字符类外不需要转义，这一处不影响功能。\n包说明明确要求提交说明如实写出可见行为变化，所以这几处措辞不准确。",
+     "evidence": "git show bf3abc4:src/agent/context/exploration/PlanTracker.ts | sed -n '255,260p;287,292p;305,312p;332,338p'，对照上一条 issue 的探针结果：执行 git hooks 和 node visitor 在 bf3abc4 上都是 [done,pending]。提交正文原文“both lists become length-descending, literally escaped alternations and the rule comment now matches the behavior”。复查者意见见 tmp/ctl/run15a-result.json 中 committed[key=L6-P16r5].nonBlocking[1]、[2]；实施者风险说明见同处 notes[1] 第 2) 条。",
+     "status": "confirmed",
+     "votes": [
+      {
+       "refuted": false,
+       "reasoning": "没能推翻。主张说的是注释和提交说明的措辞，背后的行为事实我在真实调用路径上逐条核实过，都成立。\n\n1) 源码与调用链。HEAD 和 bf3abc4 之间 PlanTracker.ts 没有差异。生产路径是 AgentRuntime.ts:2132 调 tracker.updatePlanProgress，经 ExplorationTracker.ts:748 进入 PlanTracker.updatePlanProgress。terminal.exec 属于 EXPLORATION_ACTIONS，ANALYST_TOOLS 含 terminal。在 #findMatchingStep 里 terminal 不属于 isFileScoped，所以文件目标只是软信号，会落到策略 3，用 step.description.toLowerCase() 调 matchesStepSemantics。ARGUMENT 分支是 `(?:git|node|…)[ \\t]+[\\w./~$-]`，只要求后面跟一个任意 ASCII 字符。\n\n2) 行为实测。我把 git archive bf3abc4 解到 AlembicAgent/tmp 下的临时目录，软链 node_modules 和 AlembicCore，写了一次性 vitest。探针用真实的 ActiveContext.setPlan/startRound/recordToolCall 加 PlanTracker.updatePlanProgress。计划为“1. <阅读步骤> / 2. 阅读 src/server.ts”，只执行一次 terminal.exec：\n- 下面 5 条都是 [done,pending]，unplannedActions=0：“理解执行 git hooks 的流程”配 ls，“理解执行 node visitor 的顺序”配 git status，“理解运行 docker container 的生命周期”配 git status，“理解运行 python async 任务”配 ls，“了解运行 node 18 时的差异”配 git status。\n- 对照组“执行 SQL 查询”“执行 tool 调用”“执行 git 操作”都是 [pending,pending]，unplanned=1。\n- 可见 hooks、visitor、container、async、版本号 18 都被当成“参数”。\n\n3) 措辞核对。\n- 第 257 行写“只有后面紧跟 ASCII 参数（子命令、选项、路径）时才算命令宾语”，并暗示名词用法因此排除，实际接受任意 ASCII 词，比注释宽。\n- 第 335 行说“执行 SQL 查询”“执行 tool 调用”这类拉丁非命令宾语都不命中。“git hooks”“docker container”语义上也是非命令宾语，却仍会命中，概括偏宽。这一点可以争辩为“这类”只指名单外的词，但不影响主张整体成立。\n- 提交正文写“noun uses (执行 git 操作, 运行 Node 服务, 运行 Swift 并发任务) are no longer completed”和“the rule comment now matches the behavior”。所举例子属实，但按类别表述，漏掉了“命令名 + ASCII 词”这种仍会误完成的名词写法。\n- tmp/ctl/run15a-result.json 里 L6-P16r5 的 nonBlocking[1]、[2] 确有复查者的提交前建议，要求改成“紧跟任意 ASCII 词即按参数处理”并点名残留，提交没有采纳。\n- 实施者 notes[1] 第 2) 条只说名单外的写法“少完成但不会误完成”。这句话本身在名单外范围内为真，问题在于漏提名单内名词仍会误完成。这条不在提交物里，只算佐证。\n- 第 289 行注释说转义了 '-'。我用 node 实测 commandNameAlternation，ts-node 原样输出，没有转义；不过 '-' 在字符类外本来就是字面量，没有功能影响，与主张的说法一致。\n- run15a-args.json 里包说明确实要求“提交说明必须如实写明本次可见行为变化”。\n\n结论：主张的事实部分全部成立，缺陷性质是注释和提交说明与实测不符，严重度低。临时目录已删除，受跟踪文件没有改动，也没有做任何 git 写操作。"
+      },
+      {
+       "refuted": false,
+       "reasoning": "未能推翻。主张描述的行为都能实际复现。主张本身是说注释和提交说明写得比实际行为宽，这一点按字面成立。\n\n实际验证（只读，没有做任何 git 写操作）：\n1. 用 git show bf3abc4 读了提交正文和 PlanTracker.ts 第 217-350 行。bf3abc4..HEAD 之间没有再改 PlanTracker.ts，所以 HEAD 上的行为就是这个提交的行为。\n2. 正则直测：把 bf3abc4 的名单、commandNameAlternation、TERMINAL_LATIN_COMMAND_OBJECT 和 SEMANTIC_STEP_RULES 原样取出，在 node 里重建 terminal 规则，然后对小写化的描述做测试。\n   - 命中（HIT）：执行 git hooks、执行 node visitor、运行 docker container、运行 node async、运行 node 18、执行 make 目标。\n   - 未命中（miss）：执行 sql 查询、执行 tool 调用、执行 git 操作、运行 node 服务、运行 swift 并发任务。\n   - 结论：ARGUMENT 分支 `[ \\t]+[\\w./~$-]` 不区分子命令、选项、路径和普通名词，任何 ASCII 词或数字都会被当成参数。\n3. 真实链路探针：在 tmp/ 下用 git archive bf3abc4 建快照（node_modules 和 AlembicCore 用符号链接），写一次性 vitest 测试，用真实的 ActiveContext.setPlan/startRound/recordToolCall 加 PlanTracker.updatePlanProgress 驱动。\n   - 以下组合的结果都是 [done,pending]，unplannedActions=0，consecutiveOffPlan=0：“阅读 src/hooks/index.ts 理解执行 git hooks 的流程”配 ls；“理解执行 node visitor 的顺序”配 git status；“理解运行 docker container 的生命周期”配 git status；“了解运行 node 18 时的差异”配 git status；“理解运行 node async 任务”配 ls。\n   - 对照组“了解如何执行 SQL 查询”配 git status 是 [pending,pending]，unplanned=1。\n   - 也就是说，ls、git status 这类无关命令仍会把带文件目标的阅读步骤标成完成。探针跑完后已删除临时快照。\n4. 第 289 行：转义字符类 `[.*+?^${}()|[\\]\\\\]` 用 '-' 测试结果为 false，'ts-node' 转义后原样不变。注释说会“按字面转义 '-'”，与代码不符；但 '-' 在字符类外本来就按字面匹配，所以不影响功能。\n5. tmp/ctl/run15a-result.json 中 committed[key=L6-P16r5]：\n   - nonBlocking[0]、[1] 显示，复查者在提交前已经实测出 git hooks、Node 18、docker container 这几种写法，并建议把注释改成“紧跟任意 ASCII 词即按参数处理”，同时点名这些残留。\n   - 提交正文仍写“the rule comment now matches the behavior”，而第 257 行和第 335 行的措辞没有按建议修改。\n\n我考虑过的反驳角度：\n- 第 257 行写的是“ASCII 参数”，括号只是举例；第 335 行的“这类”可以理解为只指不以命令名开头的拉丁词；提交正文的 Visible change 只列了不带参数的名词用法，这些例子都属实。\n- 但第 257 行用“否则……这类名词用法也会……”来论证名单的作用，第 335 行概括为“拉丁非命令宾语……都不命中”。而“git hooks”“docker container”正是拉丁非命令宾语，在真实链路里仍会误完成步骤。所以宽松读法只能解释为措辞有歧义，不能说明描述与行为一致。\n- 提交正文“rule comment now matches the behavior”这句断言，在复查者已经指出不符之后，仍然不准确。\n\n保留意见：\n- 实施者的风险说明（“不会误完成”）只在结果 JSON 的 notes 里，不在提交内容中，这一小点不该算到提交本身头上。\n- 整个主张只涉及文档和措辞的准确性，属于低严重度，没有功能回退。\n\n核心事实全部复现，所以判定 refuted=false。"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "key": "RED-P3a2",
+   "commit": "26a3a2b",
+   "verdict": "defect",
+   "summary": "结论：运行时修复成立，但提交说明违反了包的硬性要求，判为 defect（medium，只涉及提交记录，不涉及运行时）。\n\n代码部分：hasSingleLinePemBody 在同一物理行内用粘性正则按空白切段扫描，不受 1024 窗口限制，结果与原来的按行判定取 OR，所以相对父提交只扩大拒绝面。用 node:crypto 现场生成的真实 RSA-2048/4096（PKCS#1、PKCS#8、加密）、EC、DSA 测试，换行换成空格、制表、NBSP、多空格，以及 env、JSON、YAML、缺 END 等形态全部命中，C03 的根因对主张范围内的形态已经消除。\n\n测试部分：新测试在父提交代码上有 16 项失败，不是自证式测试；HEAD 快照全部通过。1 MiB 对抗输入呈线性，最大约 113ms。\n\n规则与范围：没有新增 catch、as any 或 throw，分支都带花括号，中文注释充分。只改了包内 3 个文件，没有改公开导出，WITNESS_GATE_POLICY_ID 不轮换的理由成立。宿主仍走默认的 redacted-evidence profile，对宿主和 Core 目前没有可见影响。\n\n缺陷：提交说明只写了返工那一步的增量。它声称父提交曾把“BEGIN 后接无标点英文句子”拒为正文，实测父提交返回 null；它说“首段 >= 16 规则不变”，但这条规则是本提交新加的；它没有写主要可见变化（真实长度单行私钥现在会被拒绝），也没有写新增的误拒面（同行首个不少于 16 字符的标识符、与 END 同行的 xxx++）。实施者写过一份如实的草稿，提交时没有采用。\n\n范围外但真实的残留，都不是回退，旧版同样漏判：长 PGP 块带多词头值的单行形态；U+2028、NEL、零宽空格、' | ' 分隔；传统加密 PKCS#1 去掉全部换行。其中 U+2028 分隔时，短 EC 命中、长 RSA 不命中，仍依赖窗口。\n\n另外，残留误拒面与包说明“反例保持（BEGIN 后接普通文本）”有部分冲突，需要总控决定是否给首段规则加字符混合要求。",
+   "crossRepoImpacts": [
+    "目前对宿主和 Core 都没有可见影响：Alembic/lib/service/semantic-review/StrictSemanticReviewRuntimeFactory.ts:151 调用 createProductionEvidenceLedgerAuthority 时没有传 contentProfile:'verbatim-witness'，走的是默认的 redacted-evidence，所以碰不到见证闸门。AlembicCore/src 和 Alembic/lib 都没有引用 witnessGate、inspectWitnessContent 或 verbatim-witness。潜在影响：宿主将来切到见证 profile 后，同一行“BEGIN 标记后第一个不少于 16 字符的标识符”这类源文件（例如 `HEADER = \"<BEGIN>\"  # loadPrivateKeyFromEnvironment uses this`）会在 capture 时被拒绝，openFactEvidenceAuthority 的捕获循环会在中途抛错。这属于已钉住的残留误拒面，需要宿主接线时一并评估。"
+   ],
+   "leadsTriage": [
+    {
+     "lead": "复查者 nonBlocking[0]：PGP armor 带多词头值（如 `Version: GnuPG v2`、`Comment: Exported by tool`）时，单行形态仍漏判",
+     "disposition": "out-of-scope-real",
+     "note": "探针用 2400 字节随机正文、64 列的 PGP PRIVATE KEY BLOCK 实测：带 'Version: GnuPG v2'、'Comment: Exported by tool'、'Version: OpenPGP.js v4' 的空格单行形态，旧版和新版都是 null；多行形态都命中；同样头值配 5 行短正文时旧版和新版都命中。也就是说，这类输入仍然依赖窗口，机制与 C03 相同。但包说明列举的覆盖范围是 RSA/EC，hasSingleLinePemBody 的文档也明说头名只跳过一个值段，而且不是本提交引入的回退，所以按范围外但真实处理，建议另开补修。"
+    },
+    {
+     "lead": "复查者 nonBlocking[1]：提交说明应补写残留误拒面细节（载体透明跳过、紧贴 base64 的 `++` 保留，例如 protectedPairs++）",
+     "disposition": "defect-claimed",
+     "note": "已并入 issues[0]。实测 `// <BEGIN> protectedPairs++ then <END>` 旧版 null、新版命中，可见与 END 同行的情形也被扩大了拒绝面。实际提交说明对残留误拒面一字未提，比复查者提醒的情况更严重。"
+    },
+    {
+     "lead": "复查者 nonBlocking[2]：建议提交说明里“仍然放行：代码行”的措辞偏宽",
+     "disposition": "not-real",
+     "note": "这句只出现在 run15a 的草稿里，实际提交没有采用那份说明，所以这条措辞问题没有落地。真正的问题（提交说明根本没写可见变化）已记入 issues[0]。"
+    },
+    {
+     "lead": "复查者 nonBlocking[3]：U+2028 分隔、JSON 数组按行、逗号无空格拼接、传统加密 PKCS#1 去掉全部换行，这些形态仍漏判",
+     "disposition": "out-of-scope-real",
+     "note": "实测：RSA-2048/4096 以 U+2028、NEL、零宽空格、' | ' 连接时，旧版和新版都是 null；传统加密 PKCS#1 去掉全部换行也是旧版和新版都 null。其中 U+2028 有一个细节：EC P-256/P-384 用 U+2028 连接时旧版和新版都命中，RSA 不命中，所以对这种分隔符仍依赖窗口。原因是 hasLineFormPemBody 的切行不把 U+2028 当换行，而新加的 PEM_INLINE_GAP 把 U+2028 当换行。这些都不是“换行换成空格”，也不是回退。"
+    },
+    {
+     "lead": "复查者 nonBlocking[4]：1 MiB 线性用例放在非 *-performance 文件里，阈值 3000ms",
+     "disposition": "accepted-tradeoff",
+     "note": "我另外构造了 13 种针对新代码的 1 MiB 对抗输入（15 宽大写段铺到行尾、标记加头名刷屏、粘连标记、反斜杠链、+ 链、b' 链等），最大 112.7ms；按 128K→1M 倍增，耗时 2.0→3.8→7.7→15.5ms，呈线性。阈值留有约 25 倍余量，误报风险低。"
+    },
+    {
+     "lead": "复查者 nonBlocking[5] 与实施者 notes[1] 第 4 条：模块没有日志器，单行判定的分叉（跳过头、首段短路、累计）没有单独的诊断",
+     "disposition": "accepted-tradeoff",
+     "note": "EvidenceLedgerStore.ts:459-482 的 #assertWitnessAdmissible 在拒绝时会 warn，带 reason、kind、ruleId、contentBytes、witnessGatePolicyId，但不区分是单行判定还是按行判定、是首段规则还是累计规则命中。按仓库规则“日志要能看出选择路径”的严格读法仍有缺口，但第五轮审计已接受这个口径（纯函数模块、拒绝不带正文），不在本包新增范围内。"
+    },
+    {
+     "lead": "实施者 notes[1] 风险 1：累计口径理论误拒面（等宽、大小写混合、含数字或 +/ 的短词累计 >= 64）",
+     "disposition": "accepted-tradeoff",
+     "note": "只有构造型输入才会触发。我的语料差分（工作区 29 个含 PRIVATE KEY 标记的文件，包括 Alembic/node_modules 下的 @alembic/agent 软链）新旧差异为 0。"
+    },
+    {
+     "lead": "实施者 notes[1] 风险 2：按 <=3 列切段、中途出现纯 +/ 段时，累计口径会漏判",
+     "disposition": "accepted-tradeoff",
+     "note": "真实密钥按 64/70/76 列切段，走的是首段 >= 16 这条规则。node:crypto 生成的 RSA/EC/DSA 真实密钥在空格、制表、NBSP、env、JSON、YAML、缺 END、多空格等形态下全部命中。"
+    },
+    {
+     "lead": "实施者 notes[1] 风险 3：可以给“首段 >= 16”加字符混合要求来缩小残留误拒面，留待总控决定",
+     "disposition": "accepted-tradeoff",
+     "note": "包说明字面就是“单段 ≥16”，实施者按字面实施并上报总控是正确的。不过残留误拒面在 main 历史上是新增的可见变化：`// <BEGIN> implementationDetails are below`、`HEADER = \"<BEGIN>\"  # loadPrivateKeyFromEnvironment ...` 一类旧版 null、新版命中。这与包说明“反例保持（BEGIN 后接普通文本）”有部分冲突，总控需要明确决定。它没有写进提交说明，已记入 issues[0]。"
+    },
+    {
+     "lead": "实施者 notes[1] 风险 5：其它在途包的 test/redaction-detectors.test.ts 依赖 findWitnessGateHit 对 detectors 源码返回 null",
+     "disposition": "not-real",
+     "note": "用新版闸门检查工作树里的 src/agent/utils/redaction/detectors.ts、test/redaction-detectors.test.ts、test/fixtures/redaction-catalog/credentialGrammar.ts，inspectWitnessContent 全部返回 null，没有冲突。"
+    },
+    {
+     "lead": "实施者 notes[0]：工作树里有其它窗口的在途改动，以及提交锁状态",
+     "disposition": "not-real",
+     "note": "这只是状态说明。我只用 HEAD 快照和 git archive 做实测，没有把这些在途改动算到 26a3a2b 头上。"
+    }
+   ],
+   "claims": [
+    {
+     "severity": "medium",
+     "file": "26a3a2b 提交说明（对应 src/agent/evidence/witnessGate.ts）",
+     "claim": "提交说明没有如实写明本次可见行为变化，违反包说明的硬性要求：“提交说明必须如实写明本次可见行为变化”。包说明特意加这一条，是因为上一轮已有提交说明与实测不符被审计确认。这次的说明只描述了返工那一步的增量，没有描述它相对父提交 bf3abc4 的真实改动。具体有四处：(1) 说明说“累计口径原来只看字符集，所以 BEGIN 后接无标点英文句子曾被当成正文拒绝”，这个状态在 main 历史上从未存在过；(2) 说明说“第一段 >= 16 的规则不变”，但这条单行判定规则是本提交新加的；(3) 主要的可见变化没有写：真实长度、换行换成空格的单行 PEM 私钥，以及 END 被截掉的单行值，现在都会被拒绝；(4) 新增的误拒面没有写，例如同一行 BEGIN 后第一个不少于 16 个字符的单词或标识符，以及与 END 同行的 `xxx++` token。另外，说明称“由新的反例钉住剩余误拒面”，这也不对：残留在测试里是按命中钉住的，不是反例。实施者在 run15a notes 里写过一份如实的提交说明草稿，提交时没有采用。",
+     "evidence": "可复现命令与结果：\n(a) `git show -s --format=%B 26a3a2b` 可以看到上面引用的几句。\n(b) `git log --oneline --all -- src/agent/evidence/witnessGate.ts` 只有 b4ace47 和 26a3a2b 两条。`git show bf3abc4:src/agent/evidence/witnessGate.ts | grep -c 'hasSingleLinePemBody\\|PEM_INLINE_CUMULATIVE'` 得 0，同样的命令对 26a3a2b 得 7。说明父提交里不存在任何单行或累计判定。\n(c) 把父版和新版 witnessGate.ts 用 git show 导到 scratchpad，用 node v24 探针调用 findWitnessGateHit（旧/新）：\n- `// <BEGIN RSA PRIVATE KEY> header is what OpenSSL writes for PKCS1 keys while PKCS8 keys use another header`：旧版 null，新版 null。所以说明里的“曾被拒绝”在历史上不成立。\n- `// <BEGIN PRIVATE KEY> implementationDetails are below`：旧版 null，新版命中。\n- `// <BEGIN> protectedPairs++ then <END>`：旧版 null，新版命中。\n- `const lines = ['<BEGIN>', privateKeyBody64, footerLine];`：旧版 null，新版命中。\n- 用 node:crypto 现场生成的 RSA-2048/4096 空格单行与缺 END 形态：旧版 null，新版命中。\n以上这些可见变化，提交说明一条都没有写。\n(d) <workspace>/AlembicAgent/tmp/ctl/run15a-result.json 中 RED-P3a2 的 notes[1] 是如实的草稿，标题为“fix(evidence): witness gate rejects real-length single-line PEM private keys without window dependence”，与实际提交的标题和正文不同。\n说明：运行时代码本身是正确的，这条问题只涉及提交记录的可追溯性。main-only 流程不能 amend，需要由总控在台账或回填中补记真实的可见行为变化。",
+     "status": "confirmed",
+     "votes": [
+      {
+       "refuted": false,
+       "reasoning": "推不翻。这条主张在真实调用链上成立。问题只在提交说明，运行时代码本身没有问题。全程只读，探针放在 scratchpad，用完已删除，git status 与开始时一致。\n\n一、包要求是真的\n读了 tmp/ctl/run15a-args.json 里 RED-P3a2 的包定义。note 原文写着“提交说明必须如实写明本次可见行为变化（上一轮有提交说明与实测不符被审计确认）”，包的 behaviorChange 为 \"visible\"。包还要求在提交说明里写明 WITNESS_GATE_POLICY_ID 轮不轮换。\n\n二、历史基线\n- 26a3a2b 的父提交是 bf3abc4。\n- `git log --all -- src/agent/evidence/witnessGate.ts` 只有 b4ace47 和 26a3a2b 两条，reflog 里也没有中间提交。\n- 父版里 `hasSingleLinePemBody|PEM_INLINE_CUMULATIVE` 计数为 0，26a3a2b 里为 7。\n- diff 显示 hasSingleLinePemBody、累计口径、第一段 >=16 判定、stripPemSegmentCarriers 都是本提交新加的。原来的按行判定被拆成 hasLineFormPemBody，再与新判定取 OR。\n\n三、调用链\n26a3a2b 中，verbatim-witness profile 的写入路径是：EvidenceLedgerStore#assertWitnessAdmissible（第 460 行）→ inspectWitnessContent → findWitnessGateHit。命中时抛出 SECRET_DETECTED 并记 warn，不写盘。所以判定结果的变化就是写盘拒绝与否的可见变化。\n\n四、实测\n用 git show 把 bf3abc4 和 26a3a2b 的 witnessGate.ts（无 import）导到 scratchpad，用 node v24.19.0 探针调用 findWitnessGateHit，旧版和新版结果如下：\n- `// <BEGIN RSA> header is what OpenSSL writes ...`：旧 null，新 null。说明里“曾被拒绝”的状态在 main 历史上从未存在，它描述的是返工前未提交的中间态。\n- `// <BEGIN> implementationDetails are below`：旧 null，新命中。\n- `// <BEGIN> protectedPairs++ then <END>`：旧 null，新命中。\n- `const lines = ['<BEGIN>', privateKeyBody64, footerLine];`：旧 null，新命中。\n- node:crypto 现场生成的 RSA-2048 空格单行、RSA-4096 PKCS8 的 env 形态、RSA-2048 缺 END：旧版全部 null，新版全部命中。\n- policy id 两版相同。\n\n五、对照提交说明逐条看\n1. 第一句描述的“累计口径只看字符集、无标点英文句被拒”，相对父提交不成立。\n2. “first-segment >= 16 rule ... unchanged”不成立：这条单行规则是本提交新加的，不带 END 的同行标识符从放行变成了命中。\n3. 主要的可见变化（真实长度空格单行私钥、缺 END 的单行值现在会被拒绝）在标题和正文里都没有写。只有一句笼统的“only widens rejection versus HEAD”，而且它和第一句“修误拒”的口径自相矛盾。\n4. 新增误拒面一条都没写，包括同行第一个 >=16 的标识符、`xxx++` 带 END 的情况、数组里的标识符。\n5. 测试里的残留误拒（test/witness-gate-rules.test.ts:351 'pins the known residual'）用的是 toEqual(PEM_HIT)，也就是按命中钉住的，不是说明所称的 negative examples。测试注释自己都写了“本次起命中（可见行为变化）”，提交说明却没有写。\n\n六、草稿\nrun15a-result.json 中 RED-P3a2 的 notes[1] 是一份如实的草稿，标题是“witness gate rejects real-length single-line PEM private keys without window dependence”。实际提交的说明取自 summary 字段，只写了返工这一步的增量。\n\n能缓解的只有两点，都推不翻主张：一是“only widens rejection versus HEAD”这句本身成立；二是测试注释写明了误拒面。主张成立，严重度低。"
+      },
+      {
+       "refuted": false,
+       "reasoning": "没能推翻。主张的四处不符和那句“反例”措辞，我都逐条复现了。\n\n实际验证：\n1. `git show -s 26a3a2b`：父提交是 bf3abc4，提交说明与主张引用的一致。第一句是 “The cumulative single-line PEM check only looked at the character set, so ... unpunctuated English sentence was rejected”，第三句是 “The first-segment >= 16 rule ... unchanged”，结尾是 “new negative examples pin the remaining false-reject surface”。\n2. 历史核对。`git log --all -- witnessGate.ts` 只有 b4ace47 和 26a3a2b。reflog 里 HEAD@{6}=bf3abc4 之后紧接 HEAD@{5}=26a3a2b，中间没有别的提交。对 bf3abc4 版 grep hasSingleLinePemBody 或 PEM_INLINE_CUMULATIVE 得 0，对 26a3a2b 版得 7。“上一轮累计口径”只存在于实施者未提交的工作树草稿里，main 上从来没有过。\n3. 读了父版 hasPemPrivateKeyBody。它的单行处理只有两条路：窗口内同一行出现 END 时，任一 token ≥16 即命中；否则要求整个剩余行去掉载体后是纯 base64。这里没有“不带 END 的第一段 ≥16”规则，也没有累计规则。新提交把判定拆成 hasSingleLinePemBody || hasLineFormPemBody，后者沿用父版逻辑。所以“只扩大拒绝面”成立，但“第一段 ≥16 规则不变”对父提交不成立。\n4. 探针。我把父版和新版 witnessGate.ts 用 git show 导到 scratchpad，用 node v24.19 加 --experimental-strip-types 调用 findWitnessGateHit，结果如下：\n   - 无标点英文句子（不带 END）：旧版 null，新版 null。\n   - 无标点英文句子（带 END）：旧版 null，新版 null。\n   所以说明里的“曾被拒绝”在 main 历史上不成立。\n   - `// BEGIN PRIVATE KEY implementationDetails are below`：旧版 null，新版命中。\n   - `// BEGIN ... protectedPairs++ then END`：旧版 null，新版命中。\n   - `const lines = ['BEGIN...', privateKeyBody64, footerLine];`：旧版 null，新版命中。\n   - node:crypto 现场生成的 RSA-2048 PKCS#1 和 RSA-4096 PKCS#8，换行换成空格的单行形态：旧版 null，新版命中。\n   - 同一把密钥去掉 END 行的形态：旧版 null，新版命中。\n   - 多行形态：旧版、新版都命中（对照组）。\n   这些可见变化，包括主要修复点（真实长度单行私钥和缺 END 的形态现在被拒绝）和新增的误拒面，提交说明都没有写。说明里只有一句笼统的 “widens rejection versus HEAD”。\n5. 测试文件。test/witness-gate-rules.test.ts 的 “pins the known residual” 用例用 toEqual(PEM_HIT) 钉住 implementationDetails 这一残留误拒，是按命中钉的。新增的 negativeExamples 钉的是仍然放行的情况，不是残留的误拒面，所以说明里那句“由 negative examples 钉住”与实际不符。\n6. 包说明 tmp/ctl/run15a-args.json（key=RED-P3a2）里确实有硬性要求：“提交说明必须如实写明本次可见行为变化”。run15a-result.json 里 RED-P3a2 的 notes[1] 是一份如实的说明草稿，标题为 “witness gate rejects real-length single-line PEM private keys without window dependence”，提交时没有采用。\n\n结论：运行时代码是正确的，问题只在提交说明的可追溯性。说明描述的是相对一份未提交草稿的返工增量，与相对父提交 bf3abc4 的真实可见变化有多处事实不符，主张成立。\n\n我没有改动受 git 跟踪的文件，也没有做 git 写操作。探针目录已删除。"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "key": "L7-P5r5",
+   "commit": "b00094e",
+   "verdict": "sound",
+   "summary": "结论：b00094e 是可靠的，没有找到能举证的缺陷。\n\n主张根因已消除。edb43bf 写的排他断言“已核对能这样通过的只有 clustered 处置行……”已被删掉。新 JSDoc 写明这是按夹具逐个替换得到的结果、“未穷举证明”，列出两类已知可通过位置，并修正了“重建不读取 executions”的说法。我把新注释的每条事实对照源码和实测核了一遍，全部成立：\n- 重建只读非 clustered 行（analyst.ts rebuildNonClusteredDispositions）。\n- Core fixpoint 只读 status 与 clusterSetHash（Core:2659-2672）。\n- bindStrictCounterqueryExecutionReceipts 用 hashCanonical 比较，比较后整行换成权威回执（analyst.ts:580-584）。\n- Core isCompleteCounterqueryExecution 要求 continuation === null，且不看 fileExecutions。\n- 存储 falsifications 在 src 内的读取方与注释列出的一致。\n- ProducerEligibleHypothesisV1 没有可为 null 的字段。\n\n我又独立跑了探针，在 5 种夹具上把每个 null 叶子写成 1e400：\n- 可通过集合恰好是 clustered 行 4 个字段，survived 与 refuted 再加上执行行的两处 continuation。fixpointHash 都不变；能进入 lineage 时（default、survived、narrowed），lineageHash 也不变。\n- 复查者没跑的 narrowed 链 lineage 我补跑了，同样成立。\n- 被拒集合恰好是注释列出的 6 项，错误类型与“其中有 Core 的无前缀错误码与无码 TypeError”的描述一致。\n- unknown 夹具只能过本复核，fixpoint 报 STRICT_ANALYSIS_FIXPOINT_HYPOTHESIS_UNRESOLVED，与注释一致。\n在注释声明的范围内，我构造不出与新注释矛盾的输入。\n\n规则：src 只改了注释，提交说明如实写了“runtime behavior is unchanged”。测试代码用 catch (err: unknown)，只 throw Error，花括号完整，注释为简体中文，没有 as any。没有新增运行时分支，所以不需要新日志。biome、tsc（含把测试文件纳入的类型检查）和各项 quick lint 全部通过。公开面仍是 15 个精确出口；src 只改注释，451 个绑定不可能变化。\n\n测试：RED 成立，用提交前的 analyst.ts 时只有注释守卫失败。其余 17 条是表征测试，经三个公开入口实测现状，不是复述实现；它们在提交前的代码上本来就会通过，这对只改注释的包是预期的。夹具改动（survived 结果、createLineageFixture 的 epochInputOf 参数、dispositionReviewIds 改从 epoch 取）不改变默认夹具：探针 A 证实默认 epoch 的 dispositionReviews 与原值逐项相同。\n\n范围：只动了包内的两个文件，lineage.ts 未改，严格按用户决定“只修注释、不改行为”实施。\n\n附带观察（不算缺陷）：\n- 复查者摘要里的测试数（163/163、1 failed/162 passed）与提交后的文件对不上，提交后实为 168 条，相差的 5 条正是枚举用例。复查者的 GREEN/RED 很可能是在加枚举用例之前跑的。我对提交版本复跑，结果是 168/168 通过，RED 为 1/167。\n- 哈希坍缩还有另一类，即 -0 写成 0：population.conservation 下值为 0 的计数写 -0 也能通过。语义上无害，注释也没有做排他声明，所以不构成问题。\n- 按同一机制，生产回执里合法为 null 的 fileExecutions[].witnessBindingHash、evidenceEntryId、projectContextRefId 也能通过；测试夹具里这三项不为 null，所以没被枚举到。注释已写“未穷举证明”。若以后收紧，应一并考虑。\n\n探针结果保存在 <scratchpad>",
+   "crossRepoImpacts": [
+    "本提交对宿主和 Core 没有新增影响。src 改动只有注释：git show b00094e -- src 中所有 +/- 行都以 ' * ' 开头，统计为 0 行非注释改动。宿主 Alembic/lib/recipe-pipeline/generate/strict/StrictAnalysisRuntime.ts 调用的 createStrictAnalysisFixpointV1 与 createStrictProducerLineageReceiptV1 行为不变。",
+    "既有问题，不是本提交引入，已作为跨仓事项登记（只读核实）：存储 epoch 在 population.denominator.continuation 写入 1e400 时，Core StrictAnalysisContracts.ts:1182 抛无码 'TypeError: input.denominator.continuation.trim is not a function'；population.parentPopulationHash 报 Core 无前缀码 POPULATION_PARENT_UNEXPECTED（:1082）；inductions[].zeroHypothesisReason 报 INDUCTION_ZERO_REASON_INVALID（:1960 附近）。三者都失败关闭，但都缺少 STRICT_ 语义码。"
+   ],
+   "leadsTriage": [
+    {
+     "lead": "nonBlocking-1：提交说明须明写只改注释、无运行时行为变化，不能沿用包级 visible 标签",
+     "disposition": "not-real",
+     "note": "已满足。提交标题为 test(production)...correct integrity jsdoc，正文写明 'runtime behavior is unchanged'。src diff 经核对确实只改注释（0 行非注释改动），与实测相符。"
+    },
+    {
+     "lead": "nonBlocking-2：表征测试把已知缺口（执行行与 clustered 行里的 Infinity 能通过）钉成预期行为，以后收紧时必须同步改这些断言",
+     "disposition": "accepted-tradeoff",
+     "note": "用户决定是只修注释、不改行为。describe 注释写明收紧后这些测试会失败，提示同步改注释。将来收紧机制的包要点名 L7-P5r5 这组 describe，包括其中 expect(warn).not.toHaveBeenCalled() 的断言。"
+    },
+    {
+     "lead": "nonBlocking-3：注释守卫在整段非有限数说明上用 not.toMatch(/只有|仅有|唯一/u)，以后无关用词可能误报",
+     "disposition": "accepted-tradeoff",
+     "note": "属实：切片从第一个“非有限数”一直取到 JSDoc 结尾。但它精确拦住了被审计确认的原排他措辞：把 b00094e^ 的 analyst.ts 覆盖回快照后，正是这条测试失败，1 failed / 167 passed。对只修注释的包，这种脆弱性可以接受。"
+    },
+    {
+     "lead": "nonBlocking-4：注释说“假设可进入 lineage 时 lineageHash 也不变”，但多假设 narrowed 链没有跑过 lineage",
+     "disposition": "not-real",
+     "note": "我补跑了探针：narrowed 夹具里 clustered 行的 reasonCode、reviewerReceiptId、owner、resumePoint 写入 1e400 后，integrity=ok、fixpoint=ok-same、lineage=ok-same。default 与 survived 夹具的各可通过位置同样都是 ok-same。注释这句成立。"
+    },
+    {
+     "lead": "nonBlocking-5：“重建之外没有读取方读存储执行行回执”是全称断言，应写明范围",
+     "disposition": "not-real",
+     "note": "注释原文已限定为“按本仓库 src 内的 grep 核对（宿主仓库不在核对范围内）”。我用 git grep b00094e -- src 查 falsifications/.executions/executionReceipt，存储 epoch.falsifications 的读取方只有 analyst.ts 的重建与收集（1077、1130、1240）、fixpoint（955、964）和 lineage.ts:100；读执行行时只读 counterexampleFactIds，不读回执。"
+    },
+    {
+     "lead": "nonBlocking-6：机制缺口——存储的 falsifications[].executions[].executionReceipt 带 Infinity，在规范 JSON 下与权威回执相等，存储内容与 verdict 矛盾却能通过",
+     "disposition": "out-of-scope-real",
+     "note": "真实存在，但早于本提交；注释已如实登记。机制是重建在 bindStrictCounterqueryExecutionReceipts（analyst.ts:580）用 hashCanonical 比较后整行换成权威回执，存储内容哈希也会坍缩。按同一机制，生产回执里合法为 null 的 fileExecutions[].witnessBindingHash、evidenceEntryId、projectContextRefId 也能通过；测试夹具里这三项不为 null，所以没被枚举到。注释已写“未穷举证明”，所以不构成注释缺陷。收紧属于可见行为变化，需要单独决策和单独的包。"
+    },
+    {
+     "lead": "notes-Step1：工作树里有其他包或其他窗口的在途改动，实施者未触碰",
+     "disposition": "not-real",
+     "note": "只是流程记录。b00094e 的 numstat 只含 analyst.ts（+28/-5）和 test/strict-production-rework.test.ts（+336/-6），没有混入在途文件。"
+    },
+    {
+     "lead": "notes-1：提交说明须如实写明只改注释和测试",
+     "disposition": "not-real",
+     "note": "同 nonBlocking-1，已满足。"
+    },
+    {
+     "lead": "notes-2：redaction-floor-performance 计时门禁在并行负载下超限（8.79x 对 8x），不属本包",
+     "disposition": "out-of-scope-real",
+     "note": "这个性能门禁对负载敏感是真实的，但测试不在本包文件集内，本提交也不碰 redaction，不归到 b00094e。snapshot-check.sh 已改为单线程隔离并最多重试 2 次。"
+    },
+    {
+     "lead": "notes-3(a)：存储执行回执和 clustered 行的非有限数能通过完整性复核，因为校验只做哈希级绑定",
+     "disposition": "out-of-scope-real",
+     "note": "同 nonBlocking-6。探针 C 另外显示：两个位置同时写 Infinity、写 -1e400，都能通过。"
+    },
+    {
+     "lead": "notes-3(b)：population.denominator.continuation 写入非有限数抛无码 TypeError；parentPopulationHash 与 zeroHypothesisReason 报 Core 无前缀码",
+     "disposition": "cross-repo",
+     "note": "探针 B 复现，5 个夹具结果一致：'TypeError: input.denominator.continuation.trim is not a function'、'POPULATION_PARENT_UNEXPECTED'、'INDUCTION_ZERO_REASON_INVALID'；zeroHypothesisReviewReceiptId 报带 STRICT_ 前缀的 STRICT_PRODUCER_LINEAGE_EPOCH_REVIEW_MISSING: Infinity。都失败关闭，属于既有问题，与注释“其中有 Core 的无前缀错误码与无码 TypeError”一致。错误归类应由 Core 修正，或在 Agent 侧预检。"
+    },
+    {
+     "lead": "notes-3(c)：宿主 StrictPrivateCorpusRuntime.resolveProducerReviewLineage 把存储的 falsification 回执原样放进 producer-non-draft 审查上下文",
+     "disposition": "not-real",
+     "note": "当前宿主不可达。宿主的 epochs 只来自进程内 validateStrictAnalystEpochV1 的输出（StrictAnalysisRuntime.ts:275-297 的 state.epochs.push(validatedEpoch)），git grep 显示宿主 lib 里没有任何从 JSON 读回 StrictAnalystEpochV1 或 falsifications 的路径（StrictExternalSetupRecovery.ts 不涉及 epoch）。只有宿主将来改为跨进程读回 epoch 时才需要评估，属于条件性风险。"
+    }
+   ],
+   "claims": []
+  },
+  {
+   "key": "L6-P3r5",
+   "commit": "684f9b6",
+   "verdict": "defect",
+   "summary": "结论：有缺陷（defect）。\n\n已修好的部分：\n- 审计点名的韩文句对全部从 UPDATE/MERGE 改为矛盾替换，append 保留两行，包括 Redis、localStorage 저장한다、Yarn/pnpm、Docker、ESLint、句尾 안 함 两组、决定点名的 localStorage 例句和 pnpm 씀。\n- 'für ок'、'tôi là gì đó' 两段完全相同的 NFD 文本恢复去重。\n- 新测试在父提交上确实失败（52 个），英文和中文的 consolidate 对照不变。\n- 公开面保持 15 个出口，hasKoreanNegation 没有经 index 导出；tsc、biome 和各项 lint 都通过；没有违反 catch、as any、throw 等规则；append 分叉写了不含正文的 debug 诊断。\n\n仍有三个问题：\n1. （medium）主张 1 的根因只消除了一部分。韩文否定识别用的是词尾白名单加整词清单，带 안 的常见规则句仍会被吞掉。实测 '저장' 对 '저장 안해요' 得 1.0，按 UPDATE 丢弃，append 只剩 1 行；'안 써야 한다'、'안 쓰는 게 좋다'、'안 쓰기로 했다'、'안 빌드하고' 都在 0.875–0.91 之间，也是 UPDATE 丢弃；-지는/-진/-지도 않는다、-지 말아야 한다、안합니다/안돼요/사용안함 则被 MERGE 成一行。这些结果与父提交完全相同，违反用户决定第 2 条的通则。提交说明称这些是 documented gaps，但受跟踪文件里没有对应文档。\n2. （low）主张 3 没有修复。正式提交说明只有三行机制概述，没有更正 742b7b5 写错的部分，也没有写明可见行为变化：后到的一句覆盖前一句、新的 NFD UPDATE 路径、'그렇지 않으면/쉬지 않고/스토리지 말고' 等误判、混合语言句对由 replaced 改为 MERGE。实施者写过完整草稿，最终提交没有采用。\n3. （low）原串∪NFC 的 Core 词切法新增了一条数据丢失路径：两侧都是 NFD、共享变音拉丁词碎片的 Vitest/Jest 长句，从 0.5 ADD 变成 0.8667 UPDATE，NFC 形式仍封顶。这违背决定本意（'fu' 既不是标识符也不是数字），也有不产生这条路径的替代修法。\n\n跨仓影响只涉及宿主的日志计数口径和 NFD 去重，宿主与 Core 都不需要改代码。",
+   "crossRepoImpacts": [
+    "Alembic 宿主 lib/recipe-pipeline/generate/completion/CompletionSteps.ts 的 consolidateSemanticMemory 只记录 '+added ADD, ~updated UPDATE'，CompletionTypes.ts:86 的 total 类型也不含 replaced。韩文正反句对原来计入 UPDATE/MERGE，现在走矛盾替换（replaced），宿主日志里 UPDATE 计数会下降，替换次数则看不到。不需要改代码，宿主不会因此出错。在宿主 bootstrap 中（clearPrevious + 同一 session），同维度的韩文正反句现在是后到的一句覆盖前一句，不同维度的仍各自保留。",
+    "宿主语义记忆的去重对 NFD 正文的行为有变化：两侧都是 NFD 且共享带变音符拉丁词的句对不再封顶，可能升到 UPDATE，新记忆被丢弃；完全相同的 NFD 文本恢复去重。宿主侧不需要改代码。",
+    "AlembicCore：没有影响。Core 的 tokenizeForSimilarity 没有被修改，Core 自己的 MemoryRepository.computeSimilarity 与这次改动无关。宿主和 Core 都没有引用 hasKoreanNegation，它也没有经过 memory/index.ts 导出。"
+   ],
+   "leadsTriage": [
+    {
+     "lead": "nonBlocking#1：coreWordsOf 取原串∪NFC，两侧都是 NFD 时共享变音拉丁词就解除封顶，长句可到 UPDATE（实施者已提交总控决定）",
+     "disposition": "defect-claimed",
+     "note": "已复现：nfdVitestJestLong 从 0.5 ADD 变为 0.8667 UPDATE，append 从 2 行变 1 行；NFC 形式仍是 0.5。这在字面上符合“Core token 有交集”，但违背决定括注的“拉丁标识符、数字”的本意，也有不产生这条路径的替代修法。提交说明没有披露。记为 issue 3（low）。"
+    },
+    {
+     "lead": "nonBlocking#2：草稿 Not covered 一节对 -고/-는/-면/-서 的措辞应限定为短形",
+     "disposition": "not-real",
+     "note": "正式提交说明里根本没有 Not covered 一节，所以措辞问题无从谈起。实测长形 '-지 않고/않는/않으면' 确实能识别。真正的问题是这些未覆盖形式完全没有披露，已并入 issue 1、issue 2。"
+    },
+    {
+     "lead": "nonBlocking#3：'그렇지 않으면' 等长形惯用法被误判为否定，MERGE 变成 replaced",
+     "disposition": "accepted-tradeoff",
+     "note": "已复现：otherwise 句对 0.6154 MERGE → replaced。另外找到同类：'쉬지 않고' 0.7 → replaced；'스토리지 말고' 0.625 → replaced，逆序时较长一句的信息丢失。这和英文 stop/drop/avoid 的误判是同一类，属于模式识别的固有取舍。但提交说明没有披露，记入 issue 2。"
+    },
+    {
+     "lead": "nonBlocking#4：没有测试锁定“英文/中文 append 行为不变”",
+     "disposition": "accepted-tradeoff",
+     "note": "探针实测行为确实没变：'store/do not store the token in localStorage' 的 append 在父提交和本提交上都是 1 行，zh 句对都是 2 行（sim 0.77 < 0.85）。缺的只是测试覆盖，不是行为缺陷。"
+    },
+    {
+     "lead": "nonBlocking#5：新测试文件 test/memory-consolidator-korean-negation.test.ts 不在包声明的文件集内",
+     "disposition": "accepted-tradeoff",
+     "note": "这个文件只加测试，没有改其他源文件。在父提交源码上运行，它的 31 个用例全部失败（RED 有效）。"
+    },
+    {
+     "lead": "nonBlocking#6：append 只看韩文极性，consolidate 还看中英文极性，两边口径不一致",
+     "disposition": "accepted-tradeoff",
+     "note": "实测 'do not flush the Redis 캐시…' 对 '…안 함'：consolidate 判为同极性，MERGE；append 判为极性相反，保留 2 行。偏向安全，没有数据丢失。复查者把方向写反了，但结论不受影响。"
+    },
+    {
+     "lead": "notes[0]：工作树里有他包的在途改动",
+     "disposition": "not-real",
+     "note": "git show --stat 只显示本包的 6 个文件。我的快照用的是纯提交 archive，审计期间没有碰任何受跟踪文件。"
+    },
+    {
+     "lead": "notes[1] 需总控决定第 2 项：-고、-음(、词汇否定 금지/없음 仍会 UPDATE 丢弃否定句",
+     "disposition": "defect-claimed",
+     "note": "已复现，而且范围比草稿列的更大：-야 한다、-는 게 좋다、-기로 했다、句尾连写的 '저장 안해요'（sim=1.0）也会 UPDATE 丢弃；-지는/-진/-지도 않는다、-지 말아야、안합니다/안돼요 会 MERGE。这些都在用户决定第 2 条的通则范围内，记为 issue 1（medium）。"
+    },
+    {
+     "lead": "notes[1] 需总控决定第 3 项：英文/中文正反句在 append 里仍被去重成一行",
+     "disposition": "out-of-scope-real",
+     "note": "实测 'do not flush the Redis 캐시…' 对肯定句：sim=1.0，append 只剩 1 行，父提交也一样。包要求“英中行为不变”，用户决定也只针对韩文，所以不属于本包范围，但这条数据丢失路径是真实存在的。"
+    },
+    {
+     "lead": "notes[1] 残余风险：误判会让同义句走矛盾替换",
+     "disposition": "accepted-tradeoff",
+     "note": "已复现（见 nonBlocking#3）。替换只会让前一句被后一句覆盖，不会两条都丢，是与英文模式同构的取舍。缺少披露的问题记入 issue 2。"
+    }
+   ],
+   "claims": [
+    {
+     "severity": "medium",
+     "file": "src/agent/memory/MemoryConsolidator.ts",
+     "claim": "主张 1 的根因只消除了一部分。韩文极性判断改用了一份封闭清单：短形 안/못 只在后接词以 다/요/죠/해/돼/써/줘/봐/함/됨/씀 结尾、或后接词就是分句末词时才算否定；连写形只认 안함/안해 这类整词。于是带否定词 안 的常见规则句仍被判为同一条：(a) 被 UPDATE 静默丢掉，包括 -야 한다（안 써야 한다）、-는 게 좋다（안 쓰는 게 좋다）、-기로 했다（안 쓰기로 했다）、连接形 -고（안 빌드하고），以及句尾连写的“저장 안해요”；(b) 被 MERGE 拼成一行，包括 -지는/-진/-지도 않는다、-지 말아야 한다、-지 말아라、连写的 안해요/안합니다/안돼요/사용안함。用户决定第 2 条写的是通则“否定词 안 的正反两句不得判为同一条”，决定第 1 条又明确“不得落入 merge 区间把两句拼成一行”。提交说明称这些属于“documented gaps”，但在受跟踪文件里，只有第 143 行注释记了词汇性否定（금지 等）；-야、-기로、안해요 这几种形式连实施者在 tmp/ctl 里的草稿也没有列。",
+     "evidence": "代码位置：684f9b6 MemoryConsolidator.ts 第 153-175 行（KOREAN_SHORT_NEGATION_CANDIDATE、KOREAN_PREDICATE_FINAL_SYLLABLES、KOREAN_CLAUSE_END），第 178/184/188 行（LONG 要求“지”后直接接 않/못，PROHIBITIVE 只认固定词尾，ATTACHED 只认整词）。\n复现方法：git archive 684f9b6 与父提交 b00094e，分别解到 tmp/audit-684f/{post,pre}/AlembicAgent，软链 node_modules 和相邻的 AlembicCore。把 <scratchpad> 复制到 test/，运行 `PROBE_IN=<scratchpad>/audit684/cases2.json PROBE_OUT=<out>.json npx vitest run test/zz-audit684-probe.test.ts`（cases.json 同法）。探针调用真实的 computeSimilarity、MemoryConsolidator.consolidate（正序、逆序各一次）和 MemoryRetriever.append。\n684f9b6 上的结果：\n- 'L=로그인 토큰은 보안 때문에 브라우저 localStorage에' 不参与此组；'토큰을 localStorage에 저장' 对 '…저장 안해요'：sim=1.0，hasKoreanNegation 两侧都是 false，consolidate {added:1,updated:1}，append 正序、逆序都只剩 1 行。\n- '이 저장소에서는 빌드할 때 Yarn 대신 pnpm을 써야 한다' 对 '…안 써야 한다'：0.9，UPDATE，append 1 行。\n- '…pnpm을 쓰는 게 좋다' 对 '…안 쓰는 게 좋다'：0.9091，UPDATE。\n- '…쓰기로 했다' 对 '…안 쓰기로 했다'：0.9，UPDATE。\n- '테스트 실행 전에 Redis 캐시를 비우기로 했다' 对 '…안 비우기로 했다'：0.875，UPDATE。\n- '배포 전에 항상 Docker 이미지를 새로 빌드하고 태그를 붙인다' 对 '…안 빌드하고…'：0.9，UPDATE。\n- '로그인 토큰은 보안 때문에 브라우저 localStorage에 저장한다' 对 '…저장하지는 않는다'、'…저장하진 않는다'、'…저장하지도 않는다'：都是 0.6667 {added:1,merged:1}，只剩 1 行。\n- '…실행해야 한다' 对 '…실행하지 말아야 한다'：0.7 MERGE。\n- '…사용해요' 对 '…사용 안해요'：0.7 MERGE。\n- '…실행합니다' 对 '…실행 안합니다'：0.625 MERGE。\n- '토큰을 localStorage에 저장' 对 '…저장안함'：0.8 MERGE。\n以上结果与父提交 b00094e 完全相同，本提交对这些形式没有任何改善。\n文档核对：git grep 684f9b6 -- src/agent/memory 只在第 143 行找到词汇性否定的说明，-고/-야/-기로/连写 -요 都没有任何受跟踪的记录。\n可选修法：按“两句只差插入的 안/못 词元”做配对判定，不再依赖词尾白名单。",
+     "status": "confirmed",
+     "votes": [
+      {
+       "refuted": false,
+       "reasoning": "没能推翻。主张描述的错误在真实调用路径上成立，我独立复现了全部数字。\n\n一、需求依据（只读）\n- 用户决定的原文在 wakeflow-ledger/.../workflows/run13-args.json，位于 L6-P3r4 的 note。第 2 条写的是“否定词 안 的正反两句不得判为同一条”，是一条通则。\n- 本包（run15a-args.json，L6-P3r5）的总控说明还明确要求两点：\n  - 补“独立词 안/못 位于谓词前、-지 않-/-지 못- 词尾、文末 안 함/안 해 等”；\n  - 正反两句走矛盾替换，“不静默丢弃新记忆、不 MERGE 成一行”。\n- 主张援引决定第 1 条来反对 MERGE，这一处不够准确：第 1 条管的是 Core token 不相交的情况。但本包说明本身就禁止 MERGE，所以 MERGE 部分仍然站得住。\n\n二、代码与调用链（git show 684f9b6）\n- hasKoreanNegation 对短形 안/못 的判定：后接词的末音节必须在 {다,요,죠,해,돼,써,줘,봐,함,됨,씀} 之内，或者后接词就是分句末词。\n- 长形要求“지”后直接接 않/못，所以中间插了 는/도，或缩成 진，都不认。\n- 禁止形只认固定词尾，而且其后不能再接字母，所以 말아야 不认。\n- 连写形只认整词 안함/안해 等，并且前面不能紧贴字母，所以 안해요、안합니다、저장안함 都不认。\n- 生产调用链是通的，中间没有任何韩文归一化：\n  - EpisodicConsolidator:241 → PersistentMemory.consolidate → MemoryConsolidator.consolidate → findSimilar → #resolveConflict/#hasNegation，然后进入 UPDATE(≥0.85) 或 MERGE(≥0.6)；\n  - MemoryCoordinator:528/537/554 → PersistentMemory.append → MemoryRetriever.append，经过 hasKoreanNegation 的极性过滤。\n\n三、实测\n- 方法：\n  - git archive 684f9b6 与父提交 b00094e，解到被 git 忽略的 tmp/skeptic-684-cc99981，软链 node_modules 和相邻的 AlembicCore，Node 24。\n  - 探针是自己写的，没有用审计者的探针。它调用真实的 findSimilar、hasKoreanNegation，以及 MemoryConsolidator.consolidate 的三种用法：同批正序、同批逆序、分两次调用（跨代）；还有 MemoryRetriever.append 的正序和逆序。\n  - 用后已删除快照，git status 与开工前一致。\n- 684f9b6 上被 UPDATE 吞掉的组：hasKoreanNegation 两侧都是 false，consolidate 三种用法都是 updated，库里只剩 1 行，append 正序、逆序都是 1 行。\n  - 안 써야 한다：0.9\n  - 안 쓰는 게 좋다：0.9091\n  - 안 쓰기로 했다：0.9\n  - Redis 안 비우기로 했다：0.875\n  - 안 빌드하고 태그를 붙인다：0.9\n  - mock 서버 안 띄우고：0.8571\n  - 저장 안해요（句尾连写）：1.0\n- 684f9b6 上被 MERGE 成一行的组：库里都只剩一行，内容是两句用 '; ' 拼起来；append 2 行。\n  - 저장하지는 않는다：0.6667\n  - 하지는 않는다，长句版：0.75\n  - 저장하지 말아야 한다：0.7\n  - 빌드하지 말아라：0.625\n  - 사용 안해요：0.7\n  - 설치하면 안돼요：0.6364\n  - 실행 안합니다：0.625\n  - 저장안함：0.8\n- 我自己另换了几个句子（不含拉丁 Core token 的 말아야/안해요/안합니다 句），相似度低于 0.6，结果是 ADD。可见 MERGE 组是否触发取决于句子，但主张给出的句子都能触发。\n- 对照组修好了，说明探针有效：\n  - 안 비운다、하지 않는다 → replaced；\n  - 문末 안 함、안 함 (보안 정책) → replaced，append 2 行。\n- 父提交 b00094e 跑同一份句对：上述未识别的形式，分值和结局逐条完全相同，只有已识别的对照组有变化。所以“本提交对这些形式没有改善”成立。\n\n四、文档核对\n- 在受跟踪文件里，只有 MemoryConsolidator.ts 第 143 行注释记了词汇性否定（금지 等）。\n- 新测试 memory-consolidator-korean-negation.test.ts 没有列出任何已知漏判的形式。\n- 提交说明里所谓“documented gaps”，在受跟踪文件中找不到对 -야/-기로/-는 게/-고/连写 -요/-지는/-지 말아야 的记录。\n\n五、结论\n漏掉的是 -야 한다（必须）、-기로 했다（决定）、-는 게 좋다（最好）、口语连写 안해요 这类形式。它们正是规则、偏好类记忆最常用的句式，不是边角情况。这些形式都是“否定词 안 + 谓词”，落在用户决定第 2 条和本包说明点名的范围内。根因（极性判断认不出韩文 안 否定）只消除了一部分。"
+      },
+      {
+       "refuted": false,
+       "reasoning": "结论：推翻不了。主张描述的错误行为在 684f9b6 上能实际触发，我用自己写的探针逐条复现了，结论一致。\n\n一、验证了什么\n1. 读了 `git show 684f9b6` 的提交说明，以及 MemoryConsolidator.ts 第 138-243 行。memory 目录在 684f9b6..HEAD 之间没有再改动，所以 HEAD 上这部分代码与被审提交相同。\n   - 短形 안/못 只在两种情况下算否定：后接词的最后一个音节在 {다,요,죠,해,돼,써,줘,봐,함,됨,씀} 中，或后接词处在分句末尾。\n   - LONG 要求“지”后紧接 않/못。\n   - PROHIBITIVE 只认一组固定词尾，并用 (?![\\p{L}…]) 收尾。\n   - ATTACHED 只认整词，并且前一个字符不能是字母。\n   按这些正则逐条推演，主张里每种形式都会漏判，例如：\n   - “써야”的末音节是“야”；\n   - “지는 않”中“지”后接的是“는”；\n   - “말아야”在“말아”之后还跟着字母；\n   - “안해요”在“안해”之后还跟着字母；\n   - “저장안함”的“안”前面是字母。\n2. 用 git archive 把 684f9b6 解到 tmp/skeptic-r3-684f，软链 node_modules 和 AlembicCore，放进我自己写的探针 <scratchpad> 后运行。探针直接调用真实的 hasKoreanNegation、MemoryStore.computeSimilarity、MemoryConsolidator.consolidate（正序、逆序）和 MemoryRetriever.append（正序、逆序），并打印库里最终留下的行。用完已删除临时目录，工作树只剩原有的两处在途改动。\n\n二、实测结果（hasKoreanNegation 两侧均为 false 的情况已注明）\n- 对照组表现正常：'…pnpm을 안 쓴다' 和 '…저장하지 않는다' 被识别为否定，走矛盾替换（replaced:1），append 保留 2 行。这说明探针本身有效。\n- 按 UPDATE 静默丢弃否定句。以下 5 组 consolidate 正逆序都是 {added:1,updated:1}，append 正逆序也都只剩 1 行，留下的是先写入的那一句：\n  - 안 써野 不，准确为 안 써야 한다：0.9\n  - 안 쓰는 게 좋다：0.9091\n  - 안 쓰기로 했다：0.9（Redis 句为 0.875）\n  - 안 빌드하고：0.9\n  - '토큰을 localStorage에 저장' 对 '…저장 안해요'：sim=1.0\n- 被 MERGE 拼成一行。以下各组 consolidate 都是 {added:1,merged:1}，库里只剩一行“A; B”：\n  - -지는/-진/-지도 않는다：均为 0.6667\n  - -지 말아야 한다：0.7\n  - -지 말아라：0.6897\n  - 안돼요：0.7143\n  - 저장안함：0.8\n- 我自己改写的两句较短的 안해요/안합니다 句子，分数低于 0.6，走了 ADD。这只说明这两种形式能否触发取决于共享词多少，不影响上面其他各组已复现的结论。\n\n三、需求与文档核对\n1. 用户决定原文见 wakeflow-ledger/…/workflows/run13-args.json 中 L6-P3r4 的 note：“否定词 안 的正反两句不得判为同一条”。这是一条通则。\n   - 안 써야、안 쓰는 게、안 쓰기로、안 빌드하고、안해요、안돼요、저장안함 都直接带有否定词 안，按字面就违反这条决定。\n   - -지 말아야 / -지는 않- 属于提交自称已覆盖的“-지 말- / -지 않-”类，不能算“已识别集合之外”。\n2. 用 git grep 检查 684f9b6 的 src/agent/memory 和新增测试。受跟踪文件里只有第 143 行注释记了词汇性否定（금지 等）是未覆盖的缺口，其余这些形式没有任何记录。因此提交说明里“documented gaps”的说法在受跟踪文件中不成立。\n\n主张的现象、数字和定性都成立，不予推翻。"
+      }
+     ]
+    },
+    {
+     "severity": "low",
+     "file": "src/agent/memory/MemoryRetriever.ts",
+     "claim": "第 3 条主张（提交说明必须如实写明行为变化，并更正 742b7b5 的错误表述）没有被修复。684f9b6 的提交说明只有三行机制概述，缺少以下内容：(1) 对 742b7b5 说明里 'Korean negation 1.0->0.5 or 0.8'、'shift toward keeping two rows'、'English scores unchanged'、'NFD forms still count as duplicates' 这几处的更正；(2) 可见行为变化：consolidate 中韩文正反两句由 UPDATE/MERGE 改为矛盾替换，后到的一句就地覆盖前一句；(3) 本提交新增的 NFD UPDATE 路径（见下一条 issue）；(4) 名词 안 之外的误判，如 '그렇지 않으면'、'쉬지 않고'、'이미지/스토리지 말고'，这些会把原来的 MERGE 变成 replaced，覆盖前一句；(5) 混合语言句对由 replaced 改为 MERGE。说明里写“documented gaps”，但受跟踪文件里没有对应文档。实施者在 run15a notes[1] 里写过一份完整草稿，最终提交没有采用。",
+     "evidence": "`git -C <workspace>/AlembicAgent log -1 --format=%B 684f9b6` 的输出只有 Root cause / Fix / coreWordsOf 三段，没有 Behavior change，也没有 Corrections to 742b7b5 一段。包要求见 tmp/ctl/run15-args.json key=L6-P3r5 的 note：“提交说明必须如实写明本次可见行为变化”，以及“第 3 条只涉及提交说明：本次提交说明如实写明行为变化（含 742b7b5 中写错的部分）”。对照 tmp/ctl/run15a-result.json committed[key=L6-P3r5].notes[1]：草稿里有完整的 Behavior change、Not covered、Known misreads、Corrections to 742b7b5's message 四节，正式提交说明都没有。\n误判实测（cases.json，684f9b6 对父提交）：\n- 'CI에서 캐시를 먼저 비운다. 실패하면…' 对 '…그렇지 않으면…'：0.6154，MERGE → replaced。\n- 'CI 서버는 매일 밤 전체 테스트를 계속 돌린다' 对 '…쉬지 않고 돌린다'：0.7，MERGE → replaced。\n- 'JWT 토큰은 httpOnly 쿠키에 저장' 对 '…로컬 스토리지 말고…'：0.625，MERGE → replaced。逆序时短句覆盖长句，'로컬 스토리지 말고' 这条信息丢失。\n- 混合语言 'do not flush the Redis 캐시…' 对 '…안 함'：replaced → MERGE。",
+     "status": "confirmed",
+     "votes": [
+      {
+       "refuted": false,
+       "reasoning": "没能推翻。主张的核心成立：包要求的第 3 条是改提交说明，684f9b6 的提交说明没有做到。各项可见行为变化我都在真实调用链上复现了。\n\n一、需求依据（只读）\n- tmp/ctl/run15-args.json 中 key=L6-P3r5 的 note 原文有两处要求：\n  - 开头：“提交说明必须如实写明本次可见行为变化”。\n  - 总控说明末尾：“第 3 条只涉及提交说明：本次提交说明如实写明行为变化（含 742b7b5 中写错的部分）”。\n- 同一 note 里的审计第 (3) 条列出了 742b7b5 说明中三处与实测不符：\n  - (a) 原文 'shift toward keeping two rows' 没加限定；\n  - (b) 原文 'English scores unchanged' 只对纯 ASCII 成立；\n  - (c) 标题措辞过宽。\n- 审计第 (1)(2) 条另外指出两处：'Korean negation 1.0->0.5 or 0.8' 以偏概全，以及 'NFD forms still count as duplicates' 不成立。\n\n二、提交说明本身\n- `git log -1 --format=%B 684f9b6` 的正文只有三段：Root cause、Fix、coreWordsOf 加一句 gaps。没有 Behavior change 一节，也没有任何对 742b7b5 说明的更正。\n- 以上五处错误表述一处都没有提到。所以“含 742b7b5 中写错的部分”这一明确要求没有完成。\n- 同批的兄弟提交（8be39e6、d1b4cd7、b00094e）说明也很短，但 b00094e 照样写了 'correct integrity jsdoc' 和行为是否改变。可见篇幅风格不妨碍写更正。\n- tmp/ctl/run15a-result.json committed[L6-P3r5].notes[1] 里，实施者的草稿完整写了 Behavior change、Not covered、Known misreads、Corrections to 742b7b5's message 四节。复查者 reviewSummary 也核对过草稿里的数字。最终提交没有采用这份草稿；notes[0] 只说正文覆盖了根因、修法和遗留缺口。\n\n三、调用链实测（证明说明漏写的是真实可见变化）\n- 方法：把 684f9b6 和父提交 b00094e 用 git archive 解到 tmp/skeptic-c3-684-*（被 git 忽略），软链 node_modules 和相邻的 AlembicCore。\n- 写了一次性 vitest 探针，调用真实代码：MemoryStore.computeSimilarity、MemoryConsolidator.consolidate（先后两条）、MemoryRetriever.append。\n- Node v24.19.0，两份快照各 1 passed。快照用后已删除，git status 与开工前一致（只有在途的 PlanTracker 和 ExplorationStrategies 两处改动）。\n- 结果（箭头前为父提交，箭头后为 684f9b6）：\n  - '그렇지 않으면'：0.6154，merged → replaced，库里只剩后一句。\n  - '쉬지 않고 돌린다'：0.7，merged → replaced。\n  - '로컬 스토리지 말고'：0.625，merged → replaced。逆序时只剩短句 'JWT 토큰은 httpOnly 쿠키에 저장'，'로컬 스토리지 말고' 这条信息丢失。\n  - 混合语言 'do not flush … 캐시 …' 对 '… 안 함'：0.6667，replaced → merged，两句拼成一行 'A; B'。\n  - 对照 Redis 一组：0.8571，updated → replaced，append 从 1 行变成 2 行。\n- 以上都与主张给出的数字一致，提交说明里都没有写。\n\n四、主张中不够精确的地方（不影响结论）\n- “受跟踪文件里没有对应文档”说得略绝对。MemoryConsolidator.ts:143 有一句注释，说明词汇性否定（금지 等）未识别，算部分记录了“识别集合之外的否定形式”这一缺口。\n- 但名词 안 等误判在受跟踪文件里没有记录。相反，注释和测试声称名词 안 已被正确排除。\n\n结论：第 3 条没有修复。主张成立，refuted=false。"
+      },
+      {
+       "refuted": false,
+       "reasoning": "结论：没能推翻。提交说明的缺口可以直接看到，主张列出的几项行为变化我也在纯提交快照上逐条复现了。\n\n一、提交说明本身（只读核对）\n- `git log -1 --format=%B 684f9b6` 只有三段：Root cause、Fix，以及一句 coreWordsOf 加 \"remain documented gaps\"。没有 Behavior change 一节，也没有对 742b7b5 的更正。\n- 更正方面：Root cause 那句只是间接否定了 742b7b5 的两处说法，一处是韩文否定仍 ≥0.85 会被 UPDATE 或 MERGE，另一处是相同 NFD 文本被封顶到 0.5。742b7b5 原文里的 'Korean negation 1.0->0.5 or 0.8'、'shift toward keeping two rows'、'English scores unchanged' 这三处都没有更正。\n- 包要求：tmp/ctl/run15-args.json 中 key=L6-P3r5 的 note 写明“提交说明必须如实写明本次可见行为变化”，以及“第 3 条只涉及提交说明：本次提交说明如实写明行为变化（含 742b7b5 中写错的部分）”。\n- 草稿对照：tmp/ctl/run15a-result.json 中 committed[L6-P3r5].notes[1] 确有完整草稿，包含 Behavior change、Not covered、Known misreads、Corrections to 742b7b5's message 四节。正式提交没有采用。\n- 后续提交：684f9b6..HEAD 没有任何提交改动 src/agent/memory 或 memory 测试，所以缺口没有被后续补上。\n\n二、\"documented gaps\" 在受跟踪文件中的依据\n- `git grep` 684f9b6 的 src/agent/memory、相关测试和 docs，只在 MemoryConsolidator.ts:143 找到一处注释，说明词汇性否定（금지 等）未识别。\n- 名词 안 的误判，以及 그렇지 않으면、쉬지 않고、N 말고 这类误判，都没有文档记录。新测试反而只钉住了名词 안 \"不被当作否定\" 的正例。\n- 因此 \"noun 안 misreads remain documented gaps\" 在受跟踪文件里找不到依据。\n\n三、实测\n- 方法：git archive 684f9b6 和父提交 b00094e 到 tmp/skeptic-r3msg-2328，软链 node_modules 和 AlembicCore，放入我自写的一次性探针。探针用真实的 MemoryStore.findSimilar、MemoryConsolidator.consolidate（正序、逆序）和 MemoryRetriever.append。Node 24，两个快照各 1 passed。快照已删除，git status 与开工前一致。\n- 结果（父提交 → 本提交）：\n  - '…실패하면…' 对 '…그렇지 않으면…'：0.6154，MERGE → replaced。逆序时库里只剩后到的一句。\n  - '…계속 돌린다' 对 '…쉬지 않고 돌린다'：0.7，MERGE → replaced。\n  - 'JWT 토큰은 httpOnly 쿠키에 저장' 对 '…로컬 스토리지 말고…'：0.625，MERGE → replaced。逆序时短句覆盖长句，'로컬 스토리지 말고' 这条信息丢失。\n  - '배포는 GitHub Actions 워크플로로 실행' 对 '…Docker 이미지 말고…'：0.625，MERGE → replaced。\n  - 名词 안：'…컨테이너 내부 설정' 对 '…컨테이너 안 설정'：0.667，MERGE → replaced。\n  - 混合语言：'do not flush the Redis 캐시…' 对 '…안 함'：0.667，replaced → MERGE，两句拼成一行。\n  - Redis 캐시 (안) 비운다：0.857，UPDATE → replaced（后到一句就地覆盖），append 1 → 2 行。\n  - NFD 'für ок' 写两次：0.5 → 1.0，consolidate {added:2} → {added:1,updated:1}，append 2 → 1 行。\n- 这些都是可见行为变化，正式提交说明一项也没有写。\n\n四、判断\n主张描述的缺陷真实存在，可以复现：提交说明没有满足包对第 3 条的明确要求。主张第 (3) 项提到的 NFD UPDATE 路径属于另一条 issue，我没有单独验证；但这不影响本条成立，因为第 (1)(2)(4)(5) 项已经足够。"
+      }
+     ]
+    },
+    {
+     "severity": "low",
+     "file": "src/agent/memory/MemoryStore.ts",
+     "claim": "本提交新增了一条数据丢失路径。coreWordsOf 改为取原串与 NFC 两种切法的并集后，两段都是 NFD 的文本只要共享一个带变音符的拉丁词，就会共享它被组合字符切出来的碎片（'für' 切出 'fu'）。这个碎片解除了“Core 词不相交就封顶”的保护。结果是两句只在核心标识符上不同（Vitest 对 Jest）的 NFD 长句，从父提交的 0.5 ADD 变成 0.8667 UPDATE，后一条被静默丢弃；同一对文本的 NFC 形式仍封顶在 0.5。这违背用户决定的本意：决定原文把 Core token 括注为“拉丁标识符、数字”，'fu' 两者都不是。它也造成 NFD 与 NFC 结果不一致。只取 NFC 切法、再加上“双方都为空时不封顶”，既能修好 'für ок' 和 'tôi là gì đó'，也不会产生这条路径。实施者已把它提交总控决定，但提交说明没有披露；测试 'still caps NFD statements whose Core identifiers differ' 选用的句子不含带变音符的拉丁词，覆盖不到这种情况。",
+     "evidence": "代码位置：684f9b6 MemoryStore.ts 第 1145-1153 行（coreWordsOf 先从 profile.lower 原串切 CORE_WORD，再并入 NFC 正文的切法），第 789 行（封顶条件）；test/memory-store-similarity.test.ts 第 318 行附近的用例只用 'тесты пишем на Vitest локально' 的 NFD 形式。\n探针同上（cases.json 中的 nfdVitestJestLong 与 nfcVitestJestLong）。'für тесты мы всегда пишем локально и запускаем каждый день перед коммитом используя Vitest' 对 '…Jest'：\n- 两侧都是 NFD：父提交 b00094e 为 sim=0.5、consolidate {added:2}、append 2/2 行；684f9b6 为 sim=0.8667、consolidate {added:1,updated:1}、append 1/1 行。\n- 两侧都是 NFC：两个提交都是 0.5、{added:2}。\n对照：'für ок' NFD 两次写入，0.5 → 1.0，这是本提交要修的回归，已修好。",
+     "status": "refuted",
+     "votes": [
+      {
+       "refuted": true,
+       "reasoning": "结论：主张给出的测量数据是对的，但“本提交新增了一条数据丢失路径、违背用户决定”这个定性不成立。被说成新增的丢行机制，在父提交上已经存在，而且是总控在 L6-P3r4 接受过的语义。本提交只是让 NFD 输入在这条已有机制上与 Core 分词器保持一致。\n\n实际验证：\n1. 读了 `git show 684f9b6` 和 684f9b6 版本的 MemoryStore.ts：#scoreSimilarity 第 778-792 行，coreWordsOf 第 1145-1157 行，CORE_WORD=/[a-z0-9CJK]{2,}/。读了 Core 的 `src/shared/similarity.ts`（tokenizeForSimilarity 不做 NFC，把非 a-z/0-9/CJK 的字符换成空格，再切出整词和 bigram）。\n2. 调用链：MemoryConsolidator.consolidate 只对 content 做 trim 就调用 findSimilar（第 344 行），MemoryRetriever.append 走 findSimilar（第 351 行），findSimilar 只做 toLowerCase。所以 NFD 文本确实会原样进入打分，这一点主张成立。\n3. 用 git archive 把 b00094e 和 684f9b6 解到 tmp/ 下，写一次性 vitest。每组输入同时跑 computeSimilarity、consolidate 两条和 append 两条。用后已删除，没有改受跟踪文件。\n\n结果（父提交 → 本提交）：\n- NFD 的 'für …Vitest' 对 '…Jest'：0.5、{added:2} → 0.8667、{added:1,updated:1}，丢 1 行。NFC 形式两边都是 0.5。与主张一致。\n- 同样结构的对照句，父提交上已经是 0.8667 UPDATE 并丢行，本提交结果相同：\n  - NFC 的 'über'（Core 词 'ber'）\n  - NFC 的 'café'（'caf'）\n  - NFC 的 'größe'（'gr'）\n  - 纯英文的 'for'\n  - NFD 的 'café'\n\n推翻理由：\n- 不是新机制。带变音符的拉丁词切出的碎片（caf、ber、gr），以及任何长度不少于 2 的拉丁片段（for），只要双方共享就解除封顶。父提交的纯 NFC 切法已经这样做，本提交自带的 café 用例也依赖 'caf' 这个碎片。'fu' 与这些碎片是同一类。\n- 不违背决定原文。decisions.md 第 322 行写的是“Core token（拉丁标识符、数字）集合不相交时封顶”。NFD 的 'für' 经 Core 分词器（实测码点 66 75 308 72）切成 'fu r'，'fu' 是 Core 分词器真实产出的整词 token，双方都有，集合确实相交。本提交从原串切 Core 词，正是为了与 Core token 同源，比父提交更贴近字面规则。括注描述的是 Core token 覆盖哪些字符，不是语义上的标识符过滤器，父提交本来也把 'for'、'caf' 算作 Core 词。\n- NFD 与 NFC 不一致早已存在，方向相反。父提交上完全相同的 NFD 'für ок' 被封顶到 0.5，两次写入多出一行，而 NFC 形式是 1.0。根源是 Core 分词器不做归一化。本提交修掉了那种分歧，换来一个更窄的分歧。\n- 主张提出的替代方案（只用 NFC 切法、双方都为空时不封顶）对 NFD/NFC 的 'café'、'über' 照样不封顶并丢行，消除不了这一类丢行。\n- 现实可达性很低。触发需要同时满足四个条件：\n  - 输入是 NFD 编码；\n  - 句子主体是非拉丁文字；\n  - 句中恰好有一个带变音符的拉丁词，其 NFD 前缀切出 NFC 切不出的 ASCII 片段；\n  - 其余拉丁词都不同。\n\n  同类后果用更常见的 NFC 'café' 或 'for' 在父提交上就能触发。\n\n保留的观察：主张描述的现象属实，对 'für' 这类词，NFD 与 NFC 会落到不同结果。这是“有共同 Core 词就不封顶”这条已被接受规则的设计取舍，应由总控在规则层面决定（是否只认标识符形态的词），不算本提交引入的缺陷。"
+      },
+      {
+       "refuted": false,
+       "reasoning": "Reproduced; the claim stands. Steps: (1) Read the git show 684f9b6 diff. coreWordsOf now first cuts CORE_WORD from profile.lower.toLowerCase() (the raw string, around lines 1145-1153) and then unions in the NFC cut. The cap condition (around line 789) became (coreWordsA.size>0 || coreWordsB.size>0) && !setsIntersect. In NFD, 'für' is 'fu'+U+0308+'r', so the raw-string cut yields 'fu', while the NFC cut gets nothing (f and r are single letters). The Core tokenizeForSimilarity in AlembicCore/src/shared/similarity.ts also only keeps a-z0-9/CJK, which matches this analysis. (2) Ran git archive on b00094e and 684f9b6 into tmp/skeptic-684f9b6-repro/{parent,commit} (node_modules symlinked), added a one-off vitest probe and ran it through the real chain: computeSimilarity, MemoryConsolidator.consolidate and MemoryRetriever.append. Results: 'für тесты мы всегда пишем локально и запускаем каждый день перед коммитом используя Vitest' vs '…Jest', NFD on both sides: parent sim=0.5000, consolidate {added:2,updated:0}, 2 rows after append; 684f9b6 sim=0.8667, consolidate {added:1,updated:1}, 1 row after append. The NFC form is 0.5 / {added:2} / 2 rows in both commits. Same pattern with 'tôi …' instead of 'für' (NFD 0.5 to 0.8667 UPDATE, NFC stays 0.5). Control 'für ок' identical NFD: 0.5 to 1.0, so the intended fix works. The values match the claim exactly; the behavior is deterministic and triggerable. (3) I tried to refute it on the 'by design' angle. The parent already let any shared Latin word lift the cap: 'for … Vitest' vs 'for … Jest' and NFC 'café …' (core word 'caf') both score 0.8667 UPDATE in the parent, and pure Vietnamese text, NFC or NFD, was never capped in either commit (0.7778 MERGE). The existing test also deliberately leaves 'public'-style shared words uncapped. So the cap was always a weak heuristic, and this commit only adds a narrow path: NFD only, where a word's NFC form has no run of 2+ ASCII letters (für, tôi, là, …). But this does not overturn the claim. Before the commit, NFD and NFC gave the same result for this pair. The commit makes them differ, NFD now drops the second of two statements that differ only in Vitest/Jest (the example in the decision itself), and the claimed alternative (NFC cut only, plus 'no cap when both sides are empty') would still fix 'für ок' without opening this path. The new test 'still caps NFD statements whose Core identifiers differ' uses a sentence with no accented Latin word, so it does not cover this case. The defect is real but narrow and low severity. The temporary directory has been deleted; no tracked files were changed and no git writes were made."
+      },
+      {
+       "refuted": true,
+       "reasoning": "结论：主张的测量数据属实，但“本提交新增数据丢失路径、违背用户决定”这个定性不成立。按“不确定时默认推翻”，判 refuted=true。\n\n实际验证了什么：\n1. 确认 684f9b6 的父提交就是 b00094e。读了 git show 684f9b6 的 MemoryStore.ts 部分：\n   - coreWordsOf 先从 profile.lower.toLowerCase() 的原串用 CORE_WORD=/[a-z0-9CJK]{2,}/ 切词，再并入 NFC 正文的切法；\n   - 封顶条件改为“任一侧非空且不相交”。\n   也读了新增的 L6-P3r5 测试：'still caps NFD…' 那条用的是不含变音拉丁词的句子，这一点主张说得对。\n2. 用 git archive 把两个提交解到 tmp/skeptic3-684 下，写了一次性的 computeSimilarity 探针，用后已删除，没有改受跟踪文件，也没有 git 写操作。数据库路径前两票已经测过，我没有重复。结果（父提交 → 本提交）：\n   - 'für …Vitest' 对 '…Jest' 长句：NFC 0.5 → 0.5；NFD 0.5 → 0.8667；一侧 NFD 一侧 NFC 0.5 → 0.5。\n   - 短句 'für тесты пишем на Vitest/Jest локально' 的 NFD：0.5 → 0.7143，落到 MERGE 区间。\n   - NFC 的 'café …' 长句和纯英文 'for …' 长句：两个提交都是 0.8667。也就是父提交上已经不封顶、已经会丢行。\n   - 不含拉丁共享词的对照句：两个提交都是 0.5。\n   - 完全相同的 'für ок'：NFD 0.5 → 1.0，这是本提交要修的回归。NFC 两边都是 1.0。\n   数值与主张一致。\n\n推翻理由：\n(a) 机制不是新的。“双方共享任一 ≥2 字符的拉丁片段就不封顶”在父提交上已经生效，包括带变音词切出的碎片 caf，以及无意义的 for。第四、五轮审计都把这条记作符合决定字面的例外和取舍。NFD 下的 'fu' 与 caf 是同一类，本提交只是让 NFD 输入也落到这条已接受的规则上。\n(b) 不违背决定字面。决定写的是“Core token 集合不相交时封顶”。Core 分词器 tokenizeForSimilarity 对 NFD 'für' 真实产出 'fu'，两侧都有，Core token 集合确实相交。父提交从 NFC 切词反而与 Core token 不同源，导致完全相同的文本被封顶。括注“拉丁标识符、数字”描述的是覆盖哪些字符，父提交也把 for、caf 算作 Core 词，并不是语义上的标识符过滤器。\n(c) NFD 与 NFC 的不一致早已存在，而且方向相反。父提交上 'für ок' 是 NFD 0.5、NFC 1.0。本提交修掉这条，换来一个更窄的分歧。\n(d) 触发面很窄，需要四个条件同时成立：\n   - 两侧都是 NFD；\n   - 主体是非拉丁文字；\n   - 恰好共享一个 NFC 下切不出 ≥2 ASCII 片段的变音拉丁词；\n   - 其余标识符都不同。\n   同类后果用更常见的 NFC 'café' 或 'for' 在父提交上就能触发。\n\n主张提出的替代方案（只取 NFC 切法、双方都为空时不封顶）确实可行，也能避开这条路径。但那是另一种同样站得住的设计选择，不能据此说当前实现是缺陷。\n\n保留的观察，交总控在规则层面决定：\n- 是否把 Core 词限定为“标识符形态”的词，从而同时收紧 for、caf、fu 这一整类。\n- 提交说明没有写明这个副作用。\n- 'still caps NFD' 这条测试没有覆盖带变音词的句子。"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "key": "L4-P34r5",
+   "commit": "8be39e6",
+   "verdict": "defect",
+   "summary": "I23 第五轮残留的根因确实消除了。readGraph 现在先生成 legacy 诊断和 path，再算原因文案。原因文案由 describeReadFailure 生成，它用 try/catch (err: unknown) 做了两层保护，任何输入都不抛错。我在 8be39e6 上用无原型对象、message getter 抛错（包括抛出无原型对象，以及原型链上 getter 抛错的子类）、已撤销的 Proxy、Symbol message、Symbol.toPrimitive 返回 Symbol、双层不可打印的 cause 等输入复现，只要读取器被实际调用后以拒绝或抛错收场，path 和 GRAPH_QUERY_LEGACY_READER 都保留，没能构造出能复现原主张的输入。原本能正常出文案的值（Error、字符串、普通对象）文案不变，resultStatus 和 fallbackUsed 的语义也不变。新测试在父提交 684f9b6 上有 8 个用例变红，修复后全部通过，断言针对的是可观察的输出，不是复述实现。规则方面：catch 都写成 unknown，没有 as any，源码没有新增 throw，花括号齐全，中文注释到位，降级分叉记了 GRAPH_QUERY_UNPRINTABLE_ERROR，连 cause 也无法打印时会写 stringifyError=unknown。没有新增导出，public-api-boundary 仍是 15 个出口。宿主 ../Alembic 和 ../AlembicCore 都没有受影响的消费者。唯一能举证的缺陷属于披露问题（low）：overview 动作也受这次修复影响，文案从 'Graph overview failed: …' 变为 'Graph overview error: [unprintable error value: …] (path=projectGraph.getOverview)'，并新增一条 stage=overview 的 GRAPH_QUERY_UNPRINTABLE_ERROR。复查者已经明确要求把这一点写进提交说明，但最终提交说明只写了 query(<type>)，新测试也没有覆盖 overview，不符合本包“提交说明如实写明可见行为变化”的要求。范围外但真实的问题有一条：端口属性 getter 抛出不可打印的值时，handle() 外层 catch 的 String(err) 仍会让 handle() 拒绝。adapter 会把它兜底为 tool_handler_threw，父提交上的行为也一样，不属于 I23，建议另立包处理。",
+   "crossRepoImpacts": [],
+   "leadsTriage": [
+    {
+     "lead": "nonBlocking#1：提交说明 (a) 只写了 query(<type>) 文案，overview 同样受影响，应一并写明",
+     "disposition": "defect-claimed",
+     "note": "实测成立：overview 的输出从 'Graph overview failed: …' 变为 'Graph overview error: [unprintable error value: …] (path=projectGraph.getOverview)'，并新增 GRAPH_QUERY_UNPRINTABLE_ERROR。最终提交说明没有采纳这条意见，也没有测试覆盖 overview。已写进 issues（low）。"
+    },
+    {
+     "lead": "nonBlocking#2：describeReadFailure 与 ActiveContext.describeError、processEvents.ts:510 的逻辑重复",
+     "disposition": "accepted-tradeoff",
+     "note": "layer-contract 只允许 graph.ts 导入 shared/operation 和 kernel/registry，src/shared 里也没有可复用的 helper。快照里 lint:layer-contract 通过。把它下沉到 shared 属于另外的包。"
+    },
+    {
+     "lead": "nonBlocking#3：stringifyError 和占位文案带有宿主 getter 控制的错误文本，且没有长度上限",
+     "disposition": "accepted-tradeoff",
+     "note": "父提交外层 catch 原本就把 err.message 拼进失败文本，暴露面相同，不是新的一类风险。探针 P6 显示，cause 里含 '; status=ok; path=fake.port' 时会让诊断 message 里出现重复的键。不过 Agent、../Alembic、../AlembicCore 里都没有按 key=value 解析这类 message 的消费者（grep GRAPH_QUERY_/stringifyError 无命中），所以只是理论问题。"
+    },
+    {
+     "lead": "nonBlocking#4 和 notes#2：handle() 外层 catch 里的 String(err) 仍可能抛错（端口属性 getter 抛出无原型对象，或端口是已撤销的 Proxy）",
+     "disposition": "out-of-scope-real",
+     "note": "探针 P3：属性 getter 抛出 Object.create(null) 时，handle() 以 'TypeError: Cannot convert object to primitive value' 拒绝。经 ToolRouterAdapter 时会被兜底为 'Tool execution error (graph.query): …'，并带 tool_handler_threw。父提交上的结果完全相同，所以不是回归。这时还没有任何读取器被调用，不属于 I23 主张的范围。"
+    },
+    {
+     "lead": "nonBlocking#5：GRAPH_QUERY_UNPRINTABLE_ERROR 超出了怀疑者给的最小修法",
+     "disposition": "accepted-tradeoff",
+     "note": "仓库规则要求降级分叉必须有诊断，layer-contract 又不允许 graph.ts 用 Logger。这条诊断复用已有的 _meta.diagnosticWarnings 通道，没有新增字段或导出。仓内、宿主、Core 都没有按 code 白名单过滤诊断的消费者。"
+    },
+    {
+     "lead": "nonBlocking#6：HEAD 移动过，提交时只应包含 graph.ts 和测试文件",
+     "disposition": "not-real",
+     "note": "git show 8be39e6 --stat 只列出这两个文件，没有夹带脱敏或终端相关的在途改动。queries.ts 没有对应主张，未改，这是正确的。"
+    },
+    {
+     "lead": "notes#1：工作树里还有其他包的未提交改动，本包没有碰",
+     "disposition": "not-real",
+     "note": "这是过程记录，不是缺陷。审计结束时 git status 与会话开始时完全一致。"
+    }
+   ],
+   "claims": [
+    {
+     "severity": "low",
+     "file": "src/tools/runtime/handlers/graph.ts",
+     "claim": "提交说明没有如实写全可见行为变化。graph.overview 也走 readGraph 的非 ok 分支，但提交说明只写了 query(<type>) 的新文案。复查者在 nonBlocking 第 1 条明确要求把 overview 写进提交说明，实施方没有采纳。新测试也没有覆盖 overview 这条路径。包说明（run15-args.json，L4-P34r5）要求“提交说明必须如实写明本次可见行为变化”，上一轮审计也确认过一次提交说明与实测不符。",
+     "evidence": "提交说明原文：\"Unprintable values now yield 'Graph query(<type>) error: [unprintable error value: <cause>] (path=<port>.<method>)' instead of 'Graph query failed: ...'\"，全文没有提到 overview。复现方法：分别 git archive 684f9b6 和 8be39e6 到 tmp/ 下（已删除），用同一个 vitest 探针调用 handle('overview', {}, {projectRoot, projectGraph:{getOverview: () => Promise.reject(Object.create(null))}})。父提交 684f9b6 的结果是 {ok:false,error:'Graph overview failed: Cannot convert object to primitive value'}，没有 _meta；经 ToolRouterAdapter 时 warnings 为 []。8be39e6 的结果是 'Graph overview error: [unprintable error value: Cannot convert object to primitive value] (path=projectGraph.getOverview)'，并带一条 stage=overview 的 GRAPH_QUERY_UNPRINTABLE_ERROR；经 adapter 时 envelope.diagnostics.warnings 也有这一条。test/tool-runtime-legacy-host-compat.test.ts 新增的 9 个用例全部是 action='query'，没有一个调用 overview。代码修复本身是对的，这里只是披露和测试覆盖不完整。",
+     "status": "confirmed",
+     "votes": [
+      {
+       "refuted": false,
+       "reasoning": "推翻不了，这条主张在真实调用路径上成立。它是披露和测试覆盖不完整，代码修复本身没有问题。我实际核对了以下几点：\n\n1) 提交说明原文：读了 `git show 8be39e6` 的全文。可见行为变化只写了 'Graph query(<type>) error: [unprintable error value: <cause>] (path=<port>.<method>)'，替换的是 'Graph query failed: ...'。全文没有出现 overview。\n\n2) 源码调用链：8be39e6 的 graph.ts 中，handle() 收到 action==='overview' 时，第 222-237 行调用 readGraph([reader('projectGraph', ctx.projectGraph, 'getOverview')], ctx, 'overview', ...)。它和 query 走的是同一个非 ok 分支，即第 156-190 行的 describeReadFailure 和 GRAPH_QUERY_UNPRINTABLE_ERROR。overview 是真实调用路径上能到达的动作：\n   - src/tools/runtime/registry.ts:517-522 注册了 graph.overview，对应 handleGraph('overview', ...)。\n   - Conversation、GenerateAnalyze、System 三个 toolset 都开放了 overview。\n   - ToolRouterAdapter.ts:190 也列出了 'graph.overview'。\n\n3) 实测：我把 684f9b6 和 8be39e6 分别 git archive 到 tmp/skeptic-p34r5，用符号链接接上 AlembicCore 和 node_modules，跑同一个一次性 vitest 探针。探针里 getOverview 以 Object.create(null) 拒绝。用后已删除这个目录。结果如下：\n   - 684f9b6 直接调用 handle：{ok:false, error:'Graph overview failed: Cannot convert object to primitive value'}，没有 _meta。经 ToolRouterAdapter.execute(action='overview')：text 相同，warnings=[]。\n   - 8be39e6 直接调用 handle：error 为 'Graph overview error: [unprintable error value: Cannot convert object to primitive value] (path=projectGraph.getOverview)'。_meta.diagnosticWarnings 含一条 GRAPH_QUERY_UNPRINTABLE_ERROR，stage=overview。经 adapter：envelope.diagnostics.warnings 里也有这一条。getOverview 不是 legacy 读取器，所以没有 LEGACY 诊断。\n   结果和主张给出的复现完全一致，说明 overview 也有用户可见的文案变化，以及新增的诊断。\n\n4) 复查要求：在 tmp/ctl/run15a-result.json（key=L4-P34r5，hash=8be39e6）中，nonBlocking 第 1 条明确写了 'change (a) to say both query and overview are affected'。reviewSummary 末尾也写了 'the commit message's list of visible changes should add the overview action'。最终提交没有采纳。\n\n5) 包说明：tmp/ctl/run15-args.json 的 packages[3].note 要求“提交说明必须如实写明本次可见行为变化”。\n\n6) 测试覆盖：\n   - 8be39e6 对 test/tool-runtime-legacy-host-compat.test.ts 的新增用例全部使用 action 'query'（类型为 overrides 或 class），adapter 用例也是 action:'query'。\n   - 我用 git grep 查了 8be39e6 下 test/ 里所有 getOverview。现有用例只覆盖正常值、null 和 pending，没有任何用例覆盖 overview 以无法字符串化的值拒绝。\n   - 8be39e6 之后没有提交再碰过这两个文件。\n\n结论：主张描述的漏写和缺测都属实，也可以复现，所以 refuted=false。"
+      },
+      {
+       "refuted": false,
+       "reasoning": "无法推翻，主张可以实际复现。我验证了以下几点：\n1) 读了 git show 8be39e6 的提交说明和 graph.ts 的 diff。handle() 里 action==='overview' 时，以 stage='overview' 调用同一个 readGraph（8be39e6:src/tools/runtime/handlers/graph.ts 第 222-235 行），所以会走到本次改过的非 ok 分支：先算 path，再经 describeReadFailure 处理原因，再追加 GRAPH_QUERY_UNPRINTABLE_ERROR。提交说明描述可见变化时只给了 'Graph query(<type>) error: [unprintable error value: <cause>] (path=<port>.<method>)' 取代 'Graph query failed: ...' 这一种文案，全文没有出现 overview。第一段只是笼统地说 readGraph，读者按字面会以为只有 query 受影响。\n2) 读了 tmp/ctl/run15-args.json 的 L4-P34r5 包说明，原文要求“提交说明必须如实写明本次可见行为变化”。又读了 tmp/ctl/run15a-result.json 里该包（hash 8be39e6）的复查结果。nonBlocking 第 1 条明确要求把 overview 写进可见变化，并给出了 overview 的前后文案，reviewSummary 也重复了这一点。最终提交说明没有采纳。\n3) 实测：用 git archive 把 684f9b6 和 8be39e6 分别导出到 tmp/skep-p34r5-ov/ 下，链接 AlembicCore 和 node_modules，跑同一个一次性 vitest 探针。\n   - 父提交 684f9b6：直接调用 handle('overview', {}, {projectGraph:{getOverview: () => Promise.reject(Object.create(null))}}) 得到 {ok:false, error:'Graph overview failed: Cannot convert object to primitive value'}，没有 _meta。经 ToolRouterAdapter 得到相同文案，warnings 为 []。\n   - 8be39e6：得到 'Graph overview error: [unprintable error value: Cannot convert object to primitive value] (path=projectGraph.getOverview)'，并带一条 stage=overview 的 GRAPH_QUERY_UNPRINTABLE_ERROR。经 adapter 时 envelope.diagnostics.warnings 里也有这一条。\n   - 对照组：以普通 Error('boom') 拒绝时，两版都是 'Graph overview error: boom (path=projectGraph.getOverview)'，没有变化。\n   由此确认 overview 存在真实的、用户可见的文案与诊断变化，而提交说明没有写。\n4) 测试覆盖：git grep 8be39e6 的 test/ 目录，没有任何用例让 overview 以无法字符串化的值拒绝。新增的 describe 块里所有用例都是 action='query'（overrides/class），整个 test/tool-runtime-legacy-host-compat.test.ts 文件里没有出现 overview。\n结论：代码修复本身正确，但提交说明漏写了 overview 的可见行为变化，没有满足包说明“如实写明可见行为变化”的要求，也没有采纳复查者的明确意见；overview 这条路径也没有测试覆盖。主张成立，严重度低（只涉及披露和覆盖）。临时目录 tmp/skep-p34r5-ov 已删除，没有改动受跟踪的文件，也没有做任何 git 写操作。"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "key": "L4-P12r5",
+   "commit": "d1b4cd7",
+   "verdict": "defect",
+   "summary": "结论：主张的根因已基本消除，但第二个症状仍有可复现的残留，判定为 low 级 defect。\n\n一、主体修复属实\n- r4 用 Object.prototype.toString 标签决定是否整体回落。d1b4cd7 改为：只要三个诊断字段读得到任一个，就逐字段读取，不看标签；三个都读不到时才看标签。\n- 用 pre/post 快照走公开入口实测，以下输入在 post 都恢复了 [unsandboxed:…] 后缀、_meta.fallbackUsed=true，以及 terminal_sandbox_fallback 和 terminal_intent_not_enforced：\n  - 带自定义标签的类实例\n  - 自带标签的字面量\n  - 带字段的 Error、数组、Date、Map 属性\n  - 跨 realm 的带字段对象\n  - 继承来的字段\n- 标签 getter 抛出普通 Error 或字符串时，整体回落为 unreadable-tag:Error 或 unreadable-tag:string，执行保持 exit 0 和 success。\n- getter 读取次数从 9 次降到 3 次。\n- 新测试在提交前的代码上失败 7 条，提交后全部通过。测试经公开入口断言精确的 data、诊断码列表、fallbackUsed 和 warn，不是自证式的。\n- 规则：catch (err: unknown)、没有 as any、花括号、中文注释、回落路径都有 warn 和诊断，均符合。\n- 范围：只改了包里列出的两个文件，公开导出没有变化，quick lint（含 public-api-boundary）通过。包说明里没有用户决定（decision 为 null），与 P12 原决策不冲突。\n\n二、残留缺陷（low）\n- 新加的 catch 直接调用 errorNameOf，没有加守卫。如果标签 getter 抛出的值，其 name getter 或 getPrototypeOf trap 也会抛错，这个异常会再冒泡出去。\n- 结果仍然是 '[exit 1]\\n<宿主消息>'、terminal_execution_failed、审计 executor-threw:error，宿主文本进入模型可见的 data。这与提交说明“整体回落、不回显消息”不符。r3 对这类输入是正常的，所以这仍是 r4 回归的残留。\n- 输入很刻意，生产宿主触发不到。建议与已知的范围外问题（字段 getter 抛错、已撤销 Proxy、带字段的函数）合并成一个后续包，统一给宿主可控的读取加守卫，不必为它单独再开一轮。\n\n三、测试缺口（low）\n- “无字段的普通对象保持静默”和“每个字段只读一次”这两条契约没有测试钉住，两个变异都存活。\n\n四、跨仓影响\n- 没有。Alembic 的 SandboxExecutorBridge 返回普通对象字面量，AlembicCore 没有消费方。\n\n五、其他\n- 审计期间工作树里的 redaction 在途改动从 git status 中消失了，是其他窗口的操作。我没有做任何 git 写操作，只在被 git 忽略的 tmp/audit-d1b4cd7 和 scratchpad 里工作，快照目录已删除。",
+   "crossRepoImpacts": [],
+   "leadsTriage": [
+    {
+     "lead": "nonBlocking-1：拟稿提交说明写“每个字段原先最多读两次，现在只读一次”，实测原先是读三次",
+     "disposition": "not-real",
+     "note": "最终提交说明 d1b4cd7 删掉了这句，只写 'reads sandboxed, fallbackUsed and degradeReason once'。探针实测三个字段都带 getter 时 pre 读 9 次、post 读 3 次；三个字段都畸形时 pre 读 6 次、post 读 3 次。最终说明属实。"
+    },
+    {
+     "lead": "nonBlocking-2：'unreadable-tag:<ErrorName>' 表述不准确，抛出非 Error 时实际是 typeof，名字不合规时是 unknown",
+     "disposition": "accepted-tradeoff",
+     "note": "最终提交说明和代码注释仍写 '<error name>' 和 '<错误类名>'。实测抛出字符串时得到 unreadable-tag:string。这只是措辞不精确，不影响行为，也不回显宿主文本。真正与提交说明矛盾的是 issues 第 1 条：异常消息被回显，执行被改判为失败。"
+    },
+    {
+     "lead": "nonBlocking-3：normalizeTerminalDiagnostics 头注释第一行“不是记录对象或字段类型不符时取 fallback”仍沿用 r4 的说法",
+     "disposition": "accepted-tradeoff",
+     "note": "d1b4cd7:807 这一行仍在。describeFieldlessDiagnostics 的注释仍然用“非记录对象”这个概念，后面几行也准确写明了 r5 的规则（只看三个字段是否都读不到）。属于文字层面的小问题，不影响行为。"
+    },
+    {
+     "lead": "nonBlocking-4：字段 getter 抛错、diagnostics 为已撤销的 Proxy 时仍报 executor-threw；带字段的函数仍被整体回落",
+     "disposition": "out-of-scope-real",
+     "note": "实测确认，且早于本包。revoked proxy 在 pre 和 post 下都是 terminal_execution_failed，只是报错位置从 IsArray/toString 变成了 get/getOwnPropertyDescriptor。函数带 sandboxed=false/fallbackUsed=true 时，pre 和 post 都是 diagnostics=function 整体回落，偏向不安全一侧，r3 也是这样。生产宿主返回普通字面量，触发不到。建议与 issues 第 1 条合并成一个后续包：诊断归一里所有宿主可控的读取（字段 getter、标签、异常名）都加守卫，整体回落。"
+    },
+    {
+     "lead": "notes-1：工作树中其他包的在途改动未触碰、未提交",
+     "disposition": "not-real",
+     "note": "git show --stat d1b4cd7 只改了 terminal.ts 和 runtime-terminal-safety.test.ts 两个文件，与包说明的 files 一致。没有导出变化：diff 中没有增删 export 的行。被删除的 isDiagnosticsRecord、describeDiagnosticsType、objectTag 在 src/test/scripts 里已没有任何引用。"
+    },
+    {
+     "lead": "notes-2a：拟稿提交说明与可见变化清单",
+     "disposition": "not-real",
+     "note": "对照探针结果，最终提交说明描述的可见变化属实：带字段的 tagged、Error、array、Date、Map 改为逐字段读取，恢复 [unsandboxed:…] 后缀、fallbackUsed 和两条诊断；无字段对象的标签读取抛错时整体回落。唯一与说明不符的是 issues 第 1 条。"
+    },
+    {
+     "lead": "notes-2b：范围外，字段 getter 抛错和已撤销 Proxy 冒泡成 executor-threw",
+     "disposition": "out-of-scope-real",
+     "note": "与 nonBlocking-4 是同一事项，实测确认，早于本包。"
+    },
+    {
+     "lead": "notes-2c：范围外，Map([['sandboxed',false]]) 这种把字段放在条目里的宿主仍被整体回落为 sandboxed=true",
+     "disposition": "out-of-scope-real",
+     "note": "实测：条目形式的 Map 记 diagnostics=map 整体回落；如果 Map 再把 Symbol.toStringTag 改成 'Object'，会完全静默地取 sandboxed=true，r4 也是这样。读取 Map 条目不属于本包主张。生产宿主 Alembic SandboxExecutorBridge 返回普通对象字面量（Alembic/lib/tools/ToolContextFactory.ts:81-86），不受影响。"
+    },
+    {
+     "lead": "notes-2d：风险项，带任一诊断字段的数组或内建对象现在按字段读取，相对 r4 是可见变化",
+     "disposition": "accepted-tradeoff",
+     "note": "这是主张要求的修法：采信宿主回报的未沙箱状态，偏向安全一侧，并且与 r3 一致。已有测试覆盖带字段的 array 和 Error。我另外实测了 Date/Map 带字段、tagged 对象只带 degradeReason、tagged 对象 sandboxed:null，结果都与 r3 的普通对象路径一致。"
+    }
+   ],
+   "claims": [
+    {
+     "severity": "low",
+     "file": "src/tools/runtime/handlers/terminal.ts",
+     "claim": "主张的第二个症状没有完全消除：toStringTag getter 抛错，仍可能把 exit 0 的执行改判为执行失败。新加的 catch（d1b4cd7:921-922）直接调用 errorNameOf(err)，没有加守卫。errorNameOf（626-628 行）会对宿主抛出的值求 `err instanceof Error`，这一步会触发 Proxy 的 getPrototypeOf trap；还会读 `err.name`，这一步会触发 getter。如果三个诊断字段都没有，而标签 getter 抛出的值是 name getter 会抛错的 Error，或者是 getPrototypeOf trap 会抛错的 Proxy，第二个异常就会从这个 catch 冒出去，经 normalizeExecutorResult 冒到 handle 的 catch。结果仍是 '[exit 1]\\n<第二个异常的消息>'，加上 terminal_execution_failed 和审计 executor-threw:error，宿主异常的消息原样进了模型可见的 data。这与提交说明 'a throwing tag read falls back wholesale as unreadable-tag:<error name> without echoing the message' 不符。r3 不读标签，同样的输入在 r3 下静默返回 ok，所以 r4 引入的回归对这类输入仍然存在。",
+     "evidence": "复现方法：用 git archive d1b4cd7^ 和 git archive d1b4cd7 分别解到 tmp/audit-d1b4cd7/{pre,post}/AlembicAgent，软链 AlembicCore 和 node_modules。写一个一次性探针 test/zz-audit-probe.test.ts，走公开入口 new ToolRouter().parseToolCall('terminal',{action:'exec',params:{command:'npm test'}}) 加 router.execute；sandboxExecutor.exec 返回 {stdout:'ok',stderr:'',exitCode:0,diagnostics}，runtime.terminalIntent={network:'none'}，auditSink 收集审计。运行：PROBE_OUT=<file> npx vitest run --maxWorkers=1 test/zz-audit-probe.test.ts。\n输入 A：{ get [Symbol.toStringTag](){ const e=new Error('inner'); Object.defineProperty(e,'name',{get(){throw new Error('name boom HOST-SECRET')}}); throw e; } }。post 的结果是 data \"[exit 1]\\nname boom HOST-SECRET\"，codes [\"terminal_execution_failed\"]，audit \"failure:executor-threw:error\"，没有 terminal_executor_result_normalized。\n输入 B：标签 getter 抛出 new Proxy(new Error('p'),{getPrototypeOf(){throw new Error('proto boom HOST-SECRET')}})。post 的结果是 data \"[exit 1]\\nproto boom HOST-SECRET\"，同样是 terminal_execution_failed / executor-threw。\n对照：标签 getter 抛出字符串时，post 正确整体回落，得到 diagnostics=unreadable-tag:string，audit 为 success。\n最小修法：在 describeFieldlessDiagnostics 的 catch 里再包一层 try，errorNameOf 抛错时记 unreadable-tag:unknown。",
+     "status": "confirmed",
+     "votes": [
+      {
+       "refuted": false,
+       "reasoning": "没能推翻，主张成立。\n\n我实际验证了下面几件事：\n1）读了 d1b4cd7 的 diff 和 terminal.ts。HEAD 与 d1b4cd7 之间这个文件没有差异，工作树也没有改动，所以不存在在途改动的干扰。describeFieldlessDiagnostics 的 catch 直接 `return \\`unreadable-tag:${errorNameOf(err)}\\``，外面没有再包守卫。errorNameOf 是 `safeToken(err instanceof Error ? err.name : describeType(err))`：`instanceof` 走 OrdinaryHasInstance，会调用 Proxy 的 getPrototypeOf trap；`err.name` 会触发 getter。\n2）沿真实调用链看：handle 的 try 调 execAndInvalidateSearchCache，后者调 execInSandboxOrDirect，`await executor.exec()` 拿到的值直接进 normalizeExecutorResult，再进 normalizeTerminalDiagnostics。三个字段都是 undefined 时才走到 describeFieldlessDiagnostics。中间没有任何克隆、序列化或捕获，第二个异常会一路冒到 handle 的 catch。那里 `msg = err instanceof Error ? err.message : ...`，拼成 `[exit 1]\\n<msg>`，带上 terminal_execution_failed 和 auditFailure('executor-threw','error')。\n3）实测：用 git archive 把 d1b4cd7 和 d1b4cd7^ 解到被 git 忽略的 tmp/ 下，软链 AlembicCore 和 node_modules，写了一次性探针，走公开入口 new ToolRouter().parseToolCall('terminal',{action:'exec',params:{command:'npm test'}}) 加 router.execute。执行器返回 exitCode 0，runtime.terminalIntent={network:'none'}，并收集 auditSink。\n   - post 下输入 A（标签 getter 抛出一个 name getter 会抛错的 Error）：data=\"[exit 1]\\nname boom HOST-SECRET\"，codes=[terminal_execution_failed]，resultStatus=error，audit=failure:executor-threw:error。\n   - post 下输入 B（抛出 getPrototypeOf trap 会抛错的 Proxy）：data=\"[exit 1]\\nproto boom HOST-SECRET\"，其余同 A。\n   - 对照组正确整体回落、audit 为 success：抛字符串时得到 diagnostics=unreadable-tag:string；抛普通 Error 时得到 diagnostics=unreadable-tag:Error。\n   - pre（r4，1b5200c）对以上四种输入都改判为 executor-threw。r5 只修了普通 Error 和非 Error 两类，A、B 两类没修。\n4）r3（6c75960）的 normalizeTerminalDiagnostics 只做 isRecord 判断，不读 toStringTag。所以同样的输入在 r3 下会返回 ok，这条 r4 引入的回归对 A、B 类输入仍然存在。\n\n结论：提交说明写的是“a throwing tag read falls back wholesale ... without echoing the message”，对 A、B 两类宿主抛出值不成立。宿主异常的消息原样进了模型可见的 data，exit 0 的执行也被改判为失败。触发需要宿主刻意构造病态对象，严重度偏低，但主张的事实描述准确，能在公开入口复现。临时目录已删除，工作树干净。"
+      },
+      {
+       "refuted": false,
+       "reasoning": "无法推翻：主张能稳定复现，属实。\n\n我实际验证了这些内容：\n1) 读了 git show d1b4cd7 和 d1b4cd7 版的 src/tools/runtime/handlers/terminal.ts。describeFieldlessDiagnostics 的 catch（约 921-922 行）直接 return `unreadable-tag:${errorNameOf(err)}`，没有加守卫。errorNameOf（626-628 行）是 safeToken(err instanceof Error ? err.name : describeType(err))，会对宿主抛出的值做 instanceof（Proxy 时触发 getPrototypeOf trap），还会读 .name（触发 getter）。这里抛出的第二个异常会依次冒过 normalizeTerminalDiagnostics、normalizeExecutorResult 和 execInSandboxOrDirect。execAndInvalidateSearchCache 的 catch 对第二个异常（普通 Error）求 errorNameOf 不会再抛，之后重抛。最后进 handle 的 catch：msg = err.message，返回 text '[exit 1]\\n' + msg，带 terminal_execution_failed 和 auditFailure('executor-threw', 'error')。另外确认了 d1b4cd7 之后到 HEAD 都没有改过 terminal.ts。\n2) 实测：把 git archive d1b4cd7 解到 tmp/skeptic-d1b4cd7-repro/post（tmp 已确认被 git 忽略），软链 AlembicCore 和 node_modules。写了一次性探针，走公开入口 new ToolRouter().parseToolCall('terminal',{action:'exec',params:{command:'npm test'}}) 加 router.execute。sandboxExecutor.exec 返回 {stdout:'ok',stderr:'',exitCode:0,diagnostics}，runtime.terminalIntent={network:'none'}，auditSink 收集审计。用 npx vitest run --maxWorkers=1 运行，结果写到文件。\n   - 输入 A（标签 getter 抛出一个 Error，它的 name getter 也会抛错）：data=\"[exit 1]\\nname boom HOST-SECRET\"，codes=[\"terminal_execution_failed\"]，resultStatus=error，audit=\"failure:executor-threw:error\"。\n   - 输入 B（标签 getter 抛出 Proxy(Error)，它的 getPrototypeOf 会抛错）：data=\"[exit 1]\\nproto boom HOST-SECRET\"，其余同 A。\n   - 对照 C（抛出字符串）和 D（抛出普通 Error，即提交自带的用例）：data=\"ok\"，diagnostics=unreadable-tag:string 或 unreadable-tag:Error，audit 为 success，也就是正确地整体回落。\n3) 回归来源：同一探针跑 6c75960（r3）时 A、B、C、D 都是 data \"ok\"、audit success、没有诊断，所以 r3 确实不读标签。跑 1b5200c（r4）时四种输入都会被改判为 executor-threw，D 还会回显 \"tag boom HOST-SECRET\"。d1b4cd7 只修好了 C 和 D，A 和 B 仍然把 exit 0 改判为执行失败，宿主异常消息也原样进了模型可见的 data。这与提交说明的 \"falls back wholesale as unreadable-tag:<error name> without echoing the message\" 不符，r4 引入的回归对这类输入仍然存在。\n补充：输入 A 和 B 都需要宿主刻意构造病态对象，严重程度偏低，但主张描述的缺陷本身真实可触发。验证结束后已删除 tmp/skeptic-d1b4cd7-repro，没有改动任何受跟踪的文件。"
+      }
+     ]
+    },
+    {
+     "severity": "low",
+     "file": "test/runtime-terminal-safety.test.ts",
+     "claim": "本包新写或保留的两条契约没有测试钉住，相应的变异全部存活。第一条：三个字段都没有、标签为 Object 的普通对象（{}、Object.create(null)、不改标签的类实例、跨 realm 的 {}）保持静默，代码注释写的是“照旧静默”。第二条：每个字段只读一次，判定和取值用同一份读数，注释和提交说明都写了“reads ... once”。整个测试套件里没有一个 diagnostics 是无字段普通对象的用例，也没有统计 getter 读取次数的用例。",
+     "evidence": "变异 1：把 d1b4cd7 的 terminal.ts 第 924 行 `return tag === 'Object' ? undefined : safeToken(tag.toLowerCase());` 改为 `return safeToken(tag.toLowerCase());`。改后 {} 会被整体回落并报 diagnostics=object。随后运行 9 个注入 sandboxExecutor 的测试文件：npx vitest run --maxWorkers=3 test/runtime-terminal-safety.test.ts test/runtime-bridge-terminal-output.test.ts test/tool-availability-prompt.test.ts test/tool-pipeline-dead-links.test.ts test/tool-pipeline-terminal-intent.test.ts test/tool-runtime-comment-facts.test.ts test/tool-runtime-contract.test.ts test/tool-availability.test.ts test/tool-output-compression.test.ts，结果 9 passed，1801 passed，变异存活。\n变异 2：把 `typeof reported.sandboxed === 'boolean' ? reported.sandboxed` 改回 `typeof diagnostics.sandboxed === 'boolean' ? diagnostics.sandboxed`，即恢复重复读取。运行 runtime-terminal-safety.test.ts，结果 1254 passed，变异存活。\n两次变异都在 tmp 快照里进行，已用 cmp 核对还原，快照目录已删除。\n另外，git grep -n \"diagnostics: {}\\|diagnostics: Object.create\" d1b4cd7 -- test 没有命中。",
+     "status": "confirmed",
+     "votes": [
+      {
+       "refuted": false,
+       "reasoning": "主张成立，我没能推翻它。下面是实际验证的内容。\n\n1) 读了 git show d1b4cd7，以及该提交里 src/tools/runtime/handlers/terminal.ts 的第 790 到 940 行。真实调用路径如下：宿主注入的 sandboxExecutor.exec 返回结果后，第 554 行调用 normalizeTerminalDiagnostics(raw.diagnostics, sandboxFallback)。函数先把 sandboxed、fallbackUsed、degradeReason 各读一次，存进 reported。三个字段都是 undefined 时，才调用 describeFieldlessDiagnostics。第 924 行在标签为 'Object' 时返回 undefined，结果就是静默。这两条契约确实写在代码注释和提交说明里。小差异：源码注释的原话是“按‘宿主未报告’静默”，不是“照旧静默”，不影响实质。另外，HEAD 与 d1b4cd7 在这两个文件上完全相同。\n\n2) 测试覆盖。grep 了 d1b4cd7 的 test/，没有 `diagnostics: {}`，也没有 `diagnostics: Object.create`。runtime-terminal-safety 里的静默用例只有四个：无 diagnostics、合法 sandboxed、合法 unsandboxed、{sandboxed:true, degradeReason:undefined}。最后一个带字段，不是无字段对象。也没有统计 getter 读取次数的用例。注入 sandboxExecutor 的测试文件正好是主张列出的那 9 个。\n\n3) 变异实测。我用 git archive d1b4cd7 在 tmp/skeptic-d1b4-7564 建了快照，结构仿照 snapshot-check：AlembicCore 放成同级 symlink，node_modules 也用 symlink。基线是 1254 passed。\n- 变异 1：第 924 行改成 `return safeToken(tag.toLowerCase());`。9 个文件结果 9 passed、1801 passed，变异存活。\n- 变异 2：把 sandboxed 的判定和取值改回读 diagnostics.sandboxed。9 个文件同样全部通过，变异存活。\n- 两个变异同时打上后跑全量 vitest：7198 passed，3 failed。这 3 个失败都与本主张无关。conversation-soul-resolution 和 entrypoint-effects 在未变异的快照里同样失败，原因是快照目录布局。redaction-floor-performance 是性能门禁，单线程单独重跑时通过，属于负载敏感。所以两个变异在整个测试套件里都存活。\n\n4) 反证这两个变异确实改变了行为。我在快照里写了一次性探针测试。\n- 原代码下，{}、Object.create(null)、只带无关字段的类实例、vm 生成的跨 realm {} 都静默，没有任何 diagnosticWarnings。变异 1 下这 4 例全部失败，各多出一条告警。\n- 用一个首次读返回 false、第二次读返回 'x' 的 sandboxed getter：原代码只读 1 次。变异 2 下读了 2 次，输出变成 sandboxed=true，而且没有 normalized 告警。宿主回报的 sandboxed=false 被静默改判成沙箱内执行，校验看到的读数和实际取用的读数不一致。\n\n这说明两条契约在真实调用链上都可观察，现有测试却钉不住。\n\n清理：每次变异后都用 cmp 核对源码已还原到 d1b4cd7。快照目录 tmp/skeptic-d1b4-7564 已删除，没有动任何受 git 跟踪的文件，也没有做任何 git 写操作。"
+      },
+      {
+       "refuted": false,
+       "reasoning": "I could not refute this claim. Both test gaps reproduce, and both mutations survive the whole test suite, not only the 9 files the claim ran.\n\nWhat I checked:\n1. Read the diff of `git show d1b4cd7`. normalizeTerminalDiagnostics has a comment saying fieldless plain objects stay silent (照旧静默 / 按\"宿主未报告\"静默), and another saying each field is read once (各只读一次). The commit message also says \"reads ... once\". Between d1b4cd7 and HEAD neither terminal.ts nor runtime-terminal-safety.test.ts changed, and the working tree is clean.\n2. Searched the test directory at d1b4cd7:\n   - `diagnostics: {}`, `Object.create`, `runInNewContext`, `get sandboxed/fallbackUsed/degradeReason` and `sandboxed: undefined` find nothing related to terminal diagnostics.\n   - The only silence test, 'keeps well-formed or absent executor diagnostics silent', has 4 cases: no diagnostics, valid sandboxed, valid unsandboxed, and `{sandboxed:true, degradeReason:undefined}`. None of them is a fieldless object.\n   - No test counts getter reads.\n3. Built a snapshot of d1b4cd7 under the ignored tmp/ folder with `git archive`. Baseline runtime-terminal-safety.test.ts: 1254 passed.\n4. Mutation 1 (line 924 changed to `return safeToken(tag.toLowerCase());`): ran the full suite with vitest, excluding only the one performance test, which does not touch terminal or diagnostics. Result: 181/183 files and 7195 tests passed. The 2 failures (conversation-soul-resolution and entrypoint-effects) also fail on the unmutated snapshot. They come from the missing dist/ folder and the SOUL path in the snapshot, so they are unrelated. The mutation survives the whole suite.\n5. Mutation 2 (the sandboxed read changed back to `typeof diagnostics.sandboxed === 'boolean' ? diagnostics.sandboxed`): same full-suite result. It survives too.\n6. Checked that both mutations really change behaviour, using a one-off probe test in the snapshot:\n   - Mutation 1: diagnostics set to {}, Object.create(null), a class instance without fields, or a cross-realm {} from vm.runInNewContext. All 4 cases now emit terminal_executor_result_normalized and fail. On the unmutated code they pass.\n   - Mutation 2: a getter that counts reads shows sandboxed read 3 times instead of 1. A getter that returns false on the first read and something else later makes the output `[unsandboxed:…] sandboxed=true`, which leans to the unsafe side. On the unmutated code both pass.\n7. Restored the files with cmp after each mutation. The snapshot folder is deleted and `git status` is clean.\n\nConclusion: the two contracts the comments and commit message describe (fieldless plain objects stay silent, and each field is read once) have no tests pinning them, and both mutations survive the whole suite. The claim holds."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "key": "L3-P6e",
+   "commit": "b35e15a",
+   "verdict": "defect",
+   "summary": "b35e15a 基本修好了第五轮审计确认的两条主张。主张(1)：缺省和超上限两条路径在切片前，先在本地按 stagingDeadline 升序排序；无 deadline 的条目排最后，同 deadline 按 id。带内 message、日志、schema、文档和注释里的“oldest/最旧”说法已全部改成“earliest staging deadlines”。真实 Core 链路探针确认，即使插入顺序与时间相反，返回的也是最先到期的条目，说法与行为一致。主张(2)：缺省截断提示不再建议传 limit，改为“review 写回后不带 limit 再取”，并说明显式 limit 不能分页；真实 Core 上按这个方法确实能逐批排空队列。显式 limit 的路径按用户决定保持不变。公开导出没有变化（15 exact exports），规则项（catch、as any、throw、花括号、中文注释）没有违规。新增的 6 个用例在父提交上全部失败，不是自证式测试。\n\n发现两个 low 级问题。(a) 本提交新写的超上限（clamped）提示无条件承诺“下一次调用就返回下一批”，但没写“不带 limit”，也没有缺省提示里那句显式 limit 不能分页的警告，同时又告诉调用方上限是 500。真实 Core 上复现：650 条时 limit=1000 返回 500 条，全部复核后按上限传 limit=500，得到空结果且没有截断标记，而实际还有 150 条待复核。这说明主张(2)描述的陷阱在 clamped 路径上仍能经带内提示触达。(b) 提交说明声称同 deadline 按 id 排序，但把 tie-break 整段删掉后测试全过；undated 计数等细节也没有测试守护。\n\n范围上：registry.ts 超出了包声明的文件集，但这是修主张(1)所必需的，可以接受。没有截断时结果顺序也变了，提交说明有隐含交代。跨仓问题：Core 无界读不带 ORDER BY、先 limit 再剔除，以及 Alembic 的 HTTP staging-review-queue 路由绕过 Agent 的排序和上限，这些都属于范围外的真实问题，需另行授权。",
+   "crossRepoImpacts": [
+    "AlembicCore：根因仍在 Core，本提交没修，只在 Agent 侧如实记了文档。KnowledgeRepositoryImpl.findAllByLifecycles（AlembicCore/src/repository/knowledge/KnowledgeRepositoryImpl.ts:469-476）在 limit===undefined 时不带 ORDER BY。StagingManager.listReviewQueue（AlembicCore/src/service/sustain/StagingManager.ts:261-269）先 limit 再剔除已复核条目，所以显式 limit 会少返回，500 与 501 的结果不单调。根治需要另行授权跨仓修改。",
+    "Alembic 宿主：GET /api/v1/knowledge/staging-review-queue（Alembic/lib/http/routes/knowledge.ts:190-217）直接调用 Core listReviewQueue，绕过了 Agent handler 的排序和上限。不传 limit 时是无界的物理行序；传 limit 时同样先取后剔除，可能少返回。注释写的是 '可选 ?limit=N（最旧优先）'，Dashboard 也用这个接口。本提交的修复覆盖不到这条路由。",
+    "Alembic 宿主 POST /api/v1/ai/agent/tool 经 ToolRouterAdapter 调 knowledge.manage(review-queue)：缺省和超上限两条路径即使没有截断，返回的 queue 顺序也从 Core 物理行序改成了 stagingDeadline 升序，条目集合不变。只读 grep 了 Alembic、AlembicPlugin、AlembicDashboard，没有发现依赖旧顺序的调用方；Alembic/test/unit/MainToolAvailability.test.ts 只检查操作名。"
+   ],
+   "leadsTriage": [
+    {
+     "lead": "nonBlocking#1：registry.ts 不在包声明的文件集内",
+     "disposition": "accepted-tradeoff",
+     "note": "主张(1)明确点了 registry.ts:497 的 oldest-first，所以必须改。改动只有 limit schema 的 description 字符串。git diff d1b4cd7 b35e15a -- src package.json 里没有任何 export 行变化；lint:public-api-boundary 输出 15 exact exports。"
+    },
+    {
+     "lead": "nonBlocking#2：缺省和超上限路径没截断时也改成按 deadline 排序，提交说明必须保留这一点",
+     "disposition": "not-real",
+     "note": "实际提交说明把实施者草稿压缩了，但写了 'the default and over-cap paths returned physical row order ... The handler now sorts locally ... before slicing'，等于说明这两条路径整体改成 deadline 序。没有与实测不符的陈述。只是“条目集合不变”和“显式路径不变”没有逐字写出，属于措辞取舍。"
+    },
+    {
+     "lead": "nonBlocking#3：同 deadline 按 id 的 tie-break 没有能区分对错的用例",
+     "disposition": "defect-claimed",
+     "note": "变异实测成立：删掉 tie-break 后 18 个用例全过。已作为 low 测试缺口写进 issues。"
+    },
+    {
+     "lead": "nonBlocking#4：orderByStagingDeadline 注释“复核结论缺失的条目到期照常晋级”不严谨（非 autoApprovable 不会晋级）",
+     "disposition": "accepted-tradeoff",
+     "note": "Core checkAndPromote（StagingManager.ts:140-200）确实只晋级 autoApprovable 的条目，所以注释里的理由说得太宽。但带内 message、schema 和文档只说 'earliest staging deadlines'，这个说法属实，行为也不受影响。"
+    },
+    {
+     "lead": "nonBlocking#5：根因仍在 Core（无 ORDER BY；先 limit 再剔除）",
+     "disposition": "cross-repo",
+     "note": "已写进 crossRepoImpacts。按用户决定（第 14 问），显式路径保持不变，Agent 侧如实记入文档是合规的。"
+    },
+    {
+     "lead": "nonBlocking#6：仓库测试用的是 coreFaithfulPort 模型，不是真实 SQLite",
+     "disposition": "accepted-tradeoff",
+     "note": "我自己用真实 Core 链路做了探针：DatabaseConnection、runMigrations、KnowledgeRepositoryImpl、StagingManager，经 handleKnowledge 调用。(A) 倒序插入 60 条，缺省返回 entry-000…049，message 是 earliest staging deadlines。(B) 120 条，缺省取一批、全部 review、再缺省取，各轮得到 50/120、50/70、20、0，共覆盖 120 个不同 id。(C) DB 中 deadline 为 null 的条目被 Core 记为 0，排在最后。模型和真实行为一致，没有把真实 DB 场景落成仓库测试是可以接受的取舍。"
+    },
+    {
+     "lead": "notes#1：allowlist 测试在包文件集内但未改动；提交锁；工作树里有其他包的在途改动",
+     "disposition": "not-real",
+     "note": "tool-runtime-manage-operation-allowlist.test.ts 在快照里通过，不需要改动。在途的脱敏改动不属于本提交，没有计入。"
+    },
+    {
+     "lead": "notes#2：范围外发现（Core 无 ORDER BY、先 limit 后剔除、无界读成本早已存在）与残余风险（宿主依赖旧物理行序）",
+     "disposition": "cross-repo",
+     "note": "Core 的根因与 Alembic HTTP 路由见 crossRepoImpacts。旧物理行序没有可见的依赖方，残余风险低。无界读成本是 L3-P6d 之前就有的，本提交没有改变。"
+    }
+   ],
+   "claims": [
+    {
+     "severity": "low",
+     "file": "src/tools/runtime/handlers/knowledge/management.ts",
+     "claim": "本提交改写的超上限（clamped）带内提示无条件承诺 'call review-queue again ... so the next call returns the next pending ones'，但没写 'without limit'，也没有缺省提示里那句显式 limit 不能分页的警告。同一条消息又告诉调用方上限是 500，调用方按上限传 limit=500 再取时，会掉进主张(2)所说的先取后剔除和 500/501 非单调陷阱：拿到空结果，而且没有任何截断标记。主张(2)的根因在缺省路径上已消除，在 clamped 路径上仍可触发，而且这句承诺是本提交新写的。",
+     "evidence": "b35e15a:src/tools/runtime/handlers/knowledge/management.ts 第 324-328 行，drainHint 加上 clamped 分支的 message；缺省分支在同一行附近有 'An explicit limit is not a paging tool'，clamped 分支没有。复现：git archive b35e15a 到 tmp/ 下的临时目录，AlembicCore 和 node_modules 都用符号链接。写一次性 vitest，走真实链路：DatabaseConnection、runMigrations、KnowledgeRepositoryImpl、Core StagingManager，再经 handleKnowledge('manage', ...) 调用。插入 650 条 staging 条目（createdAt 递增，deadline=createdAt+7d）。结果：(1) {operation:'review-queue', limit:1000} 返回 count=500、total=650，message 是 '...because the requested limit 1000 exceeds the ceiling 500. Record review outcomes for these entries with operation 'review', then call review-queue again: reviewed entries drop out of the queue, so the next call returns the next pending ones.'；(2) 对这 500 条逐条 review pass；(3) 跟进 limit=500 得到 {\"queue\":[],\"count\":0}，没有 total/truncated，但实际还有 150 条待复核；(4) 跟进 limit=1000 得到 150 条，不带 limit 得到 count=50、total=150。本提交的测试 'orders the clamped path by staging deadline and words its hint without the leave-staging claim' 只断言消息里有 'call review-queue again'，没有覆盖这种跟进调用。",
+     "status": "refuted",
+     "votes": [
+      {
+       "refuted": true,
+       "reasoning": "结论：主张中的事实部分属实，但\"本提交新写的提示会在真实调用路径上把调用方引进陷阱\"这一缺陷判断不成立，所以判为 refuted。\n\n实际验证了以下几点。\n1. 读了 git show b35e15a。management.ts 第 324-330 行的 clamped message 确实只写了 \"call review-queue again\"，没有写 without limit，也没有显式 limit 的警告；缺省分支两样都有。input.ts 中 resolveReviewQueueLimit 的逻辑是：limit=500 走 explicit 直通 Core，limit=501 走 clamped。\n2. 读了 Core 源码。KnowledgeRepositoryImpl.findAllByLifecycles 在带 limit 时按 createdAt 升序取前 limit 条，StagingManager.listReviewQueue 取回之后才剔除已有 pass/fail 结论的条目，所以\"先取后剔除\"的机制属实。\n3. 用 git archive b35e15a 解到 tmp/ 下的临时目录（已删除），写了一次性 vitest。端口沿用提交里忠实复刻 Core 语义的 coreFaithfulPort，共 650 条条目，物理行序倒置，经 handleKnowledge('manage') 调用。\n   - limit=1000 返回 500/650，message 与主张一致。\n   - 把这 500 条全部 review pass 后：\n     - 原样重复 limit=1000，返回 150 条；\n     - 不带 limit，返回 50 条，total=150，truncated=true；\n     - limit=501，返回 150 条；\n     - 只有 limit=500 返回 {\"queue\":[],\"count\":0}。\n\n推翻理由如下。\n(a) 照提示原样执行，结果是对的。提示说的是\"call review-queue again\"，最直接的读法是重复同一个调用，也就是同样超上限的 limit，而这样确实拿到了下一批 150 条；不带 limit 也正确。message 没有任何地方建议改传 ≤500 的显式值。\"ceiling 500\"只是在解释为什么被截断，没有推荐取值。\"调用方会按上限传 500\"是主张者对调用方行为的推测，不是提示的指示。\n(b) 调用方每次都能看到的 schema 已经写明了这一点。本提交改写了 registry.ts 里 limit 的 schema 描述，明确写了 \"to get the next entries, record review outcomes and call again without limit\"，也写了显式值 ≤500 时 \"can return fewer (even none) while unreviewed entries remain, with no total/truncated\"。docs/strict-production.md 同样写明\"显式500可能比超上限的501返回得少\"。所以这个陷阱在调用方读到的契约里已有警告，不存在\"没有任何提示\"的情况。\n(c) 根因不是本提交引入的，clamped 路径也不是新的触发点。显式 limit 先取后剔除是 Core 的既有行为，按用户决定（第14问\"显式 limit 行为不变\"）保留，本提交的测试 'keeps the explicit-limit path unchanged...' 也把它固定了下来。任何路径上的调用方只要自己改传 ≤500 都会碰到这个行为，与 clamped 提示的措辞无关。原主张(2)的触发点是旧的缺省提示主动建议\"Pass limit (up to 500) to fetch more\"，本提交已经删掉；旧的 clamped 提示本来就没有建议传 limit，现在也没有。\n\n剩下的问题只是措辞不对称：clamped 提示可以补上\"with the same limit or without limit\"。这是一个 nit，算不上在真实调用链上可触发的缺陷。工作树没有任何改动。"
+      },
+      {
+       "refuted": false,
+       "reasoning": "没能推翻。主张描述的错误行为在 b35e15a 的纯快照上能按原样触发。\n\n我实际验证了以下几项：\n1. 读了 git show b35e15a 里 management.ts 的 diff。clamped 分支的 message 是新写的：\"...because the requested limit ${requestedLimit} exceeds the ceiling 500. ${drainHint}: reviewed entries drop out of the queue, so the next call returns the next pending ones.\"。缺省分支多了 'without limit' 和 'An explicit limit is not a paging tool...' 两句，clamped 分支两句都没有。改动前，clamped 分支的旧文案只说 'remaining entries become reachable as reviewed ones leave staging'，没有承诺下一次调用一定返回下一批。所以这句承诺确实是本提交新加的。\n2. 读了 Core 源码。StagingManager.listReviewQueue 调 findAllByLifecycles(['staging'], limit)，传了 limit 时按 createdAt 升序 .limit(limit)，取回之后才剔除已有 pass/fail 结论的条目。input.ts 的 resolveReviewQueueLimit 把 limit≤500 判为 explicit 并原样传给 Core，不排序、不切片，也不标注 total/truncated。\n3. 实测：git archive b35e15a 到 tmp/ 下的临时目录，AlembicCore 和 node_modules 都用符号链接。写了一次性 vitest，走真实链路：DatabaseConnection.connect、runMigrations、KnowledgeRepositoryImpl、Core StagingManager，再经 handleKnowledge('manage', ...) 调用。插入 650 条 staging 条目（createdAt 递增，deadline=createdAt+7d）。结果如下：\n   - limit=1000：count=500，total=650，truncated=true，requestedLimit=1000，message 和主张引用的一字不差。\n   - 对这 500 条逐条 review pass，500 次都成功。\n   - 跟进 limit=500：{\"queue\":[],\"count\":0}，没有 total/truncated，但实际还有 150 条待复核。\n   - 跟进 limit=1000 和 limit=501：都返回 150 条。\n   - 不带 limit：count=50，total=150。\n   - 另外 limit=50 也返回 count=0。\n   500/501 非单调和静默空结果都复现了。\n4. 本提交的测试 'orders the clamped path by staging deadline...' 只断言了 message 含 'call review-queue again'、\"operation 'review'\"、不含 oldest 和 leave staging，没有覆盖跟进调用。\n\n我试过的反驳角度，都不够推翻：\n(a) 按字面理解，\"call review-queue again\" 是原样重发 limit=1000，这样确实能拿到下一批。但同一条消息刚告诉调用方上限是 500，调用方把 limit 改成 500 是很自然的修正，而这时那句无条件承诺就不成立了。\n(b) 本提交的 registry.ts schema 描述里写了 'call again without limit' 和显式 limit 可能返回空的警告，能起一定缓解作用。但带内提示本来就是调用方当场照着做的指引，而且作者在缺省分支自己补了这条警告、clamped 分支却漏了，两个分支前后不一致。\n(c) 先取后剔除的语义是 Core 原有的，不是本提交引入的。但主张针对的是本提交新写的提示文案，不是 Core 语义，归因成立。\n\n后果是调用方会误以为队列已经排空，剩下 150 条没复核就会在到期时自动晋级。严重度偏低：schema 已经警告过，原样重发也能正常拿到下一批。但主张的事实和复现都成立。临时目录已删除，工作树没有改动。"
+      },
+      {
+       "refuted": true,
+       "reasoning": "我的裁决是 refuted=true。主张描述的事实属实，但它推出的缺陷结论不成立。\n\n我实际核对了这些内容：\n1. 读了 git show b35e15a 中 management.ts、input.ts、registry.ts、docs/strict-production.md 的 diff，以及提交内的测试文件。\n   - clamped 分支的 message 是本提交新写的，只说 \"Record review outcomes ... then call review-queue again: reviewed entries drop out of the queue, so the next call returns the next pending ones.\"，确实没有 \"without limit\"，也没有缺省分支里那句 \"An explicit limit is not a paging tool\"。两个分支措辞不对称，这一点成立。\n   - resolveReviewQueueLimit 中，limit>500 走 clamped（Core 无界读后本地排序切片），limit≤500 走 explicit（原样直通 Core，先取后剔除，不带 total/truncated）。由此会出现 500/501 不单调。\n   - 前两票都在 b35e15a 的快照上用真实链路复现了\"跟进 limit=500 返回空\"。其中第2票用的是真实 Core StagingManager 加 SQLite，第1票用的是 coreFaithfulPort。二者结果一致，我采信这些事实，没有重复跑。\n\n2. 我判为推翻，理由如下。\n   (a) 照提示原样执行，结果是对的。提示只说再调一次 review-queue，没有任何地方建议改成 ≤500 的显式 limit。\"ceiling 500\" 是在解释为什么被截断，不是在推荐取值。原样重发 limit=1000 或 501 能拿到剩下 150 条，不带 limit 也能拿到并带 total/truncated。陷阱只在调用方自行偏离提示、改传 ≤500 时才会出现，这是调用方行为推测，不是提示把调用方引进去的。\n   (b) \"没有任何警告\"不成立。本提交在调用方每次都看得到的 registry.ts limit schema 里写明了 \"to get the next entries, record review outcomes and call again without limit\"，也写明显式 ≤500 时 \"can return fewer (even none) while unreviewed entries remain, with no total/truncated\"。docs/strict-production.md 也明确写了\"显式500可能比超上限的501返回得少\"。\n   (c) 显式 limit 先取后剔除是 Core 的既有语义。按用户决定，显式 limit 行为保持不变，提交内的测试 'keeps the explicit-limit path unchanged even when Core under-returns after reviews' 把它固定为契约行为。本提交没有引入这个行为，也没有新增指向它的建议。原主张(2)的触发点是旧缺省提示里主动建议的 \"Pass limit (up to 500) to fetch more\"，本提交已经删除。旧 clamped 提示和新 clamped 提示都没有建议传 limit。\n\n3. 剩下的只是措辞问题：clamped 提示可以补一句 \"with the same limit or without limit\"，或者补上显式 limit 的警告，与缺省分支对齐。这属于文案 nit / 改进建议，不是按提示操作就会触发的错误行为，够不上提交缺陷。\n\n本次只读核对，没有修改任何文件，也没有建临时目录。"
+      }
+     ]
+    },
+    {
+     "severity": "low",
+     "file": "test/knowledge-review-queue-limit.test.ts",
+     "claim": "提交说明和文档都声称同 deadline 按 id 排序（'ties by id'），但新测试分不出“有 tie-break”和“没有 tie-break”。把 tie-break 整段删掉，18 个用例全部通过。log 里的 undated=N 计数和“负 deadline 视为无 deadline”这两条也没有测试守护。",
+     "evidence": "在 b35e15a 快照中做变异：删掉 orderByStagingDeadline 里的 `if (left.id !== right.id) { return left.id < right.id ? -1 : 1; }`，npx vitest run test/knowledge-review-queue-limit.test.ts 结果 18 passed。原因：undated 用例中物理行序本来就是 id 序，dated 用例的 deadline 两两不同。把 tie-break 方向反过来，有 1 个用例失败，所以方向有覆盖，存在性没有覆盖。把 `undated += 1` 改成 `+= 0`，18 passed。把 `raw > 0` 改成 `raw !== 0`，18 passed。行为本身经真实 Core 探针核对是正确的，这里只是测试缺口。",
+     "status": "confirmed",
+     "votes": [
+      {
+       "refuted": false,
+       "reasoning": "没能推翻，主张成立。它说的是测试缺口，不是行为缺陷。\n\n实际验证过程：\n1. 读了 git show b35e15a。提交说明、docs/strict-production.md（\"同deadline按id\"）和 management.ts 的注释都写了同 deadline 按 id 字典序。orderByStagingDeadline 里有三处逻辑：用 `raw > 0` 判断有无 deadline、`undated += 1` 计数，以及按 id 的 tie-break。\n2. 用 git archive b35e15a 把快照解到 tmp/skeptic-b35e15a-*，软链 node_modules 和相邻的 AlembicCore。基线跑 test/knowledge-review-queue-limit.test.ts，18 passed。\n3. 做了四个变异，每个都跑了全部 6 个提到 review-queue 的测试文件（knowledge-review-queue-limit、tool-system、tool-availability、tool-pipeline/tool-runtime-manage-operation-allowlist、recipe-production-profile-adapter，共 449 个用例）：\n   - 删掉 `if (left.id !== right.id) {...}`：449 全过。新测试文件同样 18 passed。\n   - 把 tie-break 方向反过来：只有 'sorts entries without a staging deadline after every dated entry' 这 1 个用例失败。说明方向有覆盖，有没有 tie-break 没有覆盖。\n   - `undated += 1` 改成 `+= 0`：449 全过，日志里的 undated=N 没有任何断言。\n   - `raw > 0` 改成 `raw !== 0`：449 全过，负 deadline 当作无 deadline 这一点没有守护。numberValue 只过滤非有限数，所以负数确实会走到这个分支。\n4. 查了没杀死删除变异的原因。V8 的 Array.prototype.sort 是稳定排序。undated 用例里 coreFaithfulPort(dated) 的物理行序就是 index 序，也就是 id 序。dated 用例的 fakeEntry 用 createdAt+index*1000，deadline 两两不同。所以 tie-break 有没有都得到同一个结果。\n5. 调用链核对（看 tie-break 在真实路径上是否要紧）：handler 调 stagingManager.listReviewQueue(undefined)，进入 Core StagingManager.listReviewQueue，其中 `stagingDeadline: e.stagingDeadline || 0`。所有没有 deadline 的条目都会变成 0，在 handler 里都映射为 Infinity 而并列。Core 无界读又是物理行序，所以这些并列条目的先后完全靠 tie-break 决定，这是真实存在的场景。另外 Core 的 deadline 来自 Date.now()+grace，同一毫秒批量入 staging 时 deadline 也可能相同。所以这个缺口在真实路径上有意义，不是无关紧要的分支。负 deadline 只可能来自文件 frontmatter 被改坏这类异常数据，很少见，但代码注释明确说\"非法的排最后\"，测试没覆盖。\n\n结论：主张所说的变异结果我逐条复现了，属实。行为本身没错，问题在测试分不出有没有 tie-break，也没守护 undated 计数和负 deadline。没有修改任何受跟踪文件，临时目录已删除，工作树干净。"
+      },
+      {
+       "refuted": false,
+       "reasoning": "没能推翻，主张成立。它说的是测试缺口，不是行为缺陷：b35e15a 的实现本身是对的，但提交说明和文档承诺的三条规则，任一条被删掉或改错，测试都照样全部通过。\n\n我实际做了这些：\n1. 读了 git show b35e15a 的完整 diff。b35e15a 之后的提交没有再改 management.ts 和这个测试文件。\n2. 用 git archive b35e15a 在被 git 忽略的 tmp/skeptic-b35e15a 里建了快照（node_modules 和 AlembicCore 用软链）。基线 npx vitest run test/knowledge-review-queue-limit.test.ts 结果是 18 passed。\n3. 逐个做变异，每次跑完都恢复原文件，并用 diff 确认已还原：\n   - M1，删掉 orderByStagingDeadline 里的 tie-break `if (left.id !== right.id) {...}`：18 passed。\n   - M2，tie-break 方向反过来：1 failed，失败的是 'sorts entries without a staging deadline after every dated entry'。\n   - M3，`undated += 1` 改成 `+= 0`：18 passed。\n   - M4，`raw > 0` 改成 `raw !== 0`：18 passed。\n   四个结果和主张给出的完全一致。\n4. 原因核对：\n   - 新测试里有 deadline 的用例 deadline 两两不同。\n   - 唯一的无 deadline 用例里，10 个 deadline=0 的条目物理行序本来就是 entry-000..009 的 id 序，而 JS 的 sort 是稳定排序。所以删掉 tie-break 后结果完全一样。\n   - 没有任何用例出现负 deadline，也没有任何用例断言 undated= 计数。\n5. 排除其他测试文件替它兜底：grep 了在 b35e15a 中引用 review-queue 的其余 5 个测试文件：recipe-production-profile-adapter、tool-availability、tool-pipeline/tool-runtime-manage-operation-allowlist、tool-system。它们要么返回空队列，要么走显式 limit=400 的直通路径，都不碰排序。带 M1 跑这 6 个文件，449 个用例全部通过。\n6. 证明这三处变异不是死代码：在快照里写了一次性探针，构造 55 条数据，前 3 条 deadline=-5，其余为 0，物理行序与 id 序相反，走缺省路径：\n   - 原实现：前三条是 e-000,e-001,e-002，日志 undated=55。\n   - M1：前三条变成 e-054,e-053,e-052。\n   - M3：日志变成 undated=0。\n   - M4：前三条变成 e-052,e-053,e-054，日志 undated=52。\n   也就是说，三处变异都改变了可观察的输出或日志，而已提交的测试一个都抓不到。\n\n结论：同 deadline 按 id 排序的规则只有方向有测试覆盖，有没有这条规则本身没有覆盖；undated 计数和负 deadline 视为无 deadline 这两条完全没有测试守护。主张可以复现，不推翻。\n\n临时目录 tmp/skeptic-b35e15a 已删除。没有改动任何受 git 跟踪的文件，没有做任何 git 写操作。"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

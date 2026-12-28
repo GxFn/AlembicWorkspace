@@ -1,0 +1,180 @@
+{
+  "schemaVersion": 1,
+  "baseline": "5410711c7db0724668dc1d9a46280fa244b3fb7b",
+  "task": "R04 bounded output parser fact-preservation",
+  "outcome": "implemented-and-frozen",
+  "scope": {
+    "ownedParsers": 8,
+    "baselineSourceLines": 1206,
+    "test": "test/tool-output-compression.test.ts",
+    "baselineTests": 10,
+    "currentTests": 49,
+    "publicApi": "all parse(raw:string):string|null signatures and parser barrel exports unchanged",
+    "noBuild": true,
+    "noCommit": true,
+    "noApiOrRealShell": true,
+    "noNeighborWrites": true
+  },
+  "files": [
+    {
+      "path": "src/tools/runtime/compressor/parsers/PackageParser.ts",
+      "reviewed": true,
+      "issue": "YN0000日志/安装失败被描述为added0/warnings0；早期数量后出现npm/pnpm错误仍被隐藏。",
+      "fix": "失败行回退原文；不再把Yarn普通日志级别或Fetched计数当新增安装数；npm/pnpm明确计数保留，pnpm要求完成标记；warning计数与10条展示分离。",
+      "red": "parser-package-red.log",
+      "redResult": "4FAIL+2positivePASS",
+      "green": "parser-package-green.log",
+      "greenResult": "6PASS",
+      "baselineSha256": "a19ac384865516caccd53b1fcbb30ca4a8991f6397ead61bf776b539c5a02e89",
+      "currentSha256": "14b1790fb441c45f9c7166fd79395711cdc4b8f9dd265ebc609730b17878bb54"
+    },
+    {
+      "path": "src/tools/runtime/compressor/parsers/TestOutputParser.ts",
+      "reviewed": true,
+      "issue": "多运行摘要取前次pass或后次结果冒充完整运行；Vitest失败-only不识别；不一致total和pytestXPASS可被改成零失败/零tests。",
+      "fix": "多个/不完整/冲突摘要回退原文；单次完整Vitest包括failure-only仍压缩；识别suite级失败事实；XPASS不猜strict语义，不丢它后报0tests。",
+      "red": "parser-test-red.log",
+      "redResult": "7FAIL+1positivePASS",
+      "green": "parser-test-green.log",
+      "greenResult": "8PASS before final XPASS case",
+      "additionalRed": "parser-pytest-xpass-red.log",
+      "additionalRedResult": "1FAIL+8PASS",
+      "baselineSha256": "bafbb4c34b7ce16af4c2a608e43bcf05fe1f63bb25d10b0a37298566740af573",
+      "currentSha256": "b3249e6d070b2d7225f1a23470b0e57e6a4c897d86e03db990798ad1215ff46a"
+    },
+    {
+      "path": "src/tools/runtime/compressor/parsers/LintOutputParser.ts",
+      "reviewed": true,
+      "issue": "10条展示cap同时截断ESLint/Biome实际error/warning总量，info还被转成warning。",
+      "fix": "遍历全部行计数，只存10条详情，并说明更多issue；info无法在现有severity面忠实表达时回退原文；TSC已全量计数控制保留。",
+      "red": "parser-lint-red.log",
+      "redResult": "3FAIL+1positivePASS",
+      "green": "parser-lint-green.log",
+      "greenResult": "4PASS",
+      "baselineSha256": "18f7a50d37e528d1721e21c71b6fe3d325f7e8ce3a86f75d556f2271cd02ff38",
+      "currentSha256": "49372b7c72b48b2b511bc192a13525236f552fb6380a165ffa5ef26d1d65fed7"
+    },
+    {
+      "path": "src/tools/runtime/compressor/parsers/TreeParser.ts",
+      "reviewed": true,
+      "issue": "过宽tree行正则吞掉普通find/ls-R，默认.根的深度错位丢节点并把singular footer当文件。",
+      "fix": "按明确tree/ls-R/find格式分派，tree顶层depth=0，校验层级跳跃，footer不作文件；相对find与明确ls-R目录头保留真实父子层级；不支持/异常输入回退原文。",
+      "red": "parser-tree-red.log",
+      "redResult": "4FAIL+1controlPASS",
+      "green": "parser-tree-green.log",
+      "greenResult": "5PASS",
+      "baselineSha256": "077671a959e6fb428e1d7c2b8192e6ccb54283761ccd0bf7771a96487d31b4e5",
+      "currentSha256": "b54eb6e6d453ad138dfbde4e7d77df1451aed2133250411fc20425771c381572"
+    },
+    {
+      "path": "src/tools/runtime/compressor/parsers/GrepParser.ts",
+      "reviewed": true,
+      "issue": "筛掉坏JSON行/未知plain行后仍声称完整匹配；JSON失败可被plain解析再次部分接管。",
+      "fix": "逐行完整识别；JSON需要末尾summary、matched_lines与已识别唯一匹配行一致；缺字段/bytes/multiline/未知事件或坏行回退；plain未知行回退；不再跨格式补猜。",
+      "red": "parser-grep-red.log",
+      "redResult": "4FAIL+2positivePASS",
+      "green": "parser-grep-green.log",
+      "greenResult": "6PASS",
+      "baselineSha256": "2c9c4efd459b7270e4f5edc9a94e286525b5f6ff87397020773fe16ac44eedaf",
+      "currentSha256": "79ffba4b9ea9ef799e1b9dccd7bf5da22924066cb9dc4126d7b36989890120b4"
+    },
+    {
+      "path": "src/tools/runtime/compressor/parsers/GitStatusParser.ts",
+      "reviewed": true,
+      "issue": "C/T/ignored丢失，未知行被跳过，human footer计入untracked，部分格式可返回空摘要。",
+      "fix": "保留copied/typechanged/ignored；分清双列porcelain与human缩进文件；footer不计文件；未知行/NUL格式回退；同bucket去重。",
+      "red": "parser-git-status-red.log",
+      "redResult": "3FAIL",
+      "green": "parser-regression-green.log",
+      "greenResult": "all 3 covered by final134PASS",
+      "intermediate": "parser-git-status-green.log contains pre-upstream-fix 2 failures; not claimed as final GREEN",
+      "baselineSha256": "5570f7641093e9130523fc354caf225865a1e16a3412d5c66580bc366b8a7206",
+      "currentSha256": "021fd94f2315814c4e2f990854c4b59f710ac7b2aba233fce01871933b2c7754"
+    },
+    {
+      "path": "src/tools/runtime/compressor/parsers/GitDiffParser.ts",
+      "reviewed": true,
+      "issue": "hunk内以+++或---开头的增删内容被误当文件标题，计数变0；不完整/二进制补丁被概括成完整+0/-0。",
+      "fix": "用hunk剩余old/new行数区分标题和正文并校验完整性；+++、---在hunk里按首字符记增删；不支持非文本或不完整补丁回退原文，保留stat-only解析。",
+      "red": "parser-git-diff-red.log",
+      "redResult": "3FAIL",
+      "green": "parser-git-diff-green.log",
+      "greenResult": "3PASS",
+      "baselineSha256": "a743a0fb5ceaf1b8e1f7644f62c78fe361f6b5c45ede021fab519c395d0dea10",
+      "currentSha256": "e87a4259143d8b1e082cf480dcfae8bfaef6121c3619bd069e71677d287f494f"
+    },
+    {
+      "path": "src/tools/runtime/compressor/parsers/GitLogParser.ts",
+      "reviewed": true,
+      "issue": "trim导致缩进消息里的commit/Author被当真实header；20项硬截断无提示；缺元信息仍造entry。",
+      "fix": "header必须位于列0，完整格式消息必须缩进，必要元信息不全回退；统计全部有效条目，只展示20并报告精确省略数；已识别full-format失败不转oneline部分解析。",
+      "red": "parser-git-log-red.log",
+      "redResult": "3FAIL",
+      "green": "parser-git-log-green.log",
+      "greenResult": "3PASS",
+      "baselineSha256": "56a8ccdda69d922b08c8c5efda1642eca0590ebdfb141d5e1bb4b865a5f3ddb6",
+      "currentSha256": "4855f5a95ee7855a529b2504e3c82d1fa4cf3e2ac7a8f540e3270cd82a62c60a"
+    }
+  ],
+  "entrypoint": "Every new regression calls existing terminalOutput → real ToolRouterAdapter → ToolRouter/terminal handler → real OutputCompressor → native parser. Sandbox executor returns controlled stdout; no real commands or services.",
+  "preservedTests": "Original10 terminal stderr/compound-command/head-tail/budget tests are unchanged.",
+  "crossOwnerBoundary": {
+    "firstFactLoss": "GitStatus完整性校验暴露terminal.combineOutput在进入parser前trim掉第一行porcelain的worktree空格。未在parser猜补状态。",
+    "owner": "provider_context/root",
+    "fix": "Owner changed combineOutput to trimEnd and preserved whitespace-only no-output behavior; final joint tests confirm original first-column facts reach parser.",
+    "untouchedByThisTask": [
+      "src/tools/runtime/compressor/OutputCompressor.ts",
+      "src/tools/runtime/compressor/strip.ts",
+      "src/tools/runtime/handlers/terminal.ts",
+      "parsers/index.ts"
+    ]
+  },
+  "verification": [
+    {
+      "log": "parser-baseline.log",
+      "outcome": "1 file10PASS",
+      "command": "Node22 node node_modules/vitest/vitest.mjs run test/tool-output-compression.test.ts",
+      "sha256": "e9d382a939bd8dbb078c1518d805ddb9d6c7f61e8aa9a1440cb0bb18d003820d"
+    },
+    {
+      "log": "parser-regression-green.log",
+      "outcome": "2 files134PASS (49 output +85 runtime contract)",
+      "command": "Node22 node node_modules/vitest/vitest.mjs run test/tool-output-compression.test.ts test/tool-runtime-contract.test.ts",
+      "sha256": "b677b4e8c86abc701ddf30dde27f9fafaed275aa355a43ff0c769522c33ad9e3"
+    },
+    {
+      "log": "parser-types-final.log",
+      "outcome": "PASS",
+      "command": "Node22 node node_modules/typescript/bin/tsc -p tsconfig.json --noEmit",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "log": "parser-biome-final.log",
+      "outcome": "PASS",
+      "command": "Biome check parsers directory + test/tool-output-compression.test.ts (barrel checked but unchanged)",
+      "sha256": "230a3de51f6b87838906f59315c3e482035079eb139c66dd142ec786c63d569b"
+    },
+    {
+      "check": "git diff --check",
+      "outcome": "PASS"
+    }
+  ],
+  "compatibility": [
+    "Unsupported CLI variants intentionally use the existing raw-text fallback and its diagnostics/budgeting; no alternative dispatcher/compressor API was introduced.",
+    "Yarn successful completion alone does not establish added/removed counts; its raw output remains available rather than a fabricated zero summary.",
+    "Multiple test sessions are not aggregated or resolved by ordering without a reliable session boundary.",
+    "Binary/metadata-only diff, JSON grep bytes/multiline or incomplete streams, ambiguous directory layouts, and unsupported Git display variants preserve original text.",
+    "GitLog still summarizes a commit's subject rather than full body, but does not treat body text as independent history.",
+    "Root owns full-suite acceptance and final commit; this task does not claim independently validating the whole repository."
+  ],
+  "notes": [
+    "All8 public parse signatures preserved; only private parsing state changed. No parser-side permission or execution authority was introduced.",
+    "GitStatus initial GREEN attempt failed because earlier terminal trim had already destroyed a status column; evidence retained and upstream owner fixed the first loss.",
+    "Package first attempt used an invalid word boundary after ERR!, one negative remained red; corrected whitespace/end boundary before final6PASS.",
+    "Final self-review added one XPASS fact-loss RED and kept it raw, without broadening into pytest policy.",
+    "Source freeze after final changes; no edits to root-owned graph/meta/memory or previously frozen knowledge files."
+  ],
+  "noCommitReason": "Root explicitly requested no build/commit; final aggregation remains root-owned.",
+  "recordedAt": "2026-09-21T13:26:56.691Z",
+  "testSha256": "139979a13afb9ded3b6f24ac5a7b090be533cbf93b09d3eca462967f63f076d5"
+}

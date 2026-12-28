@@ -1,0 +1,409 @@
+{
+  "unitId": "U40",
+  "moduleSummary": "L6 持久化语义记忆三件套：MemoryStore（同步 raw SQLite adapter，消费 Core semantic_memories schema，负责 CRUD/候选相似度/维护）、MemoryRetriever（三维打分检索、预算感知 prompt 渲染、可选独立 embedding、旧 Memory.js load/append 兼容层）、PersistentMemory（组装三者的 façade）。生产主路径只有两条：宿主 RuntimeInitializer 构造带 embeddingFn 的实例，insight 维度 prompt 经 readPersistentMemorySection→toPromptSection(query) 读取；CompletionSteps 构造实例交给 EpisodicConsolidator→consolidate(clearPreviousBootstrap)→findSimilar/add/update/compact/enforceCapacity 写入。取消/截止时间统一走 MemoryReadPolicy，embedding 等待后重读行，向量按正文 hash 绑定，这部分实现扎实。主要问题集中在去重相似度的两个边界（无 token 文本被判为完全相同而静默丢弃；候选窗口只有最近 50 条导致同批次重复写入）、生产上永远无法命中的 query embedding 网络调用、无 query 渲染分支的访问计数正反馈、以及若干静默 catch 与写错误类型化不完整。",
+  "files": [
+    {
+      "path": "src/agent/memory/MemoryRetriever.ts",
+      "readCompletely": true,
+      "lines": 540,
+      "responsibility": "拥有语义记忆的读侧策略：Generative-Agents 式 recency×importance×relevance 打分、lexical+可选向量混合相关性、预算感知的 Markdown prompt section 渲染（含 >7 天陈旧软前缀）、访问计数回写时机、embedding 回填与旧 Memory.js 的 load/append 兼容入口。不拥有表结构、SQL 与持久化事实（委托 MemoryStore），不拥有向量持久化（委托 MemoryEmbeddingStore），不拥有截止时间/取消原语（委托 MemoryReadPolicy）。",
+      "interface": [
+        {
+          "name": "MemoryRetriever",
+          "kind": "class",
+          "contract": "constructor(store: MemoryStore, opts {embeddingFn?, embeddingStore?})；非函数 embeddingFn 视为 null。经 @alembic/agent/memory 公开导出。"
+        },
+        {
+          "name": "MemoryRetriever#retrieve",
+          "kind": "method",
+          "contract": "async (query, RetrieveOptions{limit=10,source,type,abortSignal,timeoutMs,deadlineAt,onDiagnostic}) → ScoredMemory[] 按 _score 降序；limit<=0/NaN 或已取消返回 []；embedding 超时/错误/非法向量降级 lexical 并报诊断；embedding 被取消返回 []；返回前对所有结果 touchAccess。不抛错（SQLite 读错误除外）。"
+        },
+        {
+          "name": "MemoryRetriever#search",
+          "kind": "method",
+          "contract": "(content, {limit=5}) → DeserializedMemory[]；委托 store.findSimilar(content, null, limit)，只在最近 50 条候选中按 Jaccard+包含加成过滤 >0.1。同步。"
+        },
+        {
+          "name": "MemoryRetriever#toPromptSection",
+          "kind": "method",
+          "contract": "async (MemoryPromptOptions{source,query,limit=15,tokenBudget,abortSignal...}) → string；预算<=0/NaN/已取消返回 ''；有 query 走 #rank，无 query 按 importance*0.6+access_count*0.4 排序；逐行贪心装入预算，只为实际装入的行 touchAccess；装入循环中取消返回 ''。"
+        },
+        {
+          "name": "MemoryRetriever#load",
+          "kind": "method",
+          "contract": "(limit=20, {source}) → {ts,type,content,source,importance}[] 按 updated_at 降序；旧 Memory.js 兼容，无生产调用方。"
+        },
+        {
+          "name": "MemoryRetriever#append",
+          "kind": "method",
+          "contract": "(AppendEntry) → void；内容 trim+截断 500，空内容静默返回；与最相似记忆 similarity>=0.85 时只提升 importance 并 touchAccess，否则 add（默认 type=context、source=user、ttl→ttlDays）。add 失败抛 MemoryStoreWriteError，update 失败抛原始 SQLite 错误。"
+        },
+        {
+          "name": "MemoryRetriever#setEmbeddingFunction / getEmbeddingFunction",
+          "kind": "method",
+          "contract": "替换/读取 embeddingFn；无生产调用方。"
+        },
+        {
+          "name": "MemoryRetriever#embedAllMemories",
+          "kind": "method",
+          "contract": "async (batchSize=20, MemoryReadOptions) → number 实际写入 sidecar 的条数；无 embeddingFn/embeddingStore、已取消、batchSize 非法返回 0；共享一个 deadline，超时中断剩余批次、取消返回 0；写入前重读每条记忆，正文变化/过期的结果丢弃并报 stale 诊断。src 与宿主均无调用方。"
+        },
+        {
+          "name": "MemoryRetriever#computeEmbeddingRelevance",
+          "kind": "method",
+          "contract": "async (query, content, MemoryReadOptions) → number|null；并行嵌入两段文本求余弦，失败/非法/维度不一致返回 null 并报诊断。无生产调用方。"
+        },
+        {
+          "name": "ScoredMemory",
+          "kind": "interface",
+          "contract": "DeserializedMemory + _score/_recency/_relevance。"
+        },
+        {
+          "name": "RetrieveOptions / PromptSectionOptions / LoadOptions / AppendEntry / EmbeddingFn",
+          "kind": "type",
+          "contract": "检索、渲染、兼容层与嵌入函数签名（EmbeddingFn 接受 abortSignal 与 inputKind query|document）。"
+        }
+      ],
+      "consumers": [
+        "src/agent/memory/PersistentMemory.ts（façade 内部组装并委托全部读侧方法）",
+        "src/agent/memory/index.ts（经 @alembic/agent/memory 公开再导出类与类型）",
+        "宿主 ../Alembic/lib 无直接 import；间接经 PersistentMemory：RuntimeInitializer.ts 注入 embeddingFn，insight 维度 prompt 通过 src/agent/prompts/insightAnalyst.ts 的 readPersistentMemorySection 调用 toPromptSection(query)"
+      ],
+      "dependencies": [
+        "@alembic/core/search（cosineSimilarity）",
+        "#shared/tokenUtils.js（estimateTokens）",
+        "./MemoryReadPolicy.js（readMemoryValue、memoryReadDeadline、reportMemoryRead、isMemoryVector）",
+        "./MemoryStore.js（MemoryStore、DeserializedMemory）",
+        "./MemoryEmbeddingStore.js（类型）",
+        "./MemoryPrompt.js（MemoryPromptOptions 类型）"
+      ],
+      "failureHandling": "embedding 读取统一经 readMemoryValue：超时/错误/非法向量降级 lexical 并以 reportMemoryRead 打 warn；取消返回空结果且不 touchAccess；embedding 等待后重读 getAllActive 避免使用已删/已过期行；存储向量维度不符逐行报 invalid；回填在最后一次 await 后重新核对正文与过期并报 stale。SQLite 读错误直接抛出；touchAccess 失败在 MemoryStore 内被静默吞掉。",
+      "testCoverage": "test/memory-context.test.ts：'labels query and document embedding calls while preserving cancellation'、'revalidates current memory content after the asynchronous query embedding'、'does not count memories discarded by the prompt budget as accessed'、'does not accept late embedding results or touch memories after cancellation'、'returns lexical candidates by the deadline when embedding does not settle'、'preserves explicit importance when appending and recognizing a duplicate memory'、MemoryEmbeddingStore 组中回填取消/超时/stale 用例、'MemoryRetriever staleness annotation (A-2)'。缺口：无 query 分支排序（access_count 正反馈）、search/load、computeEmbeddingRelevance、append 对无 token 文本的去重误判均无用例。注意本机 better-sqlite3 ABI 不匹配导致该文件当前无法运行。",
+      "layerFit": "放在 src/agent/memory 合适：属于 Agent 侧非确定性召回策略；只经 @alembic/core/search 包入口取余弦函数。旧 Memory.js 兼容层（load/append）与 computeEmbeddingRelevance/setEmbeddingFunction 已无生产消费者，属于公开面收窄决定②的范围。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/memory/MemoryStore.ts",
+      "readCompletely": true,
+      "lines": 686,
+      "responsibility": "拥有 semantic_memories 表的同步 raw-SQL 读写：CRUD、活跃/候选查询、访问计数、过期/遗忘/归档 compact、容量淘汰、统计、bootstrap 清理、基于 token overlap 的相似候选、行归一化与反序列化，以及构造时的 schema tripwire。不拥有表结构定义与迁移（Core @alembic/core/memory 的 ensureSemanticMemorySchema），不拥有向量（MemoryEmbeddingStore）。长期归属待 RC6 SD-4 决策。",
+      "interface": [
+        {
+          "name": "MemoryStore",
+          "kind": "class",
+          "contract": "constructor(db: SqliteDatabase)：已有表先断言列形状，再调用 Core ensureSemanticMemorySchema，再断言一次；列缺失抛 Error。公开导出。"
+        },
+        {
+          "name": "MemoryStore#add",
+          "kind": "method",
+          "contract": "(MemoryInput) → {id:'smem_<12hex>', action:'ADD'}；content trim+截断 500，importance 夹到 [1,10]（0/NaN 视为 5），ttlDays 真值时计算 expiresAt；INSERT 失败抛 MemoryStoreWriteError（ttlDays 越界导致的 RangeError 在 try 外，原样抛出）。"
+        },
+        {
+          "name": "MemoryStore#update",
+          "kind": "method",
+          "contract": "(id, MemoryUpdates) → boolean；不存在或无字段返回 false；content 截断 500（不 trim），importance 夹到 [1,10]，同时刷新 updated_at；SQLite 错误原样抛出（未类型化）。"
+        },
+        {
+          "name": "MemoryStore#delete / get",
+          "kind": "method",
+          "contract": "delete(id) → boolean；get(id) → DeserializedMemory|null。"
+        },
+        {
+          "name": "MemoryStore#getAllActive",
+          "kind": "method",
+          "contract": "({source,type}) → MemoryRow[] 未过期、按 updated_at 降序，无上限。"
+        },
+        {
+          "name": "MemoryStore#getCandidates",
+          "kind": "method",
+          "contract": "(type|null) → MemoryRow[] 未过期、按 updated_at 降序、LIMIT 50。"
+        },
+        {
+          "name": "MemoryStore#touchAccess",
+          "kind": "method",
+          "contract": "(id) → void；access_count+1 并刷新 last_accessed_at；任何错误被静默吞掉。"
+        },
+        {
+          "name": "MemoryStore#size",
+          "kind": "method",
+          "contract": "({source}) → number；包含已过期行。"
+        },
+        {
+          "name": "MemoryStore#compact",
+          "kind": "method",
+          "contract": "() → {expired,forgotten,archived,remaining}；单事务内删过期、删 90 天未访问且 importance<7、对 30 天未访问且 importance<3 降一级；不执行容量控制。"
+        },
+        {
+          "name": "MemoryStore#enforceCapacity",
+          "kind": "method",
+          "contract": "() → void；总数 >500 时按 importance、access_count、updated_at 升序删除超额（跨所有 source）。"
+        },
+        {
+          "name": "MemoryStore#getStats / clearBootstrapMemories",
+          "kind": "method",
+          "contract": "getStats → {total, byType, bySource, avgImportance}（含过期行）；clearBootstrapMemories → 删除 source='bootstrap' 的行数。"
+        },
+        {
+          "name": "MemoryStore#findSimilar",
+          "kind": "method",
+          "contract": "(content, type|null, limit) → MemoryRow[] 带 similarity 与 related_memories_raw；只在 getCandidates 的 50 条里打分，过滤 >0.1。"
+        },
+        {
+          "name": "MemoryStore.computeSimilarity",
+          "kind": "static method",
+          "contract": "(tokensA, lowerA, contentB) → 0..1；双方均无 token 返回 1.0，一方无 token 返回 0，否则 Jaccard + 包含加成 0.3 封顶 1。"
+        },
+        {
+          "name": "MemoryStore#transaction / db",
+          "kind": "method/getter",
+          "contract": "透传 better-sqlite3 transaction 包装器；db 暴露原始句柄。"
+        },
+        {
+          "name": "MemoryStore.deserialize / safeParseJSON",
+          "kind": "static method",
+          "contract": "行 → 驼峰域对象；JSON 字段解析失败静默回退默认值（不校验数组形状）。"
+        },
+        {
+          "name": "MemoryStoreWriteError",
+          "kind": "class",
+          "contract": "Error 子类，code='MEMORY_STORE_WRITE_FAILED'，operation 仅 'add'，保留 cause；MemoryCoordinator 依 code 归类写失败。"
+        },
+        {
+          "name": "assertMemoryStoreSchemaShape",
+          "kind": "function",
+          "contract": "(db) → void；PRAGMA table_info 缺必需列时抛 Error('MemoryStore schema tripwire: ...')。"
+        },
+        {
+          "name": "MEMORY_STORE_SEMANTIC_TABLE / MEMORY_STORE_REQUIRED_COLUMNS",
+          "kind": "const",
+          "contract": "表名与冻结的必需列清单。"
+        },
+        {
+          "name": "SqliteDatabase / SqliteStatement / MemoryRow / DeserializedMemory / MemoryInput / MemoryUpdates",
+          "kind": "type",
+          "contract": "结构化 SQLite 端口与行/域对象/输入类型。"
+        }
+      ],
+      "consumers": [
+        "src/agent/memory/PersistentMemory.ts（façade 组装，CRUD/统计/compact 委托）",
+        "src/agent/memory/MemoryConsolidator.ts（consolidate 的 transaction/findSimilar/add/update/clearBootstrapMemories/compact/enforceCapacity，migrateFromLegacy 去重）",
+        "src/agent/memory/MemoryRetriever.ts（getAllActive/findSimilar/touchAccess/get/add/update 与 deserialize）",
+        "src/agent/memory/index.ts（公开再导出 MemoryStore、MemoryStoreWriteError、schema tripwire 常量与函数）",
+        "src/agent/runtime/AgentRuntimeResponsibility.ts（仅以 sourceRefs 字符串引用路径）",
+        "src/agent/memory/MemoryCoordinator.ts（按 code 'MEMORY_STORE_WRITE_FAILED' 识别写失败）",
+        "宿主 ../Alembic/lib 无直接 import；../Alembic/lib/recipe-pipeline/generate/completion/CompletionTypes.ts 结构性镜像 SqliteDatabase 端口"
+      ],
+      "dependencies": [
+        "node:crypto（randomUUID）",
+        "@alembic/core/memory（ensureSemanticMemorySchema、SemanticMemorySqliteDatabase）",
+        "@alembic/core/search（jaccardSimilarity、tokenizeForSimilarity）"
+      ],
+      "failureHandling": "构造期 schema tripwire 抛错；add 的 INSERT 失败包装为 MemoryStoreWriteError；update/delete/compact/enforceCapacity 的 SQLite 错误原样抛出；compact 自带事务（嵌套在 consolidate 事务中时为 savepoint）；touchAccess 与 safeParseJSON 用无参 catch 静默吞错，无日志或诊断。",
+      "testCoverage": "test/memory-context.test.ts 的 MemoryStore 组：CRUD+findSimilar+compact(expired)+getStats 基本用例、'wraps SQLite write failures in a typed MemoryStore write error'、'rolls back conflict replacements when later consolidation writes fail'。缺口：enforceCapacity 完全无用例；compact 的 forget/archive 分支无用例；getCandidates LIMIT 50 窗口外的重复无用例；computeSimilarity 双方无 token 返回 1.0 无用例；update 失败的错误类型无用例。",
+      "layerFit": "放在 Agent 是 SD-4 待决的有意过渡（文件头已登记），schema 所有权正确留在 Core，只经包入口接入。相似度候选与容量策略属于 Agent 侧策略，可以留在此处。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/memory/PersistentMemory.ts",
+      "readCompletely": true,
+      "lines": 258,
+      "responsibility": "项目级语义记忆 façade：解包宿主 db（raw 或 getDb 包装），组装 MemoryStore/MemoryRetriever/MemoryConsolidator，并把 CRUD、固化、检索、prompt 渲染、维护、迁移、embedding 接口逐一委托出去；只在 compact/clearBootstrapMemories/embedAllMemories 成功后打 info 日志。不拥有任何算法或 SQL。",
+      "interface": [
+        {
+          "name": "PersistentMemory",
+          "kind": "class",
+          "contract": "constructor(db: SqliteDatabase | {getDb()}, {logger?, embeddingFn?, embeddingStore?})；db 为空抛 Error；schema 不符时由 MemoryStore 抛 tripwire Error。经 @alembic/agent/memory 公开导出。"
+        },
+        {
+          "name": "add/update/delete/get/size/getStats",
+          "kind": "method",
+          "contract": "直接委托 MemoryStore，语义与错误同 MemoryStore。"
+        },
+        {
+          "name": "consolidate",
+          "kind": "method",
+          "contract": "(CandidateMemory[], ConsolidateOptions) → ConsolidateStats；委托 MemoryConsolidator，单事务，失败整体回滚并抛出。"
+        },
+        {
+          "name": "retrieve/search/toPromptSection/load/append",
+          "kind": "method",
+          "contract": "委托 MemoryRetriever，语义同上。"
+        },
+        {
+          "name": "compact",
+          "kind": "method",
+          "contract": "() → compact 统计；成功后经 observeSafely 打 info 日志（日志失败不影响返回）。文档写'过期清理 + 容量控制'，实际不做容量控制。"
+        },
+        {
+          "name": "clearBootstrapMemories",
+          "kind": "method",
+          "contract": "() → 删除行数并打日志。"
+        },
+        {
+          "name": "migrateFromLegacy",
+          "kind": "method",
+          "contract": "async (projectRoot) → 委托 MemoryConsolidator 读取旧 JSONL；无生产调用方。"
+        },
+        {
+          "name": "setEmbeddingFunction/getEmbeddingFunction/embedAllMemories/computeEmbeddingRelevance",
+          "kind": "method",
+          "contract": "委托 MemoryRetriever；embedAllMemories 有写入时打日志。均无生产调用方。"
+        },
+        {
+          "name": "PersistentMemoryOptions",
+          "kind": "interface",
+          "contract": "logger/embeddingFn/embeddingStore 构造选项。"
+        },
+        {
+          "name": "ProjectSemanticMemory / default export",
+          "kind": "alias/default export",
+          "contract": "向后兼容别名；package exports 只暴露 ./memory 的 index.ts，且 index 未再导出它们，外部不可达。"
+        }
+      ],
+      "consumers": [
+        "src/agent/memory/index.ts（公开再导出 PersistentMemory）",
+        "../Alembic/lib/recipe-pipeline/generate/execution/RuntimeInitializer.ts（构造带 embeddingFn 与 profileId sidecar 的实例，getStats 打启动日志，注入 MemoryCoordinator 与维度运行时）",
+        "../Alembic/lib/recipe-pipeline/generate/completion/CompletionSteps.ts（维度完成后构造无 embeddingFn 实例，交给 EpisodicConsolidator 固化）",
+        "src/agent/prompts/insightAnalyst.ts（经 readPersistentMemorySection 结构化调用 toPromptSection(query, source='bootstrap')）",
+        "src/agent/memory/EpisodicConsolidator.ts（结构化调用 consolidate/compact/clearBootstrapMemories）",
+        "src/agent/memory/MemoryCoordinator.ts（结构化调用 append/toPromptSection；其 buildMemoryPrompt/extractFromConversation 在 src 与宿主均无调用方）"
+      ],
+      "dependencies": [
+        "@alembic/core/search（unwrapRawDb）",
+        "#shared/observers.js（observeSafely）",
+        "./MemoryStore.js、./MemoryRetriever.js、./MemoryConsolidator.js、./MemoryEmbeddingStore.js（类型）、./MemoryReadPolicy.js（类型）"
+      ],
+      "failureHandling": "仅做透传；日志回调失败经 observeSafely 隔离，不吞掉已提交的写入回执。构造参数非法时抛 Error。",
+      "testCoverage": "test/memory-context.test.ts 的 'preserves a committed consolidation receipt if final logger fails'、'never touches prior memories if extraction fails'、'observer rejections after consolidation never erase the actual return' 以及 787 行附近的 getStats 断言；test/entrypoint-effects.test.ts 断言 SD-4 读取使用调用方注入的 DB 句柄。缺口：ProjectSemanticMemory/default 导出与 load/search/retrieve 等兼容方法无用例（也无消费者）。",
+      "layerFit": "façade 很薄，放置合适；兼容别名和无消费者的方法扩大了公开面，属于决定②的收窄范围。",
+      "verdict": "minor-issues"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U40-F1",
+      "file": "src/agent/memory/MemoryStore.ts",
+      "line": 547,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "两段都没有 token 的文本被判为完全相同（1.0），去重时会静默丢弃新记忆",
+      "evidence": "MemoryStore.ts:547-549 `if (tokensA.size === 0 && tokensB.size === 0) { return 1.0; }`；Core tokenizeForSimilarity 只保留 [a-z0-9\\u4e00-\\u9fff\\u3400-\\u4dbf]，实测 tokenizeForSimilarity('используй табы вместо пробелов').size === 0、俄文/韩文/假名正文同样为 0（Core 的 jaccardSimilarity 对此返回 0，本文件反而覆盖为 1.0）。MemoryRetriever.ts:318-325 与 MemoryConsolidator.ts:122-136 都以 similarity>=0.85 判为重复并只 update/touch 旧记忆。",
+      "failureScenario": "已有记忆 'используй табы вместо пробелов'；再 append 或 consolidate 一条完全无关的 'пиши тесты на русском'（或韩文、日文假名、纯符号内容）→ findSimilar 给出 similarity=1.0 → 判为 UPDATE，新内容不写入，只抬高旧记忆的 importance/access_count。用户/分析结论被静默丢弃且统计计为 updated，没有任何诊断。",
+      "suggestedFix": "删除 1.0 分支，让双方无 token 时与 Core jaccardSimilarity 一致返回 0（若需要识别完全相同的非拉丁文本，改为 `lowerA === lowerB ? 1 : 0` 的精确比较）；在 test/memory-context.test.ts 增加两条无关西里尔文/韩文内容都被 ADD 的用例。不改公开签名；宿主可见变化是这类内容不再被误合并（固化统计的 added/updated 计数会变）。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U40-F2",
+      "file": "src/agent/memory/MemoryStore.ts",
+      "line": 364,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "相似候选窗口固定为最近 50 条，同一次固化中超过 50 条同类型候选后去重失效",
+      "evidence": "MemoryStore.ts:358-366 getCandidates `ORDER BY updated_at DESC LIMIT 50`，findSimilar(523-537) 只在这 50 条里打分；容量上限却是 MAX_MEMORIES=500（162 行）。EpisodicConsolidator.ts:166-174 的候选顺序是全部维度 findings（type fact，无数量上限）→ 反思 topFindings（同样是 fact，注释写明是'高优先级重复确认'）→ 文本事实。",
+      "failureScenario": "一次 bootstrap 跑完 10+ 个维度，产生 60 条以上 importance>=4 的 fact findings；随后反思中的 topFindings 与第 1~10 条 finding 文本相同，但这些原始 finding 已不在 updated_at 最新的 50 条里 → findSimilar 返回空或只返回低相似项 → 走 ADD，同一事实被写入两份，后续 insight prompt 中重复占用 persistent 预算。MemoryRetriever.append 对用户记忆也有同样问题（超过 50 条后旧的同义偏好会被重复写入）。",
+      "suggestedFix": "把候选上限改为 MAX_MEMORIES（或直接复用 getAllActive({type})，检索路径已经每次全量读取），或在 SQL 层先用 LIKE/FTS 粗筛再打分；补一个 >50 条同类型后重复内容仍被识别为 UPDATE 的用例。不改公开签名；宿主可见变化是固化统计中 ADD 减少、UPDATE/MERGE 增多。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U40-F3",
+      "file": "src/agent/memory/MemoryRetriever.ts",
+      "line": 142,
+      "severity": "medium",
+      "category": "performance",
+      "title": "生产上向量 sidecar 从不被写入，但每次带 query 的读取仍先发起一次 query embedding 远程调用",
+      "evidence": "MemoryRetriever.ts:142-162 只要有 embeddingFn 就先 `await readMemoryValue((signal) => embeddingFn(query, {...inputKind: 'query'}), options)`，之后才在 187 行逐行 `this.#embeddingStore?.get(m.id, m.content)`。唯一写 sidecar 的 embedAllMemories(355-434) 在 src/ 与 ../Alembic/lib、bin 中零调用（rg 'embedAllMemories|batchSet' 只命中定义处）；且 bootstrap 记忆每次固化都被 clearBootstrapMemories 清掉并以新 smem_ id 重建，旧向量也无法命中。宿主 RuntimeInitializer.ts:176-196 在有 embedding provider 时注入 embeddingFn，insightAnalyst.ts:473-479 每个维度都以 query 调用。",
+      "failureScenario": "配置了 embedding provider 的 bootstrap：每个维度构建 analyst prompt 时都调用一次 embedQuery（网络往返、计费，最长吃掉 persistent 读取的整段 deadline，默认 5s 减保留量）；结果向量因 storedEmbedding 恒为 null 永远不参与打分。provider 慢或失败时还会每个维度打一条 'lexical-fallback' warn，看起来像 embedding 故障，实际上向量检索本来就不可用。",
+      "suggestedFix": "本仓内可做：在调用 embeddingFn 之前先检查 all 中是否至少有一条 `embeddingStore.get(m.id, m.content)` 可用，没有就跳过 query embedding 并报一条 debug 诊断（reason 如 'no-stored-vectors'），embeddingStore 为空时同时跳过逐行 get/sha256。真正启用向量召回（固化后调用 embedAllMemories、给 CompletionSteps 的实例注入 embeddingFn 与 profileId）需要宿主改动，属于 cross-repo，需用户授权后另行安排。本仓修复不改公开签名，宿主可见变化只有少一次 embedding 调用与少一条 warn。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U40-F4",
+      "file": "src/agent/memory/MemoryRetriever.ts",
+      "line": 251,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "无 query 渲染分支按无上限 access_count 排序，又对注入行 touchAccess，形成自我强化的固定 top-N",
+      "evidence": "MemoryRetriever.ts:250-254 `const scoreA = (a.importance || 5) * 0.6 + (a.access_count || 0) * 0.4;`，281 行对每条实际注入的记忆 `this.#store.touchAccess(line.id)`（access_count+1）。importance 上限 10 只贡献 6 分，access_count 无上限。",
+      "failureScenario": "MemoryCoordinator.buildMemoryPrompt/buildStaticMemoryPrompt 在 taskContext 缺省时以 source='user'、无 query 调用（MemoryCoordinator.ts:297-302）。一条 importance=3 的记忆被注入 8 次后得分 1.8+3.2=5.0，已超过从未注入过的 importance=8 新记忆（4.8）；注入越多分越高，前 15 条一旦形成就不再变化，新增的高重要性用户偏好永远进不了 prompt。当前该协调器路径在 src 与宿主均无调用方，但它是公开 API，下一个接线的调用方会直接踩到。",
+      "suggestedFix": "无 query 时改用与 #rank 一致的有界打分（importance 归一化 + recency 半衰期，或 log1p(access_count) 封顶），或复用 #rank(''...) 的 recency×importance 分量；增加'新的高重要性记忆在多次注入后仍能进入 top-N'的用例。不改签名，只改变无 query 时的条目选择。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U40-F5",
+      "file": "src/agent/memory/MemoryStore.ts",
+      "line": 199,
+      "severity": "low",
+      "category": "error-handling",
+      "title": "MemoryStoreWriteError 只覆盖 add 的 INSERT 段，ttl 计算与 update 写失败不带类型化错误码",
+      "evidence": "MemoryStore.ts:199-201 `new Date(Date.now() + memory.ttlDays * 86400_000).toISOString()` 位于 203 行 try 之外；297-299 update 的 `.run(...params)` 没有包装；142-147 `operation: 'add'` 是唯一取值。MemoryCoordinator.ts:759-766 仅在 code==='MEMORY_STORE_WRITE_FAILED' 时把失败归为存储层。",
+      "failureScenario": "append({content, ttl: 1e10}) → toISOString 抛 RangeError('Invalid time value')，未包装；append 命中重复项时 store.update 遇到 SQLITE_BUSY/只读库 → 原始 SqliteError 外抛。两种情况下 MemoryCoordinator 都记为 MEMORY_COORDINATOR_WRITE_FAILED，把存储层失败误归到协调器，诊断无法区分；负数 ttlDays 也会静默写入一条立即过期的记忆。",
+      "suggestedFix": "把 ttl/expiresAt 计算移入 try 并拒绝非有限或非正 ttlDays（显式抛 MemoryStoreWriteError 或记录诊断后按无 TTL 处理）；把 operation 扩展为 'add' | 'update'，update 的 run 同样包装。MemoryStoreWriteError 是公开导出类，扩展 operation 联合类型属于向后兼容的类型放宽，需在公开签名基线中确认（public-api 面不删名）。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U40-F6",
+      "file": "src/agent/memory/MemoryStore.ts",
+      "line": 382,
+      "severity": "low",
+      "category": "repo-rule",
+      "title": "touchAccess 与 safeParseJSON 用无参 catch 静默吞错，没有日志或诊断",
+      "evidence": "MemoryStore.ts:382-384 `} catch { /* non-critical */ }`；590-596 `try { return str ? JSON.parse(str) : fallback; } catch { return fallback; }`。仓库规则要求 catch (err: unknown) + 类型守卫，fallback/跳过必须有可定位日志。",
+      "failureScenario": "数据库只读或被锁时，每次 prompt 渲染的 touchAccess 都静默失败，access_count/last_accessed_at 不再更新 → compact 会把仍在使用的记忆按'90 天未访问'遗忘，排查时没有任何日志。related_memories 被写坏时 deserialize 静默返回 []，MemoryConsolidator.ts:147 在此基础上 MERGE 写回，原有关联记录被覆盖丢失；JSON 合法但不是数组时（如 '{}'）则原样返回违反 string[] 类型。",
+      "suggestedFix": "改为 `catch (err: unknown)`，touchAccess 经 Core Logger 打 warn（含 id 与 err.name，不含正文）；safeParseJSON 解析失败或结果形状不符时打 warn 并在 deserialize 中用 Array.isArray 校验后再回退。不改公开签名与返回值。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U40-F7",
+      "file": "src/agent/memory/MemoryStore.ts",
+      "line": 434,
+      "severity": "low",
+      "category": "observability",
+      "title": "compact 的 archived 计数把已在下限 1 的行反复计入，且 façade 文档声称 compact 做容量控制",
+      "evidence": "MemoryStore.ts:430-438 `SET importance = MAX(1, importance - 1) WHERE last_accessed_at < ? AND importance < 3`，importance=1 的行值不变但仍计入 changes；PersistentMemory.ts:170 注释 `/** 维护: 过期清理 + 容量控制 */`，但 compact()(405-447) 不调用 enforceCapacity。",
+      "failureScenario": "每次固化前 EpisodicConsolidator 都会触发 compact，30 天未访问的 importance=1 记忆每次都被报告为 'N archived'，日志里的归档数持续虚高，无法判断是否真的发生了降级；宿主若直接调用 PersistentMemory.compact() 指望做容量控制，记忆数会超过 500 而不被淘汰。",
+      "suggestedFix": "归档条件加 `AND importance > 1`；把 PersistentMemory.compact 的注释改为'过期清理 + 遗忘 + 归档（容量控制见 consolidate 内的 enforceCapacity）'，或在 compact 内显式调用 enforceCapacity 并在统计中返回淘汰数（后者改变返回结构，属于公开面变化）。推荐前者，不改公开面。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U40-F8",
+      "file": "src/agent/memory/PersistentMemory.ts",
+      "line": 256,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "ProjectSemanticMemory 别名与 default 导出外部不可达；旧 Memory.js 兼容层等方法无任何生产消费者",
+      "evidence": "PersistentMemory.ts:256-258 `export { PersistentMemory as ProjectSemanticMemory }; export default PersistentMemory;`；package.json 只暴露 ./memory → index.ts，而 index.ts:35 只再导出 `PersistentMemory`，config/agent-public-api-signatures.json 中 ProjectSemanticMemory 出现 0 次。另外 load/search/retrieve/computeEmbeddingRelevance/setEmbeddingFunction/getEmbeddingFunction/migrateFromLegacy（PersistentMemory.ts:137-159、196-239，MemoryRetriever.ts:291-308、341-348、442-472）在 src 与 ../Alembic/lib、bin 中都没有调用方（append 只被同样无调用方的 MemoryCoordinator.extractFromConversation 使用）。",
+      "failureScenario": "没有运行时错误；兼容别名和'兼容 Memory.load()/append()'注释让人以为仍有 Memory.js 消费者，增加维护面并让公开 API 基线携带不再使用的方法。",
+      "suggestedFix": "直接删除 ProjectSemanticMemory 别名与 default 导出（不在公开基线内，不改变公开面，需 rg 确认测试也未使用）。PersistentMemory/MemoryRetriever 上无消费者的公开方法是否删除依赖待决事项②（公开面收窄），在该决定前只登记，不擅自删除。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U40-F9",
+      "file": "src/agent/memory/MemoryStore.ts",
+      "line": 450,
+      "severity": "low",
+      "category": "test-gap",
+      "title": "容量淘汰、遗忘/归档与候选窗口这些会删除或改写持久数据的分支没有用例",
+      "evidence": "test/memory-context.test.ts 对 MemoryStore 只断言 compact() 的 expired=1 与 getStats（约 280-300 行）；rg 'enforceCapacity' 在 test/ 中零命中；没有用例覆盖 forget(importance<7 且 90 天未访问)、archive、getCandidates 第 51 条之后的重复，以及 computeSimilarity 双方无 token 的分支。",
+      "failureScenario": "enforceCapacity 的排序（importance ASC, access_count ASC, updated_at ASC）或 compact 的阈值被误改时，会在宿主上静默删除用户/bootstrap 记忆，现有测试全部仍然通过。",
+      "suggestedFix": "在 test/memory-context.test.ts 增加表驱动用例：插入 501+ 条验证淘汰顺序与跨 source 行为；用固定时间戳验证 forget/archive 阈值与 archived 计数；验证 >50 条候选时的重复识别以及无 token 文本不被合并（配合 F1/F2）。只改测试，不改公开面。",
+      "confidence": "high",
+      "scope": "module"
+    }
+  ],
+  "crossFileNotes": [
+    "MemoryStore.computeSimilarity 覆盖了 Core jaccardSimilarity 对空集合的语义（Core 返回 0，这里返回 1.0），而 MemoryRetriever.#tokenizeWords 又是另一套按标点切分、保留任意 Unicode 的分词器：检索相关性与去重相似度使用两套分词规则，同一段西里尔文能被检索命中却会在去重时被误判为重复。建议统一到 Core 的分词，或至少让两条路径对'无 token'的处理一致。",
+    "embedding 链路在生产上没有闭环：RuntimeInitializer 的实例有 embeddingFn 和带 profileId 的 sidecar，但不负责写入；CompletionSteps 的实例负责固化，却既无 embeddingFn 也无 profileId，而且两个 MemoryEmbeddingStore 实例指向同一个 .asd/context/memory_embeddings.json。bootstrap 记忆每次以新 id 重建，sidecar 中旧 id 的向量从不清理（MemoryEmbeddingStore 单元需确认是否有修剪）。是否在固化后接线 embedAllMemories 属于宿主改动（cross-repo），需用户决定。",
+    "MemoryStore 是 Core MemoryRepository 之外的第二套 semantic_memories 读写实现（文件头已登记为 RC6 SD-4 待决），本单元结论不建议搬迁，但 F1/F2/F5 的修复若 SD-4 决定下沉 Core，需要同步到 Core 侧仓储。",
+    "MemoryConsolidator.consolidate 在自身事务中调用 store.compact()，compact 内部再开 db.transaction（better-sqlite3 嵌套为 savepoint），行为正确；但 EpisodicConsolidator 在 clearPrevious=false 时还会在事务外单独再 compact 一次，维护逻辑分散在三个文件（EpisodicConsolidator、MemoryConsolidator、MemoryStore），compact/enforceCapacity 的调用时机应集中在 MemoryConsolidator。",
+    "MemoryCoordinator 的 persistent 读写路径（buildMemoryPrompt/buildStaticMemoryPrompt/extractFromConversation）在 src 与宿主中都没有调用方，所以 MemoryRetriever 的无 query 分支与 append 去重目前只被测试覆盖；F4 与 F1 中 append 的场景属于'下一个调用方会踩'的契约漂移，生产主路径上 F1 通过 consolidate 可达。",
+    "MemoryCoordinator 依赖字符串 code 'MEMORY_STORE_WRITE_FAILED' 识别存储写失败，而不是 instanceof MemoryStoreWriteError；F5 扩展 update 包装后，协调器无需改动即可正确归类。"
+  ]
+}

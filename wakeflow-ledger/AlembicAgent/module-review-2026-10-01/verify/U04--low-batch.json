@@ -1,0 +1,84 @@
+{
+  "verdicts": [
+    {
+      "findingId": "U04-F3",
+      "verdict": "confirmed",
+      "reasoning": "ParameterGuard.ts:145-153 确实以 model.reasoning.mode==='thinking' 这一静态属性判定；全仓 src/ai/registry/models/*.ts 无 disabledWhen 声明（仅 test/ai-provider.test.ts:53 夹具），生产中为死分支。DeepSeekTransport.ts:79-84 按 hasTools 逐请求切换 thinking，Claude 也是逐请求开启，静态判定语义与真实行为不符，一旦有人声明即会误过滤全部 toolChoice。当前无错误结果，属死代码/契约漂移。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "在有真实模型需要前删除 #guardToolChoice 中的 disabledWhen 分支，并删除 ParameterRule.disabledWhen 字段（类型面变化，运行时绑定不变，提交前跑 lint:public-api 与 typecheck），同步更新 test/ai-provider.test.ts 夹具；若要保留，则至少注释写明仅按静态模式判断，或改为接收请求级 thinking 状态（与 U04-F6 一并设计）。",
+      "behaviorChange": "none"
+    },
+    {
+      "findingId": "U04-F4",
+      "verdict": "confirmed",
+      "reasoning": "LLMGateway.ts:137-142 调用 guard 只传 temperature/maxTokens/toolChoice/reasoningEffort；GatewayRequest（:52-70）与 TransportRequest（LLMTransport.ts:197-212）均无 topP/topK，transport 无消费点；宿主 ../Alembic/lib 仅 handler-runtime.ts:254 有无关的 topK 字段。claude.ts:28-29 的 topP/topK 声明从未生效，只有测试覆盖这些分支。ParameterGuard 经 src/ai/index.ts 公开，但私有静态方法不是运行时绑定。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "删除 #guardTopP/#guardTopK 与 GuardedParams.topP/topK，保留 ParameterConstraints 中的数据声明（或一并评估）；同步调整 test/ai-provider.test.ts:223-264 的用例。GuardedParams 字段删除属于类型面，需跑 lint:public-api 确认运行时绑定不变。若要真实支持则须接通 GatewayRequest→TransportRequest→sdkCallOptions，目前无调用方，不推荐。",
+      "behaviorChange": "none"
+    },
+    {
+      "findingId": "U04-F5",
+      "verdict": "confirmed",
+      "reasoning": "ParameterGuard.ts:154 与 :175 以 as string 直接透传，未做运行时类型校验，而数值参数经 finiteNumericParam 严格校验，两者不一致。LLMGateway 与 ParameterGuard 都是公开类（@alembic/agent/ai），JS 调用方可传非字符串；sdkProtocol.ts:39-44 会把非 auto/none/required 的值构造成 toolName，结果是厂商请求错误，可能进入重试/熔断，而不是在网关前以 LLM_INVALID_REQUEST 失败。违反“外部输入先校验”的仓库规则。TS 类型已是 string，仓内调用方不触发，故仍为 low。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "在 #guardToolChoice/#guardReasoningEffort 中对 typeof value !== 'string' 或空白字符串抛 code='LLM_INVALID_REQUEST' 的 Error（复用 invalidNumericParam 模式，不带原值），并补一条单测；公开类型不变，只有原本非法的输入更早失败。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U04-F6",
+      "verdict": "confirmed",
+      "reasoning": "头注释 :5-7 称已替代 DeepSeekProvider 的 v4 tool_choice 判断，但 DeepSeekTransport.ts:18/:69-70 仍用自有 V4_PATTERN 丢弃 toolChoice，并在 V4+tools 时丢弃 temperature，而 deepseek.ts 注册表对 V4 声明 temperature allowed:true；ModelQuirks.ts:40 另有 V4_NAME_RE。三处 V4 身份判断且 temperature 丢弃不进入 guard 的 filtered 审计与 Gateway 日志。transport 的 toolChoice 丢弃与注册表一致（重复），temperature 丢弃仅在 transport。属文档漂移+重复，当前无错误结果。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "本轮先修正 ParameterGuard 头注释，如实写明 DeepSeekTransport 仍持有按请求的 thinking 相关调整（toolChoice/temperature/maxTokens 下限），并给 transport 的 temperature 丢弃补一条 debug 诊断。中期把 V4 判定改为读取注册表 reasoning.mode、把“thinking+tools 禁 temperature”迁为请求级约束，需与 U04-F3 一并设计；ModelQuirks 的名字回退正则是为未注册 ref 保留的旧行为，收敛前需确认。",
+      "behaviorChange": "none"
+    },
+    {
+      "findingId": "U04-F7",
+      "verdict": "confirmed",
+      "reasoning": "五个 Provider 的 supportsNativeToolCalling getter 都返回 true，rg 在 src/agent、../Alembic/lib、../Alembic/bin、../AlembicCore/src 中零读取；OpenAiProvider.ts:37 注释“AgentRuntime 据此跳过文本正则解析”与事实不符，基类注释“子类（如 GoogleGeminiProvider）覆盖返回 true”也已过时。文本工具兼容由 DeepSeekTransport/ModelQuirks 决定。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "本轮只把各 Provider 与 AiProvider.ts:165-168 的注释改为事实：没有运行时消费者，仅作为公开能力标记保留。是否删除 getter 取决于待定决定②（公开面收窄），属 public-api 变更，不擅自处理。",
+      "behaviorChange": "none"
+    },
+    {
+      "findingId": "U04-F8",
+      "verdict": "confirmed",
+      "reasoning": "GoogleGeminiProvider.ts:13 称 GoogleTransport 补 'models/' 前缀并兜底默认，实际 GoogleTransport.ts:23 是 replace(/^models\\//,'') 去前缀，默认值来自 configuration.ts EMBEDDING_MODELS；:6 与 ClaudeProvider.ts:6-7 仍描述手写协议拼装与同角色消息合并，而 transport 已交给 @ai-sdk。注释与实现相反，会误导排障。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "统一改写五个 Provider 头注释：身份/配置/默认值由本类持有，wire 协议由对应 @ai-sdk provider 经 *Transport 维护，重试/熔断/并发在 LLMGateway；Gemini 一行改为“embedModel 默认值由 configuration 解析，GoogleTransport 去掉可选的 'models/' 前缀”。纯注释修改。",
+      "behaviorChange": "none"
+    },
+    {
+      "findingId": "U04-F9",
+      "verdict": "confirmed",
+      "reasoning": "package.json exports 只有 15 个子路径，无 providers 深路径；#ai/* 是包内 imports，外部不可用；src/ai/index.ts 只按名导出 Provider 类，不转出 normalizeOllamaBaseUrl，也不转出 default。normalizeOllamaBaseUrl 的再导出只被 test/ai-configuration.test.ts:15 使用，OpenAiProvider 的 default export 仓内无 default 导入，宿主零命中。所谓“兼容公开入口”在包外不可达。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "删除 OllamaProvider.ts:25-26 的再导出（测试改为从 ../src/ai/configuration.js 导入）与 OpenAiProvider.ts:67 的 default export；同类的 AiProvider.ts:573、AiFactory.ts:183 default export 也经 export * 不可达，可一并评估。提交前跑 lint:public-api 确认 config/agent-public-api-signatures.json 绑定不变。",
+      "behaviorChange": "none"
+    },
+    {
+      "findingId": "U04-F10",
+      "verdict": "confirmed",
+      "reasoning": "ClaudeProvider.embed（:63-66）直接返回 []，无任何日志；可达路径为 AiFactory.createEmbedProvider 在 ALEMBIC_EMBED_PROVIDER=claude 时构造 ClaudeProvider。宿主与 Core 均未在调用 embed 前读取 supportsEmbedding（rg 零命中），因此上层只能看到空结果。前轮已确认 [] 为有意兼容结果，本条只针对缺诊断，违反“降级必须有诊断”的规则。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "保留 [] 返回与预取消检查，在返回前用 this._log('warn', '[claude] embedding_unsupported; returning empty result for upper-layer degrade') 记录，可每实例只记一次以免刷屏；补一条断言日志的单测。不改变返回值与公开面。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U04-F11",
+      "verdict": "confirmed",
+      "reasoning": "DeepSeekProvider 未覆盖 supportsEmbedding，继承基类 true；注册表 deepseek.ts 为 embedding:false。但 DeepSeekTransport.embed 会真实调用可配置的兼容 /embeddings 端点，前轮审阅（R02）明确决定保留该兼容路径且不改变 embedding 策略；ProviderInfo.supportsEmbedding 在宿主与 Core 中零读取。因此事实成立，但仅是语义漂移，没有当前错误结果；改变取值属于待定决定③范围。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "本轮只在 DeepSeekProvider 加注释：true 表示会调用已配置的兼容 embedding 端点，不代表官方支持，并与注册表 embedding:false 的语义区别写明。是否改为按显式配置返回取值，会改变 ProviderInfo.supportsEmbedding 投影，依赖待定决定③（单宿主假设与旧宿主兼容），不擅自处理。",
+      "behaviorChange": "none"
+    },
+    {
+      "findingId": "U04-F12",
+      "verdict": "confirmed",
+      "reasoning": "apiKey 与 _fallbackFrom 在 AiProviderManager 与 ProviderUsageTracker 中确实无读取（_fallbackFrom 只在 AiFactory.ts:140 写到具体 AiProvider 上），属于多余的端口字段。但 isMock 部分需修正：宿主 ../Alembic/lib/injection/AiRuntimeStatus.ts:39 读取 manager?.isMock，仓内 AgentTaskHandlers.ts:138-139 读取 _aiProviderManager.isMock，AiProviderManager.isReady 也依赖它；虽然 AiModule.ts:98 与 ServiceContainer.ts:178 让生产中恒为 false，但它是被消费的防御性 getter，删除需要改宿主，属 cross-repo。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "只登记：从 ManagedAiProvider 删除 apiKey、_fallbackFrom 属类型面 public-api 变更，依赖待定决定②；isMock 被宿主 AiRuntimeStatus 与仓内 AgentTaskHandlers 读取，不应在本仓单方面删除，若要删除需随决定③与宿主同步修改。",
+      "behaviorChange": "public-api"
+    }
+  ]
+}

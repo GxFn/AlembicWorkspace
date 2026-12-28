@@ -1,0 +1,231 @@
+{
+  "region": "R14",
+  "status": "complete",
+  "baseHead": "5ba9612b2c9334af2948ee6a62e0907ea03f2272",
+  "validatedCommit": "819f71a937c86ea2515dbdc6216a5a0336e96001",
+  "scope": "Direct user-authorized Agent main maintenance; no branch/worktree/push, neighbor writes, controller state or dispatch.",
+  "files": [
+    {
+      "path": "src/agent/runtime/AgentRuntime.ts",
+      "role": "每loop按原顺序合并能力/额外工具；仅消费已验证动作声明，不承担新的宿主工厂职责。",
+      "reviewedSha256": "aecd1321c7f77bebb49382800d32a0864ebbb9ac6d5d4cb56a3f8dd81047d025",
+      "lines": 2532
+    },
+    {
+      "path": "src/tools/kernel/toolSelection.ts",
+      "role": "动作声明快照与选择/求交/准入共用；明确枚举声明和自有键读取，保留空项及键枚举性。",
+      "reviewedSha256": "237dfd7f46f41f5ec6d2939006504cf1d6e9a969e53a041677c395ad0f34dc8b",
+      "lines": 151
+    },
+    {
+      "path": "src/tools/catalog/schemaQuery.ts",
+      "role": "现代结果复用kernel动作快照，保留schema结果读取与legacy投影合同。",
+      "reviewedSha256": "99632013860849902c026819cdd6b07a4b8f7a2c5c0049d50baba48c7afdeac8",
+      "lines": 286
+    },
+    {
+      "path": "src/tools/runtime/selection.ts",
+      "role": "每次读取并验证宿主动作与三层参数限制，构造不可变registry view；保留可访问的继承/隐藏限制。",
+      "reviewedSha256": "c16a1147f2fa80ca459175776b7f53dd5eb72505ef2311839dd41b366334b01c",
+      "lines": 228
+    },
+    {
+      "path": "src/tools/runtime/router.ts",
+      "role": "当前capability/stage/host准入消费同次声明；保留获得slot后的实时重新检查。",
+      "reviewedSha256": "a2acc904d4188c319d9b085fd3f9cab7622fde5e5a54667d5ed3e5f69bbd331c",
+      "lines": 456
+    },
+    {
+      "path": "src/tools/runtime/adapter/RuntimeCapabilityCatalog.ts",
+      "role": "schema及有效动作集合消费同一宿主约束快照，旧入口保持包装。",
+      "reviewedSha256": "a56b4b20a0c749f385272689f285a2eadb3654ee46e6e1729d1e717e105792e1",
+      "lines": 137
+    }
+  ],
+  "findings": [
+    {
+      "id": "R14-DECLARATION-REREAD",
+      "priority": "P2",
+      "status": "resolved",
+      "before": "Capability maps and action/list members were validated then reread; [] could become wildcard and read could become write before real host dispatch. Shared query selection, permission check and intersection had the same repeated-read gap.",
+      "after": "One internal kernel snapshot captures and validates observed values; collection retains original union/order/extra-tool semantics, and decisions consume captured declarations."
+    },
+    {
+      "id": "R14-AVAILABILITY-REREAD",
+      "priority": "P2",
+      "status": "resolved",
+      "before": "Availability validation and consumption read actions or parameter enums separately; a first denied [] declaration could later permit actual injected sessionStore.save.",
+      "after": "readToolAvailability returns a validated local action/parameter declaration, reused by view/router/catalog. Each explain and post-slot attempt still obtains current permission state."
+    }
+  ],
+  "architecture": {
+    "sharedRules": "Reuse existing kernel/toolSelection.ts for captured complete action declarations; remove duplicate modern-result copy logic and unused internal isToolActionAllowlist predicate. Replace internal error-only toolAvailabilityError with a reader consumed by all existing users.",
+    "noNewLayer": "No new source/test file or public barrel export. Compiler remains profile compilation, Builder owns construction, Runtime owns per-loop resolution/union; factory framework not introduced.",
+    "ordering": "Capability union retains initial empty slots, wildcard dominance and original insertion order; additionalToolsOverride remains additive even for [].",
+    "instanceOwnership": "Loaded/supplied Capability instances remain identical. Registry fallback missing Builder opts was reviewed, but no actual harmed consumer was found; no speculative change."
+  },
+  "compatibilityRepair": {
+    "introducedRegression": "The first own-enumerable-only snapshot dropped hidden sparse action constraints and inherited/non-enumerable tool/action parameter restrictions, causing previously blocked controlled writes to reach the host.",
+    "resolution": "Explicit enumerable/own key modes preserve each consumer contract and property enumerability. Parameter tool/action layers retain accessible data fields; the leaf keeps own enumerable parameter names.",
+    "evidence": "Five real Adapter→Router→memory.save denial cases RED→GREEN plus252/840/22 static controls with zero differences.",
+    "limits": "Generic metadata is not cloned into a new resource model; unavailable remains a deferred observation, not an authorization input."
+  },
+  "testConsolidation": {
+    "fileCountBefore": 68,
+    "fileCountAfter": 68,
+    "owners": [
+      "test/tool-schema-projection.test.ts",
+      "test/tool-availability.test.ts"
+    ],
+    "newCases": 15,
+    "approach": "Existing Runtime/schema and host-admission fixtures extended with small parameter matrices; no duplicate probe files promoted into the formal suite.",
+    "unchanged": "No previous assertion removal, validation-floor shrink, timeout relaxation or protected public/V1 retirement."
+  },
+  "retirementEvidence": {
+    "removedInternalSymbols": [
+      "isToolActionAllowlist",
+      "toolAvailabilityError"
+    ],
+    "reason": "Callers now consume validated snapshots rather than separately checking and rereading inputs.",
+    "consumerScan": "No references in current src/test or read-only Main/Plugin lib; actual package15/451 signature and strict consumer checks pass.",
+    "boundary": "No public facade, legacy tool method or adapter removed."
+  },
+  "intermediateEvidence": [
+    "Original scoped input probe fixed-baseline14RED/4controls and14 ordinary union controls; an initial old-kernel/current-query fixture mix was corrected and not counted as a product defect.",
+    "Own-enumerable-only compatibility regression was detected independently, fixed before source freeze, and its failing logs retained.",
+    "Final changed source hashes matched both independent reviewers and the final check snapshot."
+  ],
+  "sourceReviewCompletion": {
+    "currentSourceFiles": 281,
+    "fullyReviewed": 281,
+    "partial": 0,
+    "queued": 0,
+    "meaning": "Existing full reviews retained by exact hashes; all six changed file scopes reread and independently checked."
+  },
+  "finalVerification": {
+    "region": "R14",
+    "baseHead": "5ba9612b2c9334af2948ee6a62e0907ea03f2272",
+    "validatedCommit": "819f71a937c86ea2515dbdc6216a5a0336e96001",
+    "branch": "main",
+    "command": "npm run check",
+    "exitCode": 0,
+    "testFiles": 68,
+    "passedTests": 2035,
+    "baselineTests": 2020,
+    "netTestIncrease": 15,
+    "lintWarnings": 17,
+    "publicExports": 15,
+    "publicBindings": 451,
+    "frozenFileCount": 410,
+    "agentInputsMatchCommittedFiles": true,
+    "workingTreeClean": true,
+    "pushed": false,
+    "coreSourceFirst": true,
+    "node": "22.23.2",
+    "log": "full-check.log",
+    "logSha256": "8a595f087dda253e91f6c3083f7e7ee1ac22e3593643fb8493dff0cf71548def",
+    "readOnlyDependenciesBefore": {
+      "AlembicCore": {
+        "head": "991b1f673c1e5b8f8dc1c9d7891174c549855005",
+        "status": "M resources/codegraph/frozen-io.mjs\n M resources/codegraph/project-analysis.mjs\n M resources/codegraph/worker.mjs\n M src/infrastructure/analysis/CodeGraphProcess.ts\n M src/infrastructure/analysis/CodeGraphProjectContract.ts\n M src/service/code-analysis/CapturedCodeGraphCalls.ts\n M src/service/code-analysis/withCodeGraphAnalysis.ts\n M test/CodeGraphProjectContext.test.ts\n?? resources/codegraph/input-bridge.mjs\n?? src/infrastructure/analysis/CodeGraphInputChannel.ts",
+        "dirtyHashes": {
+          "resources/codegraph/project-analysis.mjs": "76f195e7e0370f67f6c343ce8c4e6fca5627a4805f07bfe1ac3170c0dae69463",
+          "src/infrastructure/analysis/CodeGraphProcess.ts": "f9706e66dafd2d5bd01c6b852cd7fe2650cf79b8b0455b4bd5be95599546675f",
+          "src/service/code-analysis/withCodeGraphAnalysis.ts": "720bc75847a92519d2a5ced8ae64bc7e0ec5f1ff61398ec884797cbc54e1792d",
+          "test/CodeGraphProjectContext.test.ts": "b385f9545a111c08080e466949b99228b3c1787654718b4e2dd62701f7089aa5",
+          "src/infrastructure/analysis/CodeGraphProjectContract.ts": "02ae5967ca83db0d3ed74578e808abaf7a594687674d1a0c0a3b8b4895a6f712",
+          "resources/codegraph/worker.mjs": "32af8e26d2dce824c1b7c12bb976a503d2c66e1f3a0926c0cb90e5fe23671346",
+          "src/infrastructure/analysis/CodeGraphInputChannel.ts": "88256ceabf11830e203c74a458411d8cf6833a92a41cf116aa0b4dce8785955d",
+          "resources/codegraph/frozen-io.mjs": "e96f005df0ceb8efa8487f0bb839cec890088f4ec58b16901304a66d54917d4c",
+          "resources/codegraph/input-bridge.mjs": "651610b4319b57ff5af5c14b66fbb92562f530e056eba6901820663c25fd6f0e",
+          "src/service/code-analysis/CapturedCodeGraphCalls.ts": "284d9fddd3686172b1b2369de9c57405443d22b7e08bd79622d59c57cda5d28f"
+        }
+      },
+      "Alembic": {
+        "head": "25a3d524b4d572417da60ec7e6e42094063cb1b5",
+        "status": "",
+        "dirtyHashes": {}
+      }
+    },
+    "readOnlyDependenciesAfter": {
+      "AlembicCore": {
+        "head": "991b1f673c1e5b8f8dc1c9d7891174c549855005",
+        "status": "M resources/codegraph/frozen-io.mjs\n M resources/codegraph/project-analysis.mjs\n M resources/codegraph/worker.mjs\n M src/infrastructure/analysis/CodeGraphProcess.ts\n M src/infrastructure/analysis/CodeGraphProjectContract.ts\n M src/service/code-analysis/CapturedCodeGraphCalls.ts\n M src/service/code-analysis/withCodeGraphAnalysis.ts\n M test/CodeGraphProjectContext.test.ts\n?? resources/codegraph/input-bridge.mjs\n?? src/infrastructure/analysis/CodeGraphInputChannel.ts",
+        "dirtyHashes": {
+          "resources/codegraph/input-bridge.mjs": "651610b4319b57ff5af5c14b66fbb92562f530e056eba6901820663c25fd6f0e",
+          "src/service/code-analysis/withCodeGraphAnalysis.ts": "720bc75847a92519d2a5ced8ae64bc7e0ec5f1ff61398ec884797cbc54e1792d",
+          "test/CodeGraphProjectContext.test.ts": "b385f9545a111c08080e466949b99228b3c1787654718b4e2dd62701f7089aa5",
+          "src/infrastructure/analysis/CodeGraphProcess.ts": "f9706e66dafd2d5bd01c6b852cd7fe2650cf79b8b0455b4bd5be95599546675f",
+          "src/service/code-analysis/CapturedCodeGraphCalls.ts": "284d9fddd3686172b1b2369de9c57405443d22b7e08bd79622d59c57cda5d28f",
+          "src/infrastructure/analysis/CodeGraphProjectContract.ts": "02ae5967ca83db0d3ed74578e808abaf7a594687674d1a0c0a3b8b4895a6f712",
+          "resources/codegraph/worker.mjs": "32af8e26d2dce824c1b7c12bb976a503d2c66e1f3a0926c0cb90e5fe23671346",
+          "resources/codegraph/project-analysis.mjs": "76f195e7e0370f67f6c343ce8c4e6fca5627a4805f07bfe1ac3170c0dae69463",
+          "src/infrastructure/analysis/CodeGraphInputChannel.ts": "88256ceabf11830e203c74a458411d8cf6833a92a41cf116aa0b4dce8785955d",
+          "resources/codegraph/frozen-io.mjs": "e96f005df0ceb8efa8487f0bb839cec890088f4ec58b16901304a66d54917d4c"
+        }
+      },
+      "Alembic": {
+        "head": "25a3d524b4d572417da60ec7e6e42094063cb1b5",
+        "status": "",
+        "dirtyHashes": {}
+      }
+    },
+    "dependencyStatesUnchangedDuringFullCheck": true,
+    "postCommitDependencies": {
+      "AlembicCore": {
+        "head": "991b1f673c1e5b8f8dc1c9d7891174c549855005",
+        "status": "M resources/codegraph/frozen-io.mjs\n M resources/codegraph/project-analysis.mjs\n M resources/codegraph/worker.mjs\n M src/infrastructure/analysis/CodeGraphProcess.ts\n M src/infrastructure/analysis/CodeGraphProjectContract.ts\n M src/service/code-analysis/CapturedCodeGraphCalls.ts\n M src/service/code-analysis/withCodeGraphAnalysis.ts\n M test/CodeGraphProjectContext.test.ts\n?? resources/codegraph/input-bridge.mjs\n?? src/infrastructure/analysis/CodeGraphInputChannel.ts",
+        "dirtyHashes": {
+          "resources/codegraph/input-bridge.mjs": "651610b4319b57ff5af5c14b66fbb92562f530e056eba6901820663c25fd6f0e",
+          "resources/codegraph/project-analysis.mjs": "76f195e7e0370f67f6c343ce8c4e6fca5627a4805f07bfe1ac3170c0dae69463",
+          "src/service/code-analysis/CapturedCodeGraphCalls.ts": "0ac25ece4792607db7d6e68c5a649c0d364227d59aaa0f68db7b405d3651c4c9",
+          "resources/codegraph/worker.mjs": "32af8e26d2dce824c1b7c12bb976a503d2c66e1f3a0926c0cb90e5fe23671346",
+          "test/CodeGraphProjectContext.test.ts": "d47e5bef1623bf111789217b0ae086b94e03bd5f06912293e58f166110c5b0f2",
+          "src/infrastructure/analysis/CodeGraphInputChannel.ts": "88256ceabf11830e203c74a458411d8cf6833a92a41cf116aa0b4dce8785955d",
+          "src/service/code-analysis/withCodeGraphAnalysis.ts": "720bc75847a92519d2a5ced8ae64bc7e0ec5f1ff61398ec884797cbc54e1792d",
+          "src/infrastructure/analysis/CodeGraphProjectContract.ts": "02ae5967ca83db0d3ed74578e808abaf7a594687674d1a0c0a3b8b4895a6f712",
+          "resources/codegraph/frozen-io.mjs": "e96f005df0ceb8efa8487f0bb839cec890088f4ec58b16901304a66d54917d4c",
+          "src/infrastructure/analysis/CodeGraphProcess.ts": "f9706e66dafd2d5bd01c6b852cd7fe2650cf79b8b0455b4bd5be95599546675f"
+        }
+      },
+      "Alembic": {
+        "head": "25a3d524b4d572417da60ec7e6e42094063cb1b5",
+        "status": "",
+        "dirtyHashes": {}
+      }
+    },
+    "postCommitDependencyStatesUnchanged": false,
+    "strictConsumer": "passed against real linked Main/Core local-source workspace",
+    "guard": {
+      "files": 8,
+      "errors": 0,
+      "warnings": 15,
+      "round": 1,
+      "actualFindingsReturned": true
+    },
+    "targeted": {
+      "baseline": "3owners180passed",
+      "formalDeclarationRed": "4failed/64passed",
+      "availabilityRedAfterKernelRepair": "2failed/2passed with remaining owner cases filtered",
+      "formalGreen": "3owners195passed"
+    },
+    "independent": {
+      "inputContractFinalCases": 32,
+      "inputContractQueuedChecks": 4,
+      "assemblyFinalCases": 19,
+      "assemblyQueuedChecks": 3,
+      "ordinaryRuntimeConfigurations": 96,
+      "kernelStaticCombinations": 252,
+      "schemaQueryStaticCombinations": 840,
+      "availabilityStructures": 22,
+      "allStaticDifferences": 0
+    },
+    "limits": [
+      "No live model/API-key or deployed host verification.",
+      "Core had existing source/resource/test changes at start; identical hashes at check end are recorded, not a claim of a clean Core checkout or acceptance of its work.",
+      "Per-decision permission snapshots do not cache authorization across queue waits or separate requests.",
+      "Runtime/legacy/router complexity warnings remain; current-scope success does not mean whole-repository defect absence."
+    ]
+  },
+  "next": "Prioritize concrete host adapter/context-factory failure and cancellation call chains when continuing; do not keep creating layers merely to lower complexity warnings."
+}

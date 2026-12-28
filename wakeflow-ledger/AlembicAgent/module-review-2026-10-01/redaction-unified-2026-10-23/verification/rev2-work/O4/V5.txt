@@ -1,0 +1,61 @@
+### VERDICT
+[gap] HEAD 失败即关与级联位置进入样本期望；DA-02 口径（含位 32、机械判定范围、§8.1 默认恢复对骨架不可执行）
+[status] partial
+[evidence] 已修部分：设计 §8.1 第 1224 行新增 HEAD 产物分列，第 1231 行写明 DA-04 不适用默认恢复；§9.1 manifest 第 1402–1405 行与第 1426 行、§9.2 第 1445–1448 行把骨架、行级失败即关、级联分别记入 head-failclosed.jsonl、fc、cascade；DA-02（第 1252 行）的历史位改为 H、Ht、Hs（16/32/64），范围收窄到 `{ } ( ) [ ] ; , :` 与 `case`；新增 DA-04（第 1254 行）与 Q-22（第 1806 行）。
+仍未解决的部分：
+1）收窄只写在描述里，门禁没有执行。INV-01（第 957 行）和 §9.3 断言 1（第 1466 行）只检查 m；迁移计划第 203 行写明“fc、cascade 不进底线”。没有任何阻塞断言要求 DA-02 集合以外的 cascade 位置在新引擎里仍被遮住，或必须由用户逐条批准。segregated 条目（第 1511、1521 行）没有签名锁和 signatureSetDigest。A1-2（迁移计划第 183 行）允许“未知形态”只经总控审阅就提交。结果是用户批准或否决 DA-02，对门禁都没有任何影响。
+2）实测证明 cascade 不只含语法字符。我按 §9.2 第 3 步实现了推导模拟（<workspace>/AlembicAgent/tmp/verify-redesign/V5/sim.ts，U = v0–v3 exactHidden ∪ detectT1Spans ∪ T3 单趟区间，减 exemptPositions），在 secret-bearing 上下文（deploy/.env）下跑了 AlembicAgent 全部 286 个 src 文件（cascade4.ts）：4 个文件出现 cascade，共 96 个字符。其中语法字符 14 个，空白 10 个，其余 72 个，例如 `" view.nameTokens.some((token) ="`（evidenceFileClass.ts 第 296 行）、`"prompt.includes("`、`"secrets: "`、`"text:"`、`||`、`&&`、`/[`。也就是说约 75% 落在 DA-02 集合之外。DA-02 自己引用的例子 `"    case "` 也含 DA-02 集合未列出的空白。
+3）DA-02 用 8c 的 `Cookie: sid=api_key=token=…` 举例说明“其他级联位置”，但模拟显示该例的 cascade 为空：`token=secret=password=; x=1` 落在 U 内，进入了 m（cascade.ts 输出）。可见例子的归类没有经过验证。
+4）骨架样本的口径前后矛盾：§8.1 第 1224 行和 manifest 第 1403 行说整篇骨架记入 fc；第 1426、1446 行说只整体登记到 head-failclosed.jsonl，不写 fc。DA-04 的少遮范围是“只出现在 fc 字段的位置”，批准条目是 `field: fc`，因此覆盖不到它的主例：整篇骨架。
+[requiredFix] 1）给 fc、cascade 增加一层阻塞断言。新引擎中可见的 cascade 或 fc 位置只能是以下两种之一，否则记为违例：(a) 落在 DA-02 封闭集合内（如需要，显式加入空白），且对应已批准条目和闭包锁签名；(b) 有逐样本的用户批准条目。也可以改为把 cascade 位置以独立位写进 m，把 DA-02 当作 not-produced 条目走闭包锁。
+2）A1-2 中的未知形态改为交 G1，由用户确认，而不是只经总控审阅。
+3）统一整篇骨架的落点：要么写入 fc，要么让 DA-04 的范围和批准条目显式包含 head-failclosed.jsonl。
+4）DA-02 的示例改用实测得到的 cascade 内容，并在差异报告中按“语法字符、空白、其他”分别计数。
+### VERDICT
+[gap] DB-12 词典单源的泄漏面分析（processEvents、PCV 子串键规则被改成后缀判定）
+[status] fixed
+[evidence] 设计 §3.5.1 第 523–524 行新增 `metadataSubstrings: ['apikey','api_key','api-key','token','secret','password','authorization','credential','passwd','passphrase']`。§3.5.8 第 655–663 行与 §2.5 第 377–379 行规定两处都调用 `isSensitiveKeyName(key,'metadata')`，即子串匹配，并保留 `isSafeNumericTokenMetric`。第 1278 行撤回 DB-12，Q-15（第 1798 行）与迁移计划 RU-12 第 508 行一致。
+对照现行代码：processEvents.ts:553、563-564 与 PcvNodeEvidenceRecorder.ts:2352、2569-2570 的规则都是 `/api[_-]?key|token|secret|password|authorization|credential/i`。用 node 逐例比对：secretValue、apiKeyValue、passwordPlain、tokenString、client_secret_value、authorizationHeader、credentials、maxTokens、tokenBudget 在现行规则与元数据模式下都判为敏感；只有 passwd、passphrase、PASSWD 是新增命中，属于多遮方向。不带 u 标志的 `/i` 只匹配 ASCII 大小写变体，所以按小写子串实现时只会更宽，不会更窄。credential 在元数据模式里无条件命中，不依赖 Q-13。
+[requiredFix] 缺口本身无需再修。建议守护测试（第 1574 行、RU-12 C8）把审查列出的 6 个键，以及 credentials、maxTokens、tokenBudget、inputTokens（数字值）作为显式用例写入，不要只靠 1,000 个随机键名，因为随机键名几乎不会命中这些子串。§8.6 的表述错误见 newIssues。
+### VERDICT
+[gap] DA-01 未获批时的默认行为（Bearer/Basic 被遮成 [redacted]；DA-01 历史位只对 Token/Digest 成立）
+[status] partial
+[evidence] 已修部分：§3.8.2 第 740 行把默认词表定为 `{Basic, Bearer}`（【总控裁定】），并要求后面跟凭据文法记号或完整标记核才放行。DA-01（第 1251 行）只管扩展词表。闭包锁断言（第 1531 行）和迁移计划 A6-1（第 341 行）要求“默认词表释放的 m 位置为零”；K12 断言 `Authorization: Bearer x` 中 `Bearer` 可见。实测（tmp/verify-redesign/V5/da01b.ts）：在 `Authorization: Bearer|Basic SYNTH…` 中，v0、v1、v2、v3、H16、H32 都不遮方案词，与设计主张一致。
+未修部分：附录 D 第 13 条承诺“历史位逐词标注”，但第 740 行与 DA-01 行只把 Token、Digest 标为 v2、v3、H，把 ≥8 字符的词标为另有 v0、v1。实测中 NTLM、HOBA、Mutual、vapid、DPoP 同样被 v2、v3、H16、H32、H64 遮住（v0、v1 不遮），属于 DA-01 获批后的少遮，标注里却没有。另外，第 740 行称“四个历史版本与 HEAD 都不遮”，这一句在 Ht、Hs 上不成立：`authorization=Bearer x`、`AUTHORIZATION=Basic x`、`HTTP_AUTHORIZATION=Basic x` 在 H32 下被遮成 `authorization=[redacted]`，H64 下所有形态的方案词都被遮。目前之所以安全，只是因为来源层是硬区间（§3.6 第 667 行）、放行只扣软区间，正文没有说明这个前提。
+[requiredFix] 1）DA-01 逐词补全历史位：Token、Digest、NTLM、HOBA、Mutual、vapid、DPoP 为 v2、v3、H、Ht、Hs；≥8 字符的词另有 v0、v1。
+2）第 740 行改为：方案词在 v0–v3、H16 的冒号与等号形态下，以及 H32 的冒号形态下都不遮；H32 的等号形态和 H64 下由来源层硬区间遮住，默认放行不会释放这些位置。并明确 A6-1 在位 32、64 的样本上同样运行。
+### VERDICT
+[gap] 见证闸门子集（Q-12）与 DB-03 的交互（`sk-` 无左边界会让闸门拒绝整份文件）
+[status] fixed
+[evidence] §3.4.1 第 429 行 `fmt.openai-key` 一行新增“左边界（闸门）= 有”，第 443 行说明 `gateParams.leftBoundary = true` 独立于 DB-03。DB-03（第 1262 行）写明闸门参数无论如何带左边界；Q-12（第 1797 行）写入这一交互。归宿表第 777 行，迁移计划 RU-05 第 291 行、F8 第 313 行、RU-13 第 531 行，设计 RU-8 的 G4（三仓零命中复测）都已对齐。用 node 按设计参数（左右边界为非 `[A-Za-z0-9_-]`，`sk-` 后接 `[A-Za-z0-9_-]{12,}`）测试：`task-scheduler-module`、`risk-assessment-v2` 都不命中。
+[requiredFix] 原缺口无需再修。左边界之外仍有的误判见 newIssues。
+### NEW
+[area] DA-02/DA-04 未获批时的处理（INV-04 与 §8.1 矛盾）
+[severity] major
+[issue] INV-04(c) 说 DA-02、DA-03、DA-04“由历史门禁与批准表约束，未批准时由 retainsHistoryFor 补充规则恢复”。这与 §8.1 矛盾：§8.1 写明 DA-04 不适用默认恢复，未确认就停在批准步骤。同时，fc、cascade 已在推导时无条件移出 m，历史门禁根本约束不到它们。DA-02 是对多轮级联产物的“引擎不产出”项，也写不出可行的 retainsHistoryFor 规则。所以用户否决 DA-02 时，设计既没有可执行的默认处理，也不会有测试失败。
+[evidence] 设计第 962 行 INV-04(c)；第 1231 行（DA-04 不适用默认恢复）；第 957 行 INV-01（m 不含 fc、cascade）；迁移计划第 203 行；第 1252 行 DA-02 归为“引擎不产出”
+[suggestedFix] 在 INV-04(c) 中把 DA-02、DA-04 移出“默认恢复”通道，单列为 segregated 通道。写明 DA-02 被否决时的确定结果，例如停在 G1 并逐样本交用户，或把对应 cascade 位置写入 m，同时补上第一条 verdict 所说的阻塞断言。
+### NEW
+[area] HEAD 位分列顺序（§9.2 第 2 步先分 fc、骨架，第 3 步才算 U）
+[severity] minor
+[issue] 推导先把整篇骨架样本的 H 位整体移出，并把行级 unaligned 位置记入 fc，之后才用单趟并集 U 区分 m 和 cascade。这样一来，失败即关行或骨架样本上，HEAD 单趟规则（T1、T3）本来会遮的位置也一并退出底线。DA-04 的“必须仍遮”只列了 v0–v3 位与 G 区间。对位 64，T3 的“每个值都遮”没有 v0–v3 对应项，所以一旦 HEAD 在某个 secret-bearing 样本上走骨架，该样本上来源层的覆盖就完全不受门禁约束。
+[evidence] 设计第 1446–1448 行（步骤顺序与“剩余 HEAD 位置”）；第 1254 行 DA-04“必须仍遮”列；§3.6 第 667 行（来源层只在 terminal、secret-bearing 生效）
+[suggestedFix] 先计算 U，再分列：H∩U 的位置一律进入 m（对骨架样本，取 detectT1Spans 与 T3 在原文上的区间），只有 H∖U 中属于失败即关或级联的位置才进 fc、cascade。DA-04 的“必须仍遮”列同步加上“同一样本的 T1、T3 单趟区间”。
+### NEW
+[area] §8.6 对 processEvents 数字例外的描述
+[severity] minor
+[issue] §8.6 写“tokenBudget、maxTokens 等字符串值整值替换，数字值由 isSafeNumericTokenMetric 例外放出”，与现行代码不符。该例外只认 6 个精确键名，maxTokens、tokenBudget 的数字值现在也被替换成 '[redacted]'。PCV 一侧根本没有数字例外。把这一条交给用户确认，会误导用户以为预算类数字仍然可见。
+[evidence] 设计第 1353 行；processEvents.ts:567-574（`/^(inputTokens|outputTokens|totalTokens|reasoningTokens|cacheHitTokens|cacheWriteTokens)$/`）；node 实测：maxTokens、tokenBudget 的数字值被替换，inputTokens 的数字值放出
+[suggestedFix] 改写为：metadata 模式下含 token 子串的键，字符串值和数字值都整值替换，只有那 6 个计数键的数字值例外，与现行一致。
+### NEW
+[area] rel.auth-scheme 默认词表的凭据条件与占位写法
+[severity] minor
+[issue] 默认放行要求方案词后面跟“token68 或 auth-param 列表”记号。`Authorization: Bearer {{token}}`、`Authorization: Bearer <YOUR_API_TOKEN>` 这类文档常见写法里没有这样的凭据，按 MM-17“只有方案词时遮方案词”，`Bearer` 会被硬遮；而 v0–v3、H16、H32 都让它可见，这是新增误伤。MM-17 的代表例只有行尾这一种，误伤代价写的是“低”。另外 §3.8.2 写的是“token68”，HEAD 的凭据字符集还含 `$ : % @ ! *`；如果按严格的 token68 实现，`curl -H "Authorization: Bearer $GITHUB_TOKEN"` 中的 `Bearer` 也会被新遮。§3.4.3 删除纯引用占位跳过后，`$NAME`、`${NAME}` 被新遮这件事，§8.4 也没有列。
+[evidence] tmp/verify-redesign/V5/da01.ts、da01c.ts 实测：`Bearer {{token}}`、`Bearer <YOUR_API_TOKEN>`、`Bearer $GITHUB_TOKEN`、`Bearer ${TOKEN}`、`Basic $CREDS` 在 v0–H32 下全部原样；设计第 740 行（凭据条件）、第 459 行（删除纯引用占位跳过）、第 1329 行 MM-17；detectors.ts:1798-1810（凭据字符集）
+[suggestedFix] 把凭据条件写死为“与 hdr.authorization 的 credentialRun 同源”，包括 `$` 与 `${…}` 配平吸收。在 §8.4 MM-17 的代表例中加入 `{{token}}`、`<TOKEN>`。把“删除纯引用占位跳过”造成的新增遮蔽单列为一个 MM 条目，交用户知悉，并在 RU-10 用三仓语料实测其误伤。
+### NEW
+[area] 见证闸门 `sk-` 参数（Q-12 建议 OpenAI 进入闸门子集）
+[severity] minor
+[issue] 左边界只排除了 `sk-` 前面紧贴单词字符的情况。按设计参数（`[A-Za-z0-9_-]` 正文 ≥12，正文允许 `-`），以 `sk-` 开头的 kebab-case 标识符只要前面是非单词字符，仍会命中，进而让整份文件被拒绝见证。例如 SpinKit 的 CSS 类 `class="sk-fading-circle"`、`.sk-folding-cube`，以及模块路径 `./sk-chart-renderer`。现行闸门是有意不收 OpenAI 的。G4 只在三仓源码上复测，覆盖不到用户项目里的这类写法。第 440 行“单独的 `-` 也算边界”还可能让 `--sk-…` 形式的 CSS 变量也命中。
+[evidence] node 正则实测：`sk-fading-circle`、`sk-folding-cube`、`sk-chart-renderer` 都命中，`task-scheduler-module`、`risk-assessment-v2` 不命中；witnessGate.ts:468（“OpenAI 一类的 sk- key 不在设计列出的 T1 子集里（只拒绝高置信前缀）”，反例含 `sk-proj-…`）；设计第 429、440、443 行，Q-12 第 1797 行
+[suggestedFix] 给闸门单独设正文参数，例如要求至少 20 个字符且含数字，或只认 `sk-proj-`、`sk-svcacct-` 与旧式 48 位字母数字。也可以在 Q-12 中把 OpenAI 不进子集定为默认，并向用户说明这类误判。G4 的复测范围应加入含常见前端库的语料。

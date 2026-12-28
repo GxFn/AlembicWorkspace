@@ -1,0 +1,69 @@
+{
+  "layer": "L1-shared",
+  "decisions": [
+    {
+      "packageId": "L1-P2",
+      "title": "runOperation 期限超时携带 TimeoutError 原因",
+      "maxSeverity": "medium",
+      "behaviorChange": "visible",
+      "category": "correctness-visible",
+      "question": "运行/阶段期限到达时，正在执行的 terminal 与 code.search 工具回执 status 是否由 'aborted' 更正为 'timeout'（与运行层 runtime_timeout 一致）？",
+      "recommendation": "采纳：src/shared/operation.ts:57 超时分支改为 finish({ status: 'timeout' }, true, new DOMException('Operation deadline exceeded', 'TimeoutError'))，父取消仍原样透传父 reason；同一提交在 operation.ts 内部导出 isDeadlineAbort(signal)，供 terminal.ts:227-234、code.ts:298-302 复用（不进公开子路径），并按包内 RED 用例验证。",
+      "rationale": "已核实全仓 src 没有任何 TimeoutError 生产者（AgentExecutionTimeoutError 未设 name），terminal.ts:231 与 code.ts:299 却只按 reason.name==='TimeoutError' 判定超时，所以工具回执与运行层终态互相矛盾。宿主 ../Alembic/lib/http/utils/tool-envelope-response.ts 已分别把 'timeout' 映射 504、'aborted' 映射 499，Dashboard EvidenceStatus.ts 也已有 timeout 标签，ToolResultStatus 类型本身不变。",
+      "riskIfApproved": "期限场景下宿主看到的工具回执状态由 aborted 变为 timeout（HTTP 映射随之变化），如果有统计按 aborted 计数期限取消，数值会下降；实施时需 grep 确认不传 signal 的原始 fetch 拒绝（name=TimeoutError）不会被误判。",
+      "riskIfDeclined": "期限触发的工具结果继续被记为用户取消，模型和宿主看到与运行层 runtime_timeout 相矛盾的终态，超时问题的排查会被误导到取消链路。",
+      "dependsOn": "none",
+      "agentSideImplementableNow": true,
+      "agentSidePart": "只改 AlembicAgent：src/shared/operation.ts 超时分支传入 TimeoutError 原因并补简体中文注释；内部导出 isDeadlineAbort 供 terminal.ts、code.ts 复用；补 test/shared-ai-utils.test.ts（超时后 signal.reason.name==='TimeoutError'、父取消透传原 reason）与 test/runtime-terminal-safety.test.ts（经 runOperation 期限运行 terminal，断言 resultStatus==='timeout'）。ToolResultStatus 与公开导出不变。",
+      "otherRepoOwner": "none"
+    },
+    {
+      "packageId": "L1-P5",
+      "title": "结构完整但含坏元素数组的回收策略",
+      "maxSeverity": "medium",
+      "behaviorChange": "visible",
+      "category": "product-policy",
+      "question": "模型返回结构完整（有闭合 ]）但某个元素格式错误的 JSON 数组时，extractJSON 是否保持现状，即回收坏元素之前的条目？",
+      "recommendation": "采纳选项 1（保持部分回收，不改返回语义）：依靠已提交的 1bb2b21 诊断（reason=malformed_complete、recoveredItems、droppedChars）定位降级，本包不再改 extractJSON 解析策略，直接关闭。不采纳选项 2（返回 null）和选项 3（跳过坏元素，回收其后的条目）。",
+      "rationale": "数组调用方（AiProvider.chatWithStructuredOutput、LLMGateway.chatStructured、Guard 建议）消费的是彼此独立的条目，返回 null 会经 `|| []` 把已经正确的条目一并丢掉。坏元素多数是未转义引号，边界本身不可靠，跳过坏元素再向后扫描可能错位拼出伪条目，比丢掉尾部更危险。",
+      "riskIfApproved": "调用方从返回值上仍无法感知结果不完整，只能靠 warn 日志发现；坏元素之后的有效条目继续被丢弃。",
+      "riskIfDeclined": "若改用选项 2，只要有一个坏条目，Guard 修复建议等就整体变空；若改用选项 3，需要新增宽容的元素扫描器，可能把坏元素片段误解析为条目，还要同步修改 test/structured-output-validation.test.ts 等用例。",
+      "dependsOn": "none",
+      "agentSideImplementableNow": false,
+      "agentSidePart": "推荐方案不需要改代码；诊断部分（L1-P3，提交 1bb2b21）已在仓内落地。",
+      "otherRepoOwner": "none"
+    },
+    {
+      "packageId": "L1-P7",
+      "title": "项目根约束以 realpath 为权威（修正 symlink 根误拒）",
+      "maxSeverity": "low",
+      "behaviorChange": "visible",
+      "category": "correctness-visible",
+      "question": "是否按以下方案修正 symlink 项目根下的误拒：词法预检查改为“落在 lexicalRoot 或 realpath(root) 任一之内即通过”，realRoot 包含检查仍是唯一放行权威，terminal 的重复词法检查改为委托 resolveProjectPath？",
+      "recommendation": "采纳收紧版方案：resolveProjectPath 的词法预检查同时接受 lexicalRoot 和 realpath(root) 两个根（不整体删除词法检查），之后照旧以 realRoot 包含检查为权威；terminal.ts resolveTerminalCwd 删除 :335-338 的重复词法检查，直接委托 resolveProjectPath，错误文本保持 'cwd must be within project root'。",
+      "rationale": "已核实 projectPath.ts:13-15 只按词法根预检查，成功时却返回 realpath 后的 absolute；terminal.ts:340 返回的 realpath cwd 被模型回传后，会被 :335-338 判为越界。macOS 的 /var→/private/var、/tmp→/private/tmp 下必现。双根预检查同样能修复误拒，又不会像完全删除词法检查那样放行“根外 symlink 指向根内”的绕行路径，放宽的范围更小。",
+      "riskIfApproved": "放宽的是前置检查，如果 allowMissing 分支写错，可能让词法越界但文件缺失的路径通过；需要用 ../ 越界、指向根外的有效 symlink、悬空 symlink 三类回归用例守住。",
+      "riskIfDeclined": "symlink 根（包括 macOS 临时目录）下，工具会反复拒绝自身返回的 cwd 和真实绝对路径，模型陷入重试，浪费轮次与预算。",
+      "dependsOn": "none",
+      "agentSideImplementableNow": true,
+      "agentSidePart": "只改 AlembicAgent：src/shared/projectPath.ts 改为双根词法预检查加 realRoot 权威检查；src/tools/runtime/handlers/terminal.ts 删除重复词法检查并委托；补 RED 用例（root=link→real 时传入 real 绝对路径成功；terminal 用返回的 realpath cwd 二次调用成功），以及越界、根外 symlink、悬空 symlink 的安全回归；保持 test/tool-runtime-contract.test.ts:1071-1160、test/runtime-terminal-safety.test.ts:257 为 GREEN。公开面不变。",
+      "otherRepoOwner": "none"
+    },
+    {
+      "packageId": "L1-P9",
+      "title": "SOUL.md 人格资源归属接线",
+      "maxSeverity": "medium",
+      "behaviorChange": "cross-repo",
+      "category": "cross-repo",
+      "question": "是否按方案 A 执行：SOUL.md 人格资源继续归宿主 ../Alembic 所有，由宿主经 AgentRuntimeBuilder 传入 soulPath，Agent 只负责透传与加载？",
+      "recommendation": "采纳方案 A：AlembicAgent 在 AgentRuntimeBuilder 的选项中新增可选字段 soulPath，并在 #getCapabilityOpts 透传给 Conversation；宿主 ../Alembic 在 AgentModule.ts:115 构造 AgentRuntimeBuilder 时传入宿主包根下的 SOUL.md 路径，并把 SOUL.md 加入宿主 package.json files，确保发布包可用。不采纳 B（迁入 Agent 包）和 C（删除）。",
+      "rationale": "SOUL.md 是 Alembic 产品人格，属于产品宿主，不属于通用 Agent runtime；宿主根还必须保留 SOUL.md 作为 Core isOwnDevRepo 的开发仓标记，所以方案 B 会产生两份内容副本。已核实 SOUL.md 只存在于 ../Alembic 根，宿主 package.json files 不含它，AgentModule.ts:115 也不传 soulPath，所以无论从源码运行还是用发布包，生产对话的人格段目前都缺失。",
+      "riskIfApproved": "需要两个仓库按顺序提交（Agent 先加可选字段，宿主再接线），AgentRuntimeBuilder 选项属于宿主可见类型的增量变更；宿主对话恢复人格段后，模型回复风格会变化。",
+      "riskIfDeclined": "生产中 Conversation 人格段继续永久缺失，只有 81b6ab8 加的诊断日志；Agent 侧保留一个默认指向不存在文件的死路径，且 PACKAGE_ROOT 在模块加载期求值，找不到包根时仍可能因为一个可选资源阻断 tools/runtime 导入。",
+      "dependsOn": "③",
+      "agentSideImplementableNow": true,
+      "agentSidePart": "不动公开面可先做：Conversation 不再在 import 期使用 PACKAGE_ROOT，改为在 loadSoulContent 内惰性调用 findAlembicPackageRoot 并捕获失败（记一条 warn 诊断后按缺失处理），使可选人格资源不再能在 import 期阻断 tools/runtime 导入链。缺失与读取失败的诊断已由 81b6ab8 落地。soulPath 透传字段属于公开类型增量，待用户确认后在同一个 Agent 提交中加入。",
+      "otherRepoOwner": "Alembic（宿主）：在 lib/injection/modules/AgentModule.ts 构造 AgentRuntimeBuilder 时传入 soulPath（宿主包根下的 SOUL.md），并把 SOUL.md 加入 package.json files；需由总控派发宿主窗口执行并做集成验证。"
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "verdicts": [
+    {
+      "findingId": "U27-F5",
+      "verdict": "confirmed",
+      "reasoning": "isPcvNodeEvidenceSummary（1038-1041）只检查 schemaVersion===1 和 nodeId 为字符串。createQualityGateEvidenceBase（683-688）在守卫通过后直接 cloneEvidence，而 cloneEvidence（1534-1588）会无保护地解引用 findingRefs.accepted、ledgerRefs、repair.evidencePaths、sourceRefs，对 groundingLedger、sourceRefDiagnostics、missingLinkReasons 却用了 `|| []`，兜底口径不一致。PcvNodeEvidenceProcessMetadata（AgentRuntime.ts:2389 写进事件元数据）也满足这个守卫，形状却不同，所以 P3 的 TypeError 成立。buildPcvQualityGateEvidence 从 runtime 子路径公开导出（已列入签名冻结文件）。当前唯一的生产来源是 gateEvaluators.ts:180，它拿到的 source 是上一阶段在进程内由 LoopContext.buildResult 生成的完整摘要，生产路径触发不到。因此这是公开导出函数上的契约漂移，保持低严重度。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "把 isPcvNodeEvidenceSummary 改为结构守卫：findingRefs.accepted 和 findingRefs.rejected、ledgerRefs、sourceRefs 必须是数组，repair（含 evidencePaths 数组）、correlation、stageIdentity 必须是对象。守卫不通过、但输入带有 pcvNodeEvidence 时，走 createFallbackQualityGateEvidence，并在 missingLinkReasons 中写入一条持久原因（例如 'invalid-source-pcv-evidence'），满足降级可观测。cloneEvidence 在 groundingEnforcement 缺失时补 'off'。增加一条单测：传入 buildPcvNodeEvidenceProcessMetadata 的产物，质量门应退回 fallback 而不是抛错。不改导出名和签名。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U27-F6",
+      "verdict": "confirmed",
+      "reasoning": "buildLedgerRefs（971-984）只在 createPcvNodeEvidence 里调用一次（第 310 行，即 LoopContext 构造时，LoopContext.ts:238）。全文件中 ledgerRefs 之后只做 clone 和去重，从不刷新，所以 LoopContext.buildResult（LoopContext.ts:281）返回的 stats 是循环开始时的快照，陈旧问题属实。safeCall（1658-1664）用裸 `catch {}` 吞掉异常且不留诊断，违反 catch (err: unknown) 规则，也违反降级必须可观测的规则。经 rg 确认，宿主 Alembic/lib 和 bin 都不读 ledgerRefs，所以影响仅限审计误读和仓库规则违规，低严重度。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "优先删除 ledgerRefs 中的 stats 快照，只保留 ref/kind/source。原因是宿主不读它，而且 ActiveContext 自身就是权威台账，这样改最简单，也不会再产生陈旧数据。如果要保留 stats，就在 buildPcvNodeEvidenceSummary 前由 LoopContext.buildResult 重新取一次 trace.getStats 再写回。safeCall 改为 `catch (err: unknown)`，失败时向 missingLinkReasons 写入 'observation-ledger-stats-unavailable'，或经现有诊断通道记一条警告。LLMInputAssembly.ts:440 也有一个同名 safeCall，需要一并检查。",
+      "behaviorChange": "visible"
+    },
+    {
+      "findingId": "U27-F7",
+      "verdict": "refuted",
+      "reasoning": "这个回退是有意设计：827 行注释写明“canonical stage identity 由上游编排方注入；Agent 只消费并贯穿，缺失时保留 fallback”。宿主 PcvStageNodeMap 有意只为 analyze、quality_gate、record_repair 三个 canonical PCV 节点建映射，produce 本来就不是 canonical 节点，所以 produce 阶段得到 'agent:produce:<scope>' 是预期结果，不算链断点。而且 'agent:' 前缀本身已经能区分回退 id 和宿主 canonical id，并非完全无法区分。按建议给每个未映射阶段加 'canonical-stage-node-unresolved' 原因，会让每次 produce 阶段的证据都带一条缺失链接。这条原因会经 gateEvaluators 的 pcvNodeEvidenceMissingLinks 元数据外露，等于在预期路径上制造噪声。另外，宿主 PcvObservabilityLinkage 用自己的 buildMissingLinkReasons，不依赖 Agent 的这个字段。不值得改。",
+      "adjustedSeverity": "none",
+      "fixGuidance": "不改。如果以后宿主把 produce 纳入 canonical 映射，或者需要区分身份来源，再由宿主或 Agent 协同决定是否增加 identitySource 字段。增加该字段属于公开类型增量，需要按公开面变更流程处理。",
+      "behaviorChange": "none"
+    }
+  ]
+}

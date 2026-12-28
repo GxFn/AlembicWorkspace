@@ -1,0 +1,251 @@
+{
+  "schemaVersion": 1,
+  "baseline": "84349ee50f666144f8048ae1481f2f418da6b2a2",
+  "scope": {
+    "repo": "AlembicAgent",
+    "branch": "main",
+    "sourceFiles": 7,
+    "sourceLines": 982,
+    "noProductEdits": true,
+    "noFormalTestEdits": true,
+    "noLedgerEdits": true,
+    "noNeighborWrites": true,
+    "noBuild": true,
+    "noFullcheck": true,
+    "noRealApiKeys": true
+  },
+  "files": [
+    {
+      "path": "src/agent/tasks/AgentTaskHandlers.ts",
+      "reviewed": true,
+      "reviewDepth": "全文+真实Main/Agent调用链+现有tests/隔离probe",
+      "baselineLines": 370,
+      "baselineSha256": "a182f3b90730b7b27dc7a6b9054702f1feb1ff3db27da7bda40ebabe7f34d48f",
+      "currentSha256": "a182f3b90730b7b27dc7a6b9054702f1feb1ff3db27da7bda40ebabe7f34d48f",
+      "role": "5个预定义HTTP任务流程：直接ToolRouter回执验证、可选AI建议、知识列表与关系run编排。",
+      "callers": [
+        "Alembic/lib/http/routes/ai.ts DAG_TASK_HANDLERS /agent/task",
+        "src/agent/tasks/index.ts"
+      ],
+      "findings": [],
+      "conclusion": "invokeTaskTool已拒绝partial/blocked/timeout/aborted并保留envelope cause；不扩展已退役工具名。"
+    },
+    {
+      "path": "src/agent/tasks/index.ts",
+      "reviewed": true,
+      "reviewDepth": "全文+真实Main/Agent调用链+现有tests/隔离probe",
+      "baselineLines": 16,
+      "baselineSha256": "b964829669af7dd8a603d5caf4dcb7fa1711a4fee33e10f3bfb242b84d8ccda8",
+      "currentSha256": "b964829669af7dd8a603d5caf4dcb7fa1711a4fee33e10f3bfb242b84d8ccda8",
+      "role": "任务类型和5个公开函数的稳定barrel。",
+      "callers": [
+        "tasks package facade",
+        "Alembic/lib/http/routes/ai.ts"
+      ],
+      "findings": [],
+      "conclusion": "保留公开名称/类型；没有运行时代码或重复逻辑需要拆层。"
+    },
+    {
+      "path": "src/agent/runs/evolution/EvolutionAgentRun.ts",
+      "reviewed": true,
+      "reviewDepth": "全文+真实Main/Agent调用链+现有tests/隔离probe",
+      "baselineLines": 138,
+      "baselineSha256": "82424e20275ed5e50379f7d73620c270a9207079f43328a349a53a8dfb352b7c",
+      "currentSha256": "82424e20275ed5e50379f7d73620c270a9207079f43328a349a53a8dfb352b7c",
+      "role": "组装evolution-audit profile请求、携带现有Recipe/scope/impact，确认每个输入ID有真实决策，投影审计计数。",
+      "callers": [
+        "Alembic/lib/recipe-pipeline/generate/incremental/IncrementalRescanWorkflow.ts",
+        "src/agent/runs/index.ts",
+        "src/agent/service/index.ts"
+      ],
+      "findings": [
+        "R08-RUN-4"
+      ],
+      "conclusion": "完成ID校验复用shared outcome；统计应同样覆盖确认的superseding submit，不能另立不同成功词汇。"
+    },
+    {
+      "path": "src/agent/runs/relation/RelationAgentRun.ts",
+      "reviewed": true,
+      "reviewDepth": "全文+真实Main/Agent调用链+现有tests/隔离probe",
+      "baselineLines": 96,
+      "baselineSha256": "c70b0a18cf179eaaa3336f7cca7ac34a8f75082d4c4c47ee5cdbe15c519ca22a",
+      "currentSha256": "c70b0a18cf179eaaa3336f7cca7ac34a8f75082d4c4c47ee5cdbe15c519ca22a",
+      "role": "关系发现profile调用及synthesize JSON结果投影/基本字段过滤。",
+      "callers": [
+        "Alembic/lib/http/routes/recipes.ts background discovery then KnowledgeGraphService writes",
+        "AgentTaskHandlers.taskDiscoverAllRelations",
+        "src/agent/runs/index.ts"
+      ],
+      "findings": [
+        "R08-RUN-3"
+      ],
+      "conclusion": "关键边界：LLM关系是未持久化建议，失败或取消运行不能对下游提供可写relations；保留原run cause供宿主诊断。"
+    },
+    {
+      "path": "src/agent/runs/scan/ScanAgentRun.ts",
+      "reviewed": true,
+      "reviewDepth": "全文+真实Main/Agent调用链+现有tests/隔离probe",
+      "baselineLines": 100,
+      "baselineSha256": "100b6b20bb640a9a035da2a53c0de891af541a961b5d3c6fa56a2e30efdddc4b",
+      "currentSha256": "100b6b20bb640a9a035da2a53c0de891af541a961b5d3c6fa56a2e30efdddc4b",
+      "role": "scan task选型、fileCache转换、SystemRunContextFactory接线、运行后委托投影。",
+      "callers": [
+        "Alembic/lib/cli/AiScanService.ts",
+        "Alembic/lib/service/module/ModuleService.ts",
+        "Alembic/lib/http/routes/ai.ts /summarize",
+        "Alembic/lib/http/routes/extract.ts"
+      ],
+      "findings": [],
+      "conclusion": "真实创建由AgentService+Core gateway完成，此层只装配；保持lang/source/context scope和现有public options，不重复实现执行循环。"
+    },
+    {
+      "path": "src/agent/runs/scan/ScanRunProjection.ts",
+      "reviewed": true,
+      "reviewDepth": "全文+真实Main/Agent调用链+现有tests/隔离probe",
+      "baselineLines": 167,
+      "baselineSha256": "a6598bcad3e8a8129924649f18070cc72cefa6f44becf9be04c341f075201f7d",
+      "currentSha256": "a6598bcad3e8a8129924649f18070cc72cefa6f44becf9be04c341f075201f7d",
+      "role": "从扫描已持久化knowledge.submit回执投影Recipe身份、汇总兼容字段和诊断；不解析provider文本产生Recipe。",
+      "callers": [
+        "ScanAgentRun.runScanAgentTask",
+        "src/agent/runs/index.ts",
+        "test/scan-run-production-integration.test.ts realCore persistence"
+      ],
+      "findings": [
+        "R08-RUN-1",
+        "R08-RUN-2"
+      ],
+      "conclusion": "需复用shared readToolObservation/isPersistedSubmission归一；失败run显式error但保留已经确认的持久化recipes。"
+    },
+    {
+      "path": "src/agent/runs/translation/TranslationAgentRun.ts",
+      "reviewed": true,
+      "reviewDepth": "全文+真实Main/Agent调用链+现有tests/隔离probe",
+      "baselineLines": 95,
+      "baselineSha256": "1353bb1be988096f460b2d78cd0d3e2932d7b903ed37accab9fbf0b040b5ce83",
+      "currentSha256": "1353bb1be988096f460b2d78cd0d3e2932d7b903ed37accab9fbf0b040b5ce83",
+      "role": "translation-json profile调用、运行失败原文回退、JSON各字段兼容回退与解析观察通知。",
+      "callers": [
+        "Alembic/lib/http/routes/ai.ts /translate",
+        "src/agent/service/index.ts"
+      ],
+      "findings": [
+        "R08-RUN-5"
+      ],
+      "conclusion": "已有非success处理正确；可选onParseError只能观察，不能把fallback升级为reject；用shared observeSafely。"
+    }
+  ],
+  "findings": [
+    {
+      "id": "R08-RUN-1",
+      "severity": "P2",
+      "file": "src/agent/runs/scan/ScanRunProjection.ts",
+      "title": "扫描Recipe投影绕过外层状态并遗漏成功嵌套回执",
+      "reproduction": "blocked envelope + result.created被计入1 Recipe；success envelope包data.created被漏计为0。",
+      "minimumFix": "extractCreatedRecipes/isKnowledgeSubmitCall沿用shared isPersistedSubmission/readToolObservation；先完整判成功再读取归一result，保留稳定id/candidateId/lifecycle。",
+      "tests": 2,
+      "owner": "test/scan-run-projection.test.ts",
+      "fixture": "现有runResult/knowledgeCall扩展可选envelope即可"
+    },
+    {
+      "id": "R08-RUN-2",
+      "severity": "P2",
+      "file": "src/agent/runs/scan/ScanRunProjection.ts",
+      "title": "扫描timeout被无error的普通fallback隐藏",
+      "reproduction": "AgentRunResult.status=timeout，无created和有1个confirmed created两种情况都没有error。Main /summarize仅检查result.error，因而回复success=true。",
+      "minimumFix": "对非success运行补充error和状态诊断，同时保留已确认的created recipes/身份；不要把已写入成果回滚为零。",
+      "tests": 2,
+      "owner": "test/scan-run-projection.test.ts",
+      "fixture": "现有runResult覆盖status，withCreated false/true参数化"
+    },
+    {
+      "id": "R08-RUN-3",
+      "severity": "P2",
+      "file": "src/agent/runs/relation/RelationAgentRun.ts",
+      "title": "失败/取消关系运行仍投影可写LLM关系",
+      "reproduction": "runRelationDiscovery收到aborted/timeout/blocked/error，reply为合法relations JSON，四者均返回relations。Main recipes后台路由随即对这些关系写图。",
+      "minimumFix": "在公开projectRelationDiscoveryResult边界拒绝status非success，Error.cause保留完整AgentRunResult；run函数沿用，不能仅返回error字段因为当前Main不会检查它。",
+      "tests": 4,
+      "owner": "test/agent-surface-floor.test.ts existing relation projection group or grouped run projection owner",
+      "fixture": "AgentService.run受控结果；无外部AI/真实图写入"
+    },
+    {
+      "id": "R08-RUN-4",
+      "severity": "P2",
+      "file": "src/agent/runs/evolution/EvolutionAgentRun.ts",
+      "title": "已确认supersedes替换未计入进化proposed汇总",
+      "reproduction": "knowledge.submit(supersedes=old-recipe)回执created/id/pending会被collectEvolutionDecisionIds认作完成，但projectEvolutionAuditResult.proposed=0。",
+      "minimumFix": "统计采用与完成ID一致的真实替换成功判定，纳入有非空supersedes的persisted submit；失败/重复阻止/无supersedes普通创建不计入。",
+      "tests": 1,
+      "owner": "test/agent-surface-floor.test.ts evolution gate receipt contracts",
+      "fixture": "现有ToolCallEntry fixture，补projectEvolutionAuditResult调用"
+    },
+    {
+      "id": "R08-RUN-5",
+      "severity": "P2",
+      "file": "src/agent/runs/translation/TranslationAgentRun.ts",
+      "title": "translation parse观察者异常破坏原文fallback",
+      "reproduction": "成功run但reply非法JSON时onParseError抛错，runTranslationJson reject而不是返回原文。",
+      "minimumFix": "复用shared observeSafely隔离同步和异步观察异常，维持summaryEn/usageGuideEn的既有fallback合同。",
+      "tests": 1,
+      "owner": "test/agent-surface-floor.test.ts run/task contract group",
+      "fixture": "受控AgentService.run + onParseError throw；可扩async rejection不新增正式文件"
+    }
+  ],
+  "validation": [
+    {
+      "command": "Node22 vitest run test/task-tool-outcomes.test.ts test/agent-surface-floor.test.ts test/scan-run-projection.test.ts test/scan-run-production-integration.test.ts --reporter dot",
+      "files": 4,
+      "passed": 98,
+      "failed": 0,
+      "log": "task-runs-baseline.log"
+    },
+    {
+      "command": "Node22 vitest run --config tmp/agent-service-review-2026-09-26/task-runs.vitest.config.ts --reporter verbose",
+      "files": 1,
+      "tests": 10,
+      "failed": 10,
+      "meaning": "expected RED for five defect groups",
+      "log": "task-runs-probe-red.log",
+      "config": "spread base and REPLACE test.include; only ignored probe file"
+    }
+  ],
+  "logHashes": {
+    "task-runs-baseline.log": "7874625aebaa5f3fa41c7c15757794b78de401535ea6fb3eaa2748828206d2a1",
+    "task-runs-probe-red.log": "dd76abf60ef9c527989c4fba77d43a217e64743a5d803a9a0335553bc1753771"
+  },
+  "compatibilityObservations": [
+    {
+      "id": "R08-OBS-1",
+      "area": "legacy task tool names",
+      "detail": "check_duplicate/enrich_candidate/quality_score/guard_check_code仅在TaskHandlers引用；现行真实ToolRouter不实现，现有task-tool-outcomes真实adapter测试明确要求fail closed。Main仍暴露DAG入口；保留明确失败，不在R08补工具别名或假实现。迁移/退役需要替代Core/host入口和真实接入证据。"
+    },
+    {
+      "id": "R08-OBS-2",
+      "area": "legacy partial orchestration",
+      "detail": "taskFullEnrich默认查50但只发20个ID；旧AI optional catch和部分输入shape仍为兼容surface。由于真实旧工具入口已不可达成功，先不拿mock-only行为造新的批处理/重试需求。"
+    },
+    {
+      "id": "R08-OBS-3",
+      "area": "scan deprecated parse callback",
+      "detail": "ScanRunProjection已不解析provider JSON，onParseError参数仍被Main传入但实现不调用，diagnostics.parseError始终null；保留兼容入口，R09消费扫描后统一说明/迁移。"
+    },
+    {
+      "id": "R08-OBS-4",
+      "area": "run helper execution options",
+      "detail": "包装函数未暴露execution.abortSignal；实际profile有超时且底层service支持取消。未发现宿主为这些参数现成传入取消的调用，不能在本轮虚构新跨仓取消API。"
+    },
+    {
+      "id": "R08-OBS-5",
+      "area": "evolution partial completed effects",
+      "detail": "当所有Recipe已确认完成但最终run状态失败，wrapper目前仍返回audit；是否进一步暴露runStatus需以保留真实已完成决策为准，不把确认副作用清零，也不据此扩大回滚/恢复能力。"
+    }
+  ],
+  "testCleanup": {
+    "recommendation": "将agent-surface-floor里的4个Task成功行为归并到task-tool-outcomes同一owner，保留高/低相似度过滤、enrichment metadata选择、quality排序、Guard suggestions四种独特断言。其createTaskContext/toolEnvelope只被这4例使用，可随迁移集中fixture。",
+    "runTests": "新增scan回执/partial状态放scan-run-projection；relation/evolution/translation可形成同一run-projection group，避免每个wrapper一个新文件。",
+    "preserve": "保留scan-run-production-integration真实Core createOrStage/readiness/ID回读验证，不能用纯projection fixtures替代。无需为了文件数把重存储集成和所有轻单测塞成大文件。"
+  },
+  "completion": "bounded read-only review complete; parent owns implementation and final acceptance",
+  "noCommitReason": "Only ignored evidence/probes/report created"
+}

@@ -1,0 +1,44 @@
+{
+  "verdicts": [
+    {
+      "findingId": "U47-F7",
+      "verdict": "confirmed",
+      "reasoning": "L652-660 先调用 #extractProtocolEvidence/#extractClassEvidence，再调用 hostGraphRefs。L679 的 protocols.join、L683 的 methods.slice/map、L714 的 conformers.slice 都没有 Array.isArray 守卫。graph handler（src/tools/runtime/handlers/graph.ts）只做 project(value) 包装，不校验字段形状。字段非数组时会抛 TypeError，L406 只把它记成 extractionFailed，同一 payload 中合法的 graphRefs 因此不会记录；#getOrCreateEntry 已经执行，会留下只有 role 的空条目。当前唯一宿主是 ../Alembic/lib/tools/ProjectGraphPorts.ts，它按 string[] 输出，所以生产中不会触发。这是宿主结果未归一化的仓库规则问题，严重度维持 low。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "在 #extractGraphEvidence 中先执行 hostGraphRefs 并记录宿主引用，再计算结构摘要（也可以把摘要计算放进 try，失败时只丢摘要）。protocols、methods、conformers、properties 用 Array.isArray 守卫，非数组时忽略该字段并留下诊断。条目改为确认至少有一段摘要后再创建，避免留下只有 role 的空条目。补一条测试：畸形 protocols 加合法 graphRefs，断言 graphEvidence 保留宿主引用。不改公开面。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U47-F8",
+      "verdict": "confirmed",
+      "reasoning": "L575 和 L617 都用 patterns[0] 作为 searchNote，code.search 会把多个模式的命中去重合并进同一个 matches 数组，不标注来源模式，所以多模式时 analystNote 会错误归属。rg 结果：analystNote 只在 EvidenceCollector.ts 的 L174 声明、L770/L799 写入；src、../Alembic/lib、../AlembicCore/src 中都没有读取，insightProducer、insightGate、l4MemoryPackage 也不渲染它。属于无消费方的错误元数据，不影响行为，严重度 low。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "短期做法：模式多于一个时不写 analystNote，或改成把全部模式拼起来（例如 search: \"alpha|beta\"）；单模式行为不变。删除 CodeSnippet.analystNote 字段属于 domain 公开类型变更，依赖决定②（公开面收窄），这里不擅自删除。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U47-F9",
+      "verdict": "confirmed",
+      "reasoning": "L152-155 的注释说 search 的 data 是格式化字符串，但 code.ts 约 L156-159 已改为返回结构化的 {total, shown, matches}。processToolCall 优先读 envelope.structuredContent（L375），生产主路径走的是对象分支。src/tools 下已经没有产生 batchResults 或 '0 matches (showing 0)' 文本的 search handler（GrepParser 的 'showing' 是压缩器格式，不是 handler 返回）。文件头写的仍是 EvidenceCollector.js，build() 的 JSDoc 缺少 graphEvidence，L1029-1031 是空段落。兼容分支没有登记消费方和移除条件，属于文档漂移加小的仓库规则问题。另外注意：structuredContent 缺失时会回退到 envelope.text，而 search 的 text 现在是 JSON，字符串分支解析不出命中，这也说明注释所描述的主路径已经不成立。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "把 L152-155 改成“旧轨迹或旧宿主字符串回执的兼容解析”，登记消费方（旧回放或测试夹具）、原因和移除条件。batchResults 分支和零命中文本负信号也做同样登记。文件头改成 .ts，build() 的 JSDoc 补上 graphEvidence，删掉空的“类型定义 (JSDoc)”段。是否删除字符串和 batchResults 兼容分支依赖决定③（单宿主与旧宿主兼容）。不改公开面。",
+      "behaviorChange": "none"
+    },
+    {
+      "findingId": "U47-F10",
+      "verdict": "confirmed",
+      "reasoning": "无 mode 的 range 推断只在两个条件同时成立时触发：成员没有 mode，并且 stripReadDisplayDecorations 返回 null（mode 为空但能剥离的内容已经走前一个分支）。当前 code.ts 中 ReadSingleSuccess.mode 是必填字段（full/range/outline/delta/unchanged）。clampReadResult 用 ...result 保留 mode；失败成员被 asFileList 的 readToolObservation 过滤掉。所以生产中走不到这个分支，只有 test/EvidenceCapture.test.ts:48 那种无 mode、无前缀的夹具会走到。假如真有无 mode 且剥离失败的展示态内容进来，这个分支会把展示态内容和请求区间一起落账，freshness 重切时必然不一致。这是死代码加潜在误用，严重度 low。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "删除无 mode 时的 requestedRange 推断，统一降级为只记 file 的条目（与派生视图一致），同时删除只为它服务的 extractRequestedRange 和 firstFiniteInt。EvidenceCapture.test.ts 的“range 取请求区间”用例改成真实形态：带 mode:'range'、startLine/endLine，内容带 N| 前缀。如果要保留以兼容旧宿主，就按仓库规则登记消费方和移除条件，这一点依赖决定③。不改公开面。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U47-F11",
+      "verdict": "confirmed",
+      "reasoning": "L473 只用 startLine 调用 #hasSnippetCovering，不看 requestedEnd。最常见的触发场景比原描述更普通：#addSearchMatch 写入的是单行片段（startLine=endLine=匹配行），finding 引用同一行（`a.ts:10`，本应扩展 8 行上下文）或范围（`a.ts:10-25`）时，会因为起始行已被覆盖而跳过补读，Producer 只拿到一行。这违背了 L465-468 注释里“不至于薄到一行”的设计意图。缓解因素：groundFindingRefs 只在 analysisArtifact.ts:388 的非 strictColdStart（旧 insight 链）路径上调用，影响的是证据质量，不会产生错误结论，所以维持 low。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "覆盖判定改为检查 [startLine, requestedEnd] 是否被已有片段完整覆盖；部分覆盖时只补读第一个未覆盖行到 requestedEnd 的尾段，注意 MAX_SNIPPETS_PER_FILE=3 和字符预算可能挡住补读。补测试覆盖两种场景：已有单行 search 片段加同行锚点；已有 1-12 片段加 10-25 锚点。如果旧 insight 链会随决定④（旧链与 strict 链收敛）删除，可以与该决定一起处理。不改公开面。",
+      "behaviorChange": "internal"
+    }
+  ]
+}

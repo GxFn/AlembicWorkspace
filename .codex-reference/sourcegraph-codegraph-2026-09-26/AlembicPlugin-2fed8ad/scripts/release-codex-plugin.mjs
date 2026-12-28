@@ -1,0 +1,91 @@
+#!/usr/bin/env node
+
+import { spawnSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+
+const root = resolve(import.meta.dirname, '..');
+const shouldSkipBuild = process.argv.includes('--skip-build');
+const packageJson = readJson(join(root, 'package.json'));
+
+const steps = [
+  ...(shouldSkipBuild
+    ? []
+    : [
+        {
+          name: 'Build runtime',
+          command: 'npm',
+          args: ['run', 'build'],
+          verifies: ['dist/bin/host-mcp.js'],
+        },
+      ]),
+  {
+    name: 'Prepare Codex plugin marketplace shell',
+    command: 'npm',
+    args: ['run', 'prepare:codex-plugin-runtime'],
+    verifies: [
+      'plugins/alembic-codex/bin/alembic-start.mjs',
+      'packages/alembic-runtime/package.json',
+    ],
+  },
+  {
+    name: 'Verify plugin distribution entry',
+    command: 'npm',
+    args: ['run', 'verify:plugin-distribution'],
+    verifies: ['.agents/plugins/marketplace.json', 'packages/alembic-runtime/package.json'],
+  },
+  {
+    name: 'Verify Codex plugin metadata',
+    command: 'npm',
+    args: ['run', 'verify:codex-plugin'],
+    verifies: [
+      '.agents/plugins/marketplace.json',
+      'plugins/alembic-codex/.codex-plugin/plugin.json',
+      'plugins/alembic-codex/.mcp.json',
+    ],
+  },
+  {
+    name: 'Smoke package, local install, and MCP stdio',
+    command: 'npm',
+    args: ['run', 'smoke:codex-plugin'],
+  },
+];
+
+process.stdout.write(
+  `Alembic Codex plugin release check (${packageJson.name}@${packageJson.version})\n`
+);
+process.stdout.write('Standalone MCP smoke enabled.\n\n');
+
+for (const [index, step] of steps.entries()) {
+  const label = `${index + 1}/${steps.length} ${step.name}`;
+  process.stdout.write(`==> ${label}\n`);
+  run(step.command, step.args);
+  for (const file of step.verifies || []) {
+    const filePath = join(root, file);
+    if (!existsSync(filePath)) {
+      throw new Error(`${step.name} did not produce required file: ${file}`);
+    }
+  }
+  process.stdout.write(`✓ ${label}\n\n`);
+}
+
+process.stdout.write('Codex plugin release check passed.\n');
+
+function run(command, args) {
+  const result = spawnSync(command, args, {
+    cwd: root,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      HUSKY: '0',
+    },
+    stdio: 'inherit',
+  });
+  if (result.status !== 0) {
+    throw new Error(`${command} ${args.join(' ')} failed with exit code ${result.status}`);
+  }
+}
+
+function readJson(path) {
+  return JSON.parse(readFileSync(path, 'utf8'));
+}

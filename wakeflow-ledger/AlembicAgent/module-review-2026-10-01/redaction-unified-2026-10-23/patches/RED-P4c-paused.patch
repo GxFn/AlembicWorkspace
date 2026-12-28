@@ -1,0 +1,266 @@
+diff --git a/src/agent/utils/Redaction.ts b/src/agent/utils/Redaction.ts
+index 0e1b2da..d3ab2e4 100644
+--- a/src/agent/utils/Redaction.ts
++++ b/src/agent/utils/Redaction.ts
+@@ -13,10 +13,12 @@
+  * 表达式等）只要历史版本遮过，输出里仍会被遮（D2 接受的代价）；需要逐字源码的消费者由阶段 2、3 改走回读
+  * 或见证通道，而不是放宽这里的检测。检测器通过 legacyFloor 的检测器挂点在原文上追加区间，与 Floor 取并集，
+  * 不串接：阶段 4b 起默认挂上 redaction/detectors.ts 的 T1 高置信格式层（带固定前缀的 token、JWT、认证头与
+- * Cookie、URL userinfo 口令段、Azure SAS 签名），只会多遮（不变量 A），标记沿用封闭词表；底线已遮住的区间
+- * 不再并入，检测器只在它真正多遮的地方改变输出；底线没遮住的 v0/v1 级联触发前缀（关键字 + 分隔符）不并入
+- * 检测区间，不动点轮里的级联遮蔽照常发生，所以不变量 A 在门面层（多轮之后）也成立。后续包（4c–4e）只往
+- * 默认检测器表里追加。门面签名与调用点不变，不从任何 index 转出。
++ * Cookie、URL userinfo 口令段、Azure SAS 签名），阶段 4c 追加 redaction/pemStateMachine.ts 的单一 PEM 状态机与
++ * 无 BEGIN 的私钥正文行（带行号 / 路径 / 注释前缀的正文行、字符串拼接与数组逐项等载体里的正文、省略标记两侧的
++ * 正文、截断后紧接的停止行、END 之前的间隙续扫，标记 [redacted-private-key]），只会多遮（不变量 A），标记沿用
++ * 封闭词表；底线已遮住的区间不再并入，检测器只在它真正多遮的地方改变输出；底线没遮住的 v0/v1 级联触发前缀
++ * （关键字 + 分隔符）不并入检测区间，不动点轮里的级联遮蔽照常发生，所以不变量 A 在门面层（多轮之后）也成立。
++ * 后续包（4d–4e）只往默认检测器表里追加。门面签名与调用点不变，不从任何 index 转出。
+  *
+  * 按来源追加（阶段 4e，T3）：redactDeveloperText 是未知来源（开发者事件、诊断、stderr 共 16 个调用点）；
+  * 证据台账经 redactDeveloperTextInContext 带上条目来源（tool/file），在未知来源底线（含 T1 默认检测器）之上追加
+@@ -39,14 +41,17 @@ import {
+ 
+ /**
+  * 未知来源的底线选项：redactDeveloperText 与按来源入口共用的唯一一处。空选项即 legacyFloor 的默认检测器表
+- * DEFAULT_FLOOR_DETECTORS（阶段 4b 的 T1；与来源无关的检测器 4c–4d 只往默认表追加），按来源入口原样继承、
+- * 不替换它，所以不变量 A 的比较对象一致。
++ * DEFAULT_FLOOR_DETECTORS（阶段 4b 的 T1、阶段 4c 的 PEM 状态机；与来源无关的检测器 4d 只往默认表追加），按来源
++ * 入口原样继承、不替换它，所以不变量 A 的比较对象一致。
+  */
+ function unknownSourceFloorOptions(): RedactionFloorOptions {
+   return {};
+ }
+ 
+-/** 开发者文本脱敏（签名不变）：四个历史版本的追踪重放底线 ∪ T1 检测器区间 + 按位置渲染，迭代到不动点。 */
++/**
++ * 开发者文本脱敏（签名不变）：四个历史版本的追踪重放底线 ∪ 默认检测器区间（T1、PEM 状态机）+ 按位置渲染，迭代到
++ * 不动点。
++ */
+ export function redactDeveloperText(text: string): string {
+   return applyRedactionFloor(text, unknownSourceFloorOptions()).text;
+ }
+diff --git a/src/agent/utils/redaction/detectors.ts b/src/agent/utils/redaction/detectors.ts
+index 4eae214..c78364f 100644
+--- a/src/agent/utils/redaction/detectors.ts
++++ b/src/agent/utils/redaction/detectors.ts
+@@ -90,8 +90,15 @@ export type DetectorKind =
+   | 'url-userinfo'
+   | 'url-signature';
+ 
+-/** 检测器只用封闭词表里的这三个标记（设计 4.6）。 */
+-export type DetectorMarker = '[redacted-api-key]' | '[redacted-token]' | '[redacted]';
++/**
++ * 检测器只用封闭词表里的这几个标记（设计 4.6）：本表（T1 格式层）用前三个；[redacted-private-key] 只由阶段 4c 的
++ * PEM 状态机（pemStateMachine.ts）使用，词表本身不变（v3 早已写出它）。
++ */
++export type DetectorMarker =
++  | '[redacted-api-key]'
++  | '[redacted-token]'
++  | '[redacted]'
++  | '[redacted-private-key]';
+ 
+ /**
+  * 检测器诊断事件（只计数，不含正文）：
+@@ -104,6 +111,7 @@ export type DetectorMarker = '[redacted-api-key]' | '[redacted-token]' | '[redac
+  *   读）、花括号组在 MAX_VALUE_SCAN 内没有闭合（URL 退回不配平读法，认证头不吸收该组）、scheme 超过
+  *   MAX_SCHEME_LENGTH（不当作 URL 候选）；
+  * - carrier-quote：Cookie 值的引号内含空白、分号或逗号，判定为外层载体的引号，按不带引号的值读（值为空，不遮）；
++ *   PEM 状态机（pemStateMachine.ts）在要遮的行里按载体结构原样保留载体键（"stdout":）或 XML 标签名时也记这一种；
+  * - unclosed-quote：认证头参数或 Cookie 值的引号到行尾或文本末尾仍未闭合（多半是截断的输出），按不带引号的值读
+  *   （值为空，不遮，后面的参数或 cookie 对不再读）；
+  * - unclosed-group：认证头凭据里的 ${ 组到行尾仍未闭合，不吸收该组（凭据串在组前结束）；
+diff --git a/src/agent/utils/redaction/legacyFloor.ts b/src/agent/utils/redaction/legacyFloor.ts
+index a66d4a0..92c5317 100644
+--- a/src/agent/utils/redaction/legacyFloor.ts
++++ b/src/agent/utils/redaction/legacyFloor.ts
+@@ -7,7 +7,8 @@
+  * 阶段 4 的运行时路径 applyRedactionFloor（默认）：
+  *   Floor = ∪ 追踪重放位置(v0..v3)（trackedReplay.ts，带运行时自检：重放文本 === 冻结原版输出）
+  *   M = Floor ∪ 检测器区间（挂点 detectors：在同一轮原文上计算区间后并入，禁止串接；阶段 4b 起默认是
+- *       detectors.ts 的 T1 高置信格式层，带各自的标记，作为最低优先级的缺口交给渲染器；底线已遮住全部位置的
++ *       detectors.ts 的 T1 高置信格式层，阶段 4c 追加 pemStateMachine.ts 的单一 PEM 状态机与无 BEGIN 的私钥正文行，
++ *       带各自的标记，作为最低优先级的缺口交给渲染器；底线已遮住全部位置的
+  *       区间不并入，所以检测器没有多遮任何位置时输出与无检测器时逐字相同；底线没遮住的级联触发前缀——v0/v1
+  *       的“关键字 + 分隔符”——不并入检测区间，下一轮的级联遮蔽因此照常发生，不变量 A 在门面层（不动点多轮）
+  *       也成立）
+@@ -58,6 +59,7 @@ import {
+   splitLines,
+   subsetFromAlignments,
+ } from './hiddenSpans.js';
++import { detectPemSpans } from './pemStateMachine.js';
+ import { expandAtomicMarkers, type GapSet, markerCores, renderByPositions } from './render.js';
+ import {
+   analyzeStructure,
+@@ -775,10 +777,14 @@ export type FloorDetector = (
+ ) => ReadonlyArray<readonly [number, number] | FloorDetectorSpan>;
+ 
+ /**
+- * 默认检测器表（生产门面使用）：阶段 4b 的 T1 高置信格式层。后续包（4c–4e）只往这里追加。
++ * 默认检测器表（生产门面使用）：阶段 4b 的 T1 高置信格式层，阶段 4c 追加单一 PEM 状态机与无 BEGIN 的私钥正文行
++ * （pemStateMachine.ts）。后续包（4d–4e）只往这里追加。各检测器都在同一轮原文上计算、并入同一轮，互不串接。
+  * 模块级只读：冻结的非空数组，不是可变状态。
+  */
+-export const DEFAULT_FLOOR_DETECTORS: readonly FloorDetector[] = Object.freeze([detectT1Spans]);
++export const DEFAULT_FLOOR_DETECTORS: readonly FloorDetector[] = Object.freeze([
++  detectT1Spans,
++  detectPemSpans,
++]);
+ 
+ export interface RedactionFloorOptions {
+   /**
+diff --git a/test/fixtures/redaction-catalog/credentialGrammar.ts b/test/fixtures/redaction-catalog/credentialGrammar.ts
+index a93ac7d..157e3d2 100644
+--- a/test/fixtures/redaction-catalog/credentialGrammar.ts
++++ b/test/fixtures/redaction-catalog/credentialGrammar.ts
+@@ -19,7 +19,8 @@
+  * - 行前缀：N|、cat -n、path:N:、NN: 、diff +/-、//、#、*、>、INFO 、pytest 的 E   （每一行都加）。
+  * - 截断：不截断，或在秘密内部截断后接 ...、…、[truncated]、 [truncated]、... [N lines omitted] ...，写法在截断
+  *   点之后的部分全部丢弃。
+- * 后续包（T2 关键字扩展、PEM 状态机、YAML 嵌套映射、T3 按来源）在这里追加秘密种类与写法，并在 claims 里声明覆盖。
++ * 后续包（T2 关键字扩展、YAML 嵌套映射、T3 按来源）在这里追加秘密种类与写法，并在 claims 里声明覆盖；PEM 状态机
++ * （阶段 4c）的写法维度另放在 PEM 专项生成器 pemGrammar.ts（载体、行前缀与截断位置按逻辑行组合，判据同样只来自元数据）。
+  * 所有秘密都是运行时按片段拼接的合成值（SYNTHETIC 字母表），源码里不出现连续的 token 形态。
+  */
+ import { seededRandom } from './fuzzCorpus.js';
+diff --git a/test/redaction-detectors.test.ts b/test/redaction-detectors.test.ts
+index f1bd93c..feaeadd 100644
+--- a/test/redaction-detectors.test.ts
++++ b/test/redaction-detectors.test.ts
+@@ -54,6 +54,10 @@ import {
+   applyRedactionFloor,
+   DEFAULT_FLOOR_DETECTORS,
+ } from '../src/agent/utils/redaction/legacyFloor.js';
++import {
++  detectPemSpans,
++  PEM_PREFILTERED_RULES,
++} from '../src/agent/utils/redaction/pemStateMachine.js';
+ import { credentialGrammarCases } from './fixtures/redaction-catalog/credentialGrammar.js';
+ import { adversarialInputs, seededRandom } from './fixtures/redaction-catalog/fuzzCorpus.js';
+ import { assertNoLegacyRegression } from './fixtures/redaction-catalog/legacyRegressionOracle.js';
+@@ -328,8 +332,9 @@ describe('markers come from the closed vocabulary; baseline gaps win where they
+     }
+   });
+ 
+-  test('the default detector table is the T1 table', () => {
+-    expect(DEFAULT_FLOOR_DETECTORS).toHaveLength(1);
++  test('the default detector table is the T1 table followed by the PEM state machine', () => {
++    // 阶段 4c 往默认表追加单一 PEM 状态机（pemStateMachine.ts），T1 表仍在第一位。
++    expect(DEFAULT_FLOOR_DETECTORS).toEqual([detectT1Spans, detectPemSpans]);
+     const input = `see ${GH}`;
+     expect(applyRedactionFloor(input).text).toBe(redactDeveloperText(input));
+     expect(applyRedactionFloor(input, { detectors: [] }).text).toBe(input);
+@@ -671,7 +676,10 @@ describe('FloorReport carries detector counts and kinds, never text', () => {
+     // 本输入不含 SAS、npm 等触发字面量：这些规则被预过滤短路，计数可见。
+     expect(report.detectorEvents['prefilter-skip']).toBeGreaterThan(0);
+     const clean = redactDeveloperTextWithReport('const total = items.length;').report;
+-    expect(clean.detectorEvents['prefilter-skip']).toBe(T1_DETECTOR_RULES.length);
++    // T1 表每条规则一次，加上 PEM 状态机的两条入口规则（BEGIN 与无 BEGIN 的 MII 正文块，阶段 4c）。
++    expect(clean.detectorEvents['prefilter-skip']).toBe(
++      T1_DETECTOR_RULES.length + PEM_PREFILTERED_RULES.length
++    );
+     expect(clean.detectorSpans).toBe(0);
+     // 预过滤短路是常规快路径，只计数，不进 kinds：干净文本的 kinds 仍为空。
+     expect(clean.kinds).toEqual([]);
+diff --git a/test/redaction-floor-fuzz.test.ts b/test/redaction-floor-fuzz.test.ts
+index 8efaf44..8da9ef5 100644
+--- a/test/redaction-floor-fuzz.test.ts
++++ b/test/redaction-floor-fuzz.test.ts
+@@ -16,6 +16,11 @@
+  *   生成器元数据：秘密的任何不短于 4 字符的片段都不得出现在输出里；四个历史版本遮住的非结构字符必须落在 G 声明的
+  *   凭据位置上，否则报“G 缺维度”并判失败（输入里有 G 不知道的凭据写法）。另检查裸换行守恒，每 5 例查幂等，
+  *   每 50 例交给攻击夹具按精确 oracle 判定。
++ * - PEM 专项生成器 10,000 例（阶段 4c：单一 PEM 状态机与无 BEGIN 的私钥正文行，设计第 6 节阶段 4 测试要求 3）：标签 ×
++ *   有无 BEGIN × 载体（源码载体：字符串拼接、JSON 数组、XML &#13;、properties 续行、YAML 块；传输载体：JSON、二次
++ *   JSON、字面 \n、\/ 转义）× 行前缀 × 截断位置 × 后接行。判据只来自生成器元数据：私钥正文（与停止行上的 DSN 尾段）
++ *   的任何不短于 4 字符的片段都不得出现在输出里；另检查裸换行守恒，每 2 例查幂等，每 5 例交给攻击夹具按精确 oracle
++ *   判定（对四个历史版本零回退）。
+  * 样本全部是合成值。
+  */
+ import { describe, expect, test } from 'vitest';
+@@ -45,6 +50,13 @@ import {
+   checkNoLegacyRegression,
+   exemptPositions,
+ } from './fixtures/redaction-catalog/legacyRegressionOracle.js';
++import {
++  PEM_CARRIERS,
++  PEM_LINE_PREFIXES,
++  PEM_TRUNCATIONS,
++  pemGrammarCases,
++  pemLeakedFragments,
++} from './fixtures/redaction-catalog/pemGrammar.js';
+ import {
+   BASELINE_REVISIONS,
+   exactHidden,
+@@ -379,3 +391,71 @@ describe('credential grammar G (T1 writings, fixed seed)', () => {
+     expect(missingDimensions(entry)).toEqual([]);
+   });
+ });
++
++const PEM_TOTAL = 10_000;
++const PEM_CHUNKS = 5;
++let pemCount = 0;
++let pemOracleCount = 0;
++
++describe('PEM grammar (stage 4c state machine and headerless bodies, fixed seed)', () => {
++  const cases = pemGrammarCases(PEM_TOTAL, SEED);
++  const size = PEM_TOTAL / PEM_CHUNKS;
++
++  test.each(
++    Array.from({ length: PEM_CHUNKS }, (_, chunk) => ({ chunk }))
++  )('chunk $chunk: no fragment of a generated private key survives and no baseline regresses', ({
++    chunk,
++  }) => {
++    const problems: string[] = [];
++    for (let index = chunk * size; index < (chunk + 1) * size; index++) {
++      const entry = cases[index];
++      if (entry === undefined) {
++        continue;
++      }
++      pemCount++;
++      const output = redactDeveloperText(entry.input);
++      const leaks = pemLeakedFragments(entry, output, REDACTION_MARKERS);
++      if (leaks.length > 0) {
++        problems.push(
++          `leak ${JSON.stringify(leaks.slice(0, 3))} ${JSON.stringify(entry.dims)}: ${JSON.stringify(entry.input)} -> ${JSON.stringify(output)}`
++        );
++      }
++      if (newlineSkeleton(output) !== newlineSkeleton(entry.input)) {
++        problems.push(`newline sequence changed: ${JSON.stringify(entry.input)}`);
++      }
++      if (index % 2 === 0 && redactDeveloperText(output) !== output) {
++        problems.push(`not idempotent: ${JSON.stringify(entry.input)}`);
++      }
++      if (index % 5 === 0) {
++        pemOracleCount++;
++        problems.push(...fullOracleProblems(entry.input));
++      }
++    }
++    expect(problems.slice(0, 10)).toEqual([]);
++  }, 180_000);
++
++  test('the PEM matrix covers every carrier, line prefix and truncation position', () => {
++    expect(pemCount).toBe(PEM_TOTAL);
++    expect(pemOracleCount).toBe(PEM_TOTAL / 5);
++    // 载体按轮转分层：每种载体恰好 ⌊N/k⌋ 或 ⌈N/k⌉ 例。
++    for (const carrier of PEM_CARRIERS) {
++      expect(
++        cases.filter((entry) => entry.dims.carrier === carrier.id).length,
++        carrier.id
++      ).toBeGreaterThanOrEqual(Math.floor(PEM_TOTAL / PEM_CARRIERS.length));
++    }
++    for (const prefix of PEM_LINE_PREFIXES) {
++      expect(
++        cases.filter((entry) => entry.dims.prefix === prefix.id).length,
++        prefix.id
++      ).toBeGreaterThan(500);
++    }
++    for (const truncation of PEM_TRUNCATIONS) {
++      expect(
++        cases.filter((entry) => entry.dims.truncation === truncation).length,
++        truncation
++      ).toBeGreaterThan(1_000);
++    }
++    expect(cases.filter((entry) => entry.dims.headerless).length).toBeGreaterThan(PEM_TOTAL / 7);
++  });
++});

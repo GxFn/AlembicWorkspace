@@ -1,0 +1,401 @@
+{
+  "unitId": "U20",
+  "moduleSummary": "U20 覆盖 Agent 策略层（Policy 基类、BudgetPolicy、SafetyPolicy、QualityGatePolicy、PolicyEngine、barrel）与进程级事件总线 AgentEventBus。策略层是 AgentRuntime 执行前/中/后三段校验与工具调用安全决策的唯一入口：AgentRuntime.execute 调 validateBefore/getBudget/validateAfter，ExitController 调 validateDuring，toolPipeline/accessGates 的 runtimeSafetyGate 调 validateToolCall，runtimeBridge 用 get(SafetyPolicy) 把首个安全策略透传给工具上下文。生产中实际构造的只有 BudgetPolicy（chat/evolution/insight 预设与声明式 profile）和 QualityGatePolicy（insight 预设，即宿主 bootstrap 的 generate-dimension 路径）；SafetyPolicy 只能经 profile override 的 {type:'safety'} 声明构造，当前无生产 profile 使用。宿主 ../Alembic/lib、bin 不直接 import 本单元任何符号，只经 AgentService/AgentRuntimeBuilder 间接触达。AgentEventBus 是全局单例，生产中唯一的订阅方是 strategies/pipeline/attempt.ts 对 TOOL_CALL_START 的计数，request/reply、subscribe 和大部分事件常量只有测试使用。核心问题：BudgetPolicy 的会话 token 限额靠 reason 字符串被 ExitController 分类与屏蔽，单独配置 maxSessionTokens 时完全不生效且会遮蔽后续策略（已用探针确认）；SafetyPolicy.fileScope 的路径抽取是硬编码参数表，漏掉 code.structure 的 directory 与 code.search；QualityGatePolicy 在 insight 管线上评估的是 produce 阶段的最终回复且与 PipelineStrategy.#evaluateGate 重复漂移；另有若干死分支与公开面上无生产调用方的方法（依赖决定②）。",
+  "files": [
+    {
+      "path": "src/agent/policies/Policy.ts",
+      "readCompletely": true,
+      "lines": 42,
+      "responsibility": "定义策略生命周期的公开基类与三个宽类型输入契约（PolicyContext、StepState、PolicyResult）。只提供默认放行实现，不拥有任何具体限额、安全或质量规则，也不负责策略组合与执行顺序。",
+      "interface": [
+        {
+          "name": "Policy",
+          "kind": "class",
+          "contract": "name getter 默认抛 Error('Subclass must implement name')；validateBefore(ctx)→{ok:true}；validateDuring(step)→{ok:true, action:'continue'}；validateAfter(result)→{ok:true}；applyToConfig(config)→原样返回。全部同步，无取消语义；子类抛错会直接冒泡给调用方（AgentRuntime 把 validateAfter 抛错视为真实执行后失败，见 agent-lifecycle.test.ts:1796）。"
+        },
+        {
+          "name": "PolicyContext",
+          "kind": "interface",
+          "contract": "执行前上下文：可选 message.sender.id，外加任意键（AgentRuntime 传 {message, capabilities}）。"
+        },
+        {
+          "name": "StepState",
+          "kind": "interface",
+          "contract": "执行中状态：iteration（已完成轮数）、startTime（loop 起点毫秒），外加任意键；ExitController 额外塞 totalTokens/totalInputTokens（未在类型里声明，BudgetPolicy 通过 as number 读取）。"
+        },
+        {
+          "name": "PolicyResult",
+          "kind": "interface",
+          "contract": "执行后结果：可选 reply、toolCalls，外加任意键（AgentRuntime 把 AgentResult 直接强转传入）。"
+        }
+      ],
+      "consumers": [
+        "src/agent/policies/BudgetPolicy.ts（继承）",
+        "src/agent/policies/SafetyPolicy.ts（继承）",
+        "src/agent/policies/QualityGatePolicy.ts（继承）",
+        "src/agent/policies/PolicyEngine.ts（类型）",
+        "src/agent/runtime/ExitController.ts（StepState 类型）",
+        "src/agent/profiles/AgentProfileCompiler.ts（Policy 类型）",
+        "src/agent/service/AgentRuntimeBuilder.ts（Policy 类型）",
+        "宿主 ../Alembic/lib、bin：无直接 import"
+      ],
+      "dependencies": [],
+      "failureHandling": "无错误处理；name 未覆盖时抛 Error。默认实现全部放行。",
+      "testCoverage": "间接覆盖：test/agent-surface-floor.test.ts 的 BlockingPolicy 子类、test/agent-lifecycle.test.ts:1796/1959 的自定义 validateAfter 子类。无专门针对 name 抛错的用例（价值很低）。",
+      "layerFit": "合适：agent 层内部策略抽象，无越层依赖。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/agent/policies/BudgetPolicy.ts",
+      "readCompletely": true,
+      "lines": 121,
+      "responsibility": "持有一次运行的预算配置（maxIterations、maxTokens、timeoutMs、temperature、会话总 token 与会话输入 token 上限），并在 validateDuring 中按迭代数、墙钟超时、会话 token 判停。不拥有 token 累计、上下文压缩或 stage 级会话预算（这些在 BudgetController/ExitController）。",
+      "interface": [
+        {
+          "name": "BudgetPolicy",
+          "kind": "class",
+          "contract": "构造参数 BudgetPolicyConfig（默认 20 轮/4096/300000ms/0.7，会话限额 undefined=不限）；只读 getter 暴露全部字段；validateDuring(step) 依次检查 iteration>=maxIterations、Date.now()-startTime>timeoutMs、totalTokens>=maxSessionTokens、totalInputTokens>=maxSessionInputTokens，命中返回 {ok:false, action:'stop', reason:'Budget: ...'}，否则 {ok:true, action:'continue'}；reason 文本是非结构化的，但下游 ExitController 依赖其中的 'token' 与 'session' 子串做分类；applyToConfig 把预算写进 config.budget（生产无调用方）。不校验构造参数类型。"
+        },
+        {
+          "name": "BudgetPolicyConfig",
+          "kind": "interface (未从 barrel 导出)",
+          "contract": "预算配置形状；会话限额注释为 'undefined = unlimited'。"
+        }
+      ],
+      "consumers": [
+        "src/agent/policies/PolicyEngine.ts（getBudget 读取 getter）",
+        "src/agent/profiles/presets/chatPreset.ts、insightPreset.ts、evolutionPreset.ts（预设构造）",
+        "src/agent/profiles/AgentProfileCompiler.ts:190-192（声明式 {type:'budget'} 构造）",
+        "src/agent/runtime/ExitController.ts（经 PolicyEngine.validateDuring 间接调用，并按 reason 子串分类）",
+        "src/agent/index.ts（公开再导出）",
+        "宿主：无直接 import；经 AgentRuntimeBuilder 构建的 runtime 间接使用"
+      ],
+      "dependencies": [
+        "./Policy.js"
+      ],
+      "failureHandling": "纯同步判定，无抛错。超时只是 loop 起点到当前的墙钟比较，真正的执行截止由 AgentRuntime.execute 的 runOperation 负责。会话 token 判停结果会被 ExitController 依据 reason 字符串屏蔽（见 U20-F1）。",
+      "testCoverage": "test/agent-surface-floor.test.ts:163-191 覆盖默认值、迭代上限、超时；agent-lifecycle/tool-resource-scope/tool-availability-prompt 用其构造 runtime。缺口：maxSessionTokens/maxSessionInputTokens 两个分支没有任何测试，也没有与 ExitController 屏蔽逻辑的组合测试。",
+      "layerFit": "合适；但会话 token 限额与 BudgetController 职责重叠（insightPreset 注释已声明会话限额由 BudgetController 管理）。",
+      "verdict": "needs-fix"
+    },
+    {
+      "path": "src/agent/policies/PolicyEngine.ts",
+      "readCompletely": true,
+      "lines": 152,
+      "responsibility": "按注册顺序组合多个 Policy：三段校验短路返回第一个拒绝、applyToConfig 链式折叠、按类查找、投影第一个 BudgetPolicy 的预算，以及把所有 SafetyPolicy 叠加为工具调用准入决策（命令黑名单、路径 scope、审批名单）。不拥有工具执行、终端安全（terminalSafety）或 allowlist 校验。",
+      "interface": [
+        {
+          "name": "PolicyEngine",
+          "kind": "class",
+          "contract": "constructor(policies=[])；policies getter 返回副本；get(Class)→第一个 instanceof 实例或 null；validateBefore/validateDuring/validateAfter 按顺序执行并短路返回第一个 ok:false 结果（之后的策略不会被评估），全部通过返回 {ok:true}（During 附 action:'continue'）；applyToConfig 链式；getBudget()→第一个 BudgetPolicy 的六个字段或 null；validateToolCall(toolName,args)→遍历每个 SafetyPolicy，任一拒绝即 {ok:false, reason:'[SafetyPolicy] ...'}。策略抛错不捕获，直接冒泡。"
+        }
+      ],
+      "consumers": [
+        "src/agent/runtime/AgentRuntime.ts:224/326/345/413/690/816（默认空引擎、执行前校验、预算、执行后质量告警、reactLoop 预算、ExitController）",
+        "src/agent/runtime/ExitController.ts:373（validateDuring）",
+        "src/agent/runtime/toolPipeline/accessGates.ts:150（runtimeSafetyGate 调 validateToolCall）",
+        "src/agent/runtime/toolPipeline/runtimeBridge.ts:72/97（get(SafetyPolicy) 透传 safetyPolicy；整个引擎作为 policyValidator）",
+        "src/agent/service/AgentRuntimeBuilder.ts:103（构造）",
+        "src/agent/runtime/AgentRuntimeTypes.ts:219（类型）",
+        "src/agent/index.ts（公开再导出）",
+        "宿主：../Alembic/lib/tools/ToolContextFactory.ts:117 只透传 request.runtime.safetyPolicy，不调用引擎方法"
+      ],
+      "dependencies": [
+        "./BudgetPolicy.js",
+        "./Policy.js（类型）",
+        "./SafetyPolicy.js"
+      ],
+      "failureHandling": "无 try/catch；策略抛错直接冒泡（AgentRuntime 视 validateAfter 抛错为真实失败并保留回执，测试有意固定）。validateToolCall 的拒绝由 runtimeSafetyGate 转成 blocked 工具结果。短路设计使后续策略在前一策略拒绝时不被评估。",
+      "testCoverage": "test/agent-surface-floor.test.ts:163-256 覆盖短路、getBudget、terminal 命令拦截（使用 {bin,args} 形状）、code 路径 scope、审批名单、多 SafetyPolicy 叠加与有状态正则；test/runtime-efficiency.test.ts:660/731 经真实工具管线覆盖 fileScope 与自定义黑名单。缺口：生产 terminal 形状 {action:'exec', params:{command}} 只在 runtime-efficiency 间接覆盖；code.structure 的 directory 与 code.search 未覆盖；write_project_file 与 bin/args 用例测的是生产不存在的形状。",
+      "layerFit": "基本合适；validateSafetyToolCall 把具体工具名（terminal/code/write_project_file）与参数名硬编码在 agent 策略层，属于对 tools 目录 schema 的隐式复制，应由工具 spec 声明路径参数。",
+      "verdict": "needs-fix"
+    },
+    {
+      "path": "src/agent/policies/QualityGatePolicy.ts",
+      "readCompletely": true,
+      "lines": 81,
+      "responsibility": "运行结束后的阈值式质量告警：回复长度、文件引用数（存在已持久化 knowledge 提交时跳过）、工具调用数和可选自定义校验，结果只作为 qualityWarning 与 quality_warning 诊断，不阻断结果。toGateConfig 把策略翻译成 Pipeline gate 的 {pass} 形状（生产无调用方）。",
+      "interface": [
+        {
+          "name": "QualityGatePolicy",
+          "kind": "class",
+          "contract": "构造 QualityGatePolicyOptions（默认 500/3/2，customValidator 可选）；validateAfter(result) 汇总所有未达标原因，返回 {ok:true} 或 {ok:false, reason:'a; b'}；customValidator 抛错会冒泡；toGateConfig() 返回 {minEvidenceLength,minFileRefs,minToolCalls,custom:(r)=>{pass,reason}|null}。"
+        },
+        {
+          "name": "QualityGatePolicyOptions",
+          "kind": "interface",
+          "contract": "阈值与自定义校验函数。"
+        }
+      ],
+      "consumers": [
+        "src/agent/profiles/presets/insightPreset.ts:166（insight 预设；generate-dimension 等以 insight 为基础且未声明 policies 的 profile 在生产 bootstrap 路径上使用）",
+        "src/agent/runtime/AgentRuntime.ts:413（经 PolicyEngine.validateAfter）",
+        "src/agent/index.ts（公开再导出）",
+        "宿主：无直接 import"
+      ],
+      "dependencies": [
+        "../utils/toolOutcomes.js（isPersistedSubmission）",
+        "./Policy.js"
+      ],
+      "failureHandling": "只返回告警，不抛错（自定义校验抛错除外）。AgentRuntime 在取消/超时后仍会调用它，对被改写为 '[run stopped: abort_signal]' 的回复产生长度告警。",
+      "testCoverage": "test/agent-surface-floor.test.ts:258-352 覆盖空回复、无 reason 自定义否决、已持久化提交跳过文件引用、toGateConfig 翻译。缺口：文件引用正则的误计数；在 PipelineStrategy 结果（最终回复为 produce 阶段）上的行为；取消路径。",
+      "layerFit": "放在 agent/policies 合适；但与 PipelineStrategy.#evaluateGate（PipelineStrategy.ts:1531-1565）是同一阈值门的两份实现，且 toGateConfig 这一'唯一翻译点'实际无人调用。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/policies/SafetyPolicy.ts",
+      "readCompletely": true,
+      "lines": 127,
+      "responsibility": "声明式安全策略：发送者 allowlist（执行前）、命令正则黑名单（内置 DANGEROUS_COMMANDS + 自定义）、词法文件 scope 判断、需审批工具名单。只提供同步判定原语，具体对哪个工具哪个参数生效由 PolicyEngine.validateSafetyToolCall 决定；不是沙箱，不负责 realpath（上一轮台账已记录为有意决定）。",
+      "interface": [
+        {
+          "name": "SafetyPolicy",
+          "kind": "class",
+          "contract": "static DANGEROUS_COMMANDS（10 条冻结正则）、static SAFE_COMMANDS（21 条冻结字符串，全仓无读取方）；构造 SafetyPolicyOptions；validateBefore(ctx)：allowedSenders 非空且 sender.id 不在名单→{ok:false}；checkCommand(cmd)→{safe,reason?}，每次用新 RegExp 避免 lastIndex 状态；checkFilePath(p)→无 fileScope 时恒 safe，否则 path.resolve 后做相对路径包含判断（相对路径按 process.cwd 解析）；needsApproval(tool)→名单包含即 true；applyToConfig 把自身实例写入 config.safetyPolicy（生产无调用方）。"
+        },
+        {
+          "name": "SafetyPolicyOptions",
+          "kind": "interface",
+          "contract": "fileScope、allowedSenders、commandBlacklist、requireApprovalFor。"
+        }
+      ],
+      "consumers": [
+        "src/agent/policies/PolicyEngine.ts（validateToolCall 叠加）",
+        "src/agent/profiles/AgentProfileCompiler.ts:194-196（{type:'safety'} 声明构造；当前没有任何内置 profile 声明）",
+        "src/agent/runtime/toolPipeline/runtimeBridge.ts:72（get(SafetyPolicy) 透传给工具上下文，Agent 工具与宿主均不读取）",
+        "src/agent/index.ts（公开再导出）",
+        "宿主：../Alembic/lib/tools/ToolContextFactory.ts:117 仅透传字段"
+      ],
+      "dependencies": [
+        "node:path",
+        "./Policy.js"
+      ],
+      "failureHandling": "纯同步判定，无抛错；拒绝通过返回值表达。",
+      "testCoverage": "test/agent-surface-floor.test.ts:194-256、495-513 覆盖 sender、路径 scope（含 '..notes' 前缀边界）、审批、有状态正则；test/agent-lifecycle.test.ts:1242 覆盖 runtime 级 sender 拒绝；test/runtime-efficiency.test.ts:660/731 经工具管线覆盖。缺口：DANGEROUS_COMMANDS 变体（如 rm -fr /）、SAFE_COMMANDS 无任何用途。",
+      "layerFit": "合适，但内置命令黑名单与 tools/runtime/handlers/terminalSafety.ts 的终端安全规则重复且更弱。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/policies/index.ts",
+      "readCompletely": true,
+      "lines": 16,
+      "responsibility": "策略子目录 barrel：命名再导出五个类与四个类型，并提供一个对象形式的默认导出。不含逻辑。",
+      "interface": [
+        {
+          "name": "BudgetPolicy / Policy / PolicyEngine / QualityGatePolicy / SafetyPolicy",
+          "kind": "re-export (class)",
+          "contract": "原样再导出。"
+        },
+        {
+          "name": "PolicyContext / PolicyResult / StepState / QualityGatePolicyOptions / SafetyPolicyOptions",
+          "kind": "re-export (type)",
+          "contract": "原样再导出；BudgetPolicyConfig 未导出（与其它 Options 不对称）。"
+        },
+        {
+          "name": "default",
+          "kind": "default export (object)",
+          "contract": "{Policy, BudgetPolicy, SafetyPolicy, QualityGatePolicy, PolicyEngine}；仓内无 default import 消费方。"
+        }
+      ],
+      "consumers": [
+        "src/agent/index.ts（命名再导出）",
+        "src/agent/runtime/AgentRuntime.ts、runtime/toolPipeline/runtimeBridge.ts、service/AgentRuntimeBuilder.ts、profiles/AgentProfileCompiler.ts、profiles/presets/*.ts",
+        "宿主：无"
+      ],
+      "dependencies": [
+        "./BudgetPolicy.js",
+        "./Policy.js",
+        "./PolicyEngine.js",
+        "./QualityGatePolicy.js",
+        "./SafetyPolicy.js"
+      ],
+      "failureHandling": "不适用。",
+      "testCoverage": "多个测试经 barrel import；无需专门测试。",
+      "layerFit": "合适。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/agent/runtime/AgentEventBus.ts",
+      "readCompletely": true,
+      "lines": 235,
+      "responsibility": "进程级 Agent 事件总线：在 EventEmitter 之上提供带元信息的 publish（同时投递 type 监听、'*' 通配监听和私有 subscribe 处理器，逐个隔离观察者异常并记 warn）、subscribe/取消、基于 correlationId 的 request/reply（超时/取消委托 runOperation）、统计与测试用 reset。只做进程内通知，不持久化、不跨进程、不按项目或运行隔离。",
+      "interface": [
+        {
+          "name": "AgentEvents",
+          "kind": "const (frozen object)",
+          "contract": "18 个事件名常量；生产中只用到 AGENT_*、TOOL_CALL_START/END、PROGRESS；LLM_CALL_*、STEP_COMPLETED 由 HookSystem 以字面量字符串发布；HANDOFF_*、THINKING、STREAM_DELTA、USER_INPUT、SCAN_REQUEST 无任何发布或订阅方。"
+        },
+        {
+          "name": "AgentEventBus",
+          "kind": "class (extends EventEmitter)",
+          "contract": "static getInstance() 懒建全局单例；static resetInstance() 移除监听、清订阅、以 Error 取消旧实例全部 pending request；publish(type,payload,{source,target,correlationId}) 同步投递，观察者异常只记 warn 不外抛，若 correlationId 命中 pending 且 type 不等于请求类型则 resolve 该请求；subscribe(type,handler)→取消函数；request(type,payload,{timeout=30000(0 视为默认),source})→Promise<event>，超时抛 Error('AgentEventBus request timeout: ...')，reset 取消时以取消原因拒绝，结束后总会清理 pending；getStats()→{totalEvents, subscriptionTopics, pendingReplies}。继承的 emit 保留原生语义（不计数、不隔离、不触发通配）。"
+        },
+        {
+          "name": "default",
+          "kind": "default export",
+          "contract": "AgentEventBus 类。"
+        }
+      ],
+      "consumers": [
+        "src/agent/runtime/AgentRuntime.ts:231（构造时取单例，发布生命周期/工具/PROGRESS 事件）",
+        "src/agent/runtime/HookSystem.ts:309-357（registerDefaultHooks 以字面量发布 llm:call:start/end、step:completed）",
+        "src/agent/runtime/toolPipeline/observations.ts:143-156（经 runtime.bus 发布工具事件）",
+        "src/agent/strategies/pipeline/attempt.ts:83/127（唯一生产订阅方：按 agentId 计数 TOOL_CALL_START）",
+        "src/agent/strategies/PipelineStrategy.ts:284 等、FanOutStrategy.ts:64 等（直接取单例发布 PROGRESS）",
+        "src/agent/runtime/index.ts、src/agent/index.ts（公开再导出）",
+        "宿主：../Alembic/lib、bin 无任何 import 或订阅"
+      ],
+      "dependencies": [
+        "node:events",
+        "@alembic/core/logging",
+        "#shared/observers.js（observeSafely）",
+        "#shared/operation.js（runOperation）"
+      ],
+      "failureHandling": "publish 隔离每个监听/处理器异常并记 warn；request 的超时、reset 取消、发布异常分别映射为超时 Error、取消原因与原始错误，并在 finally 中清理 pending；迟到拒绝被 void promise.catch 吞掉以免孤立 rejection。",
+      "testCoverage": "test/hook-system.test.ts:20-240 覆盖发布元信息、观察者隔离与快照、once/this 绑定、subscribe 取消、reset 取消 pending、request 超时/同步回复。缺口：取消订阅后 subscriptionTopics 统计；与 HookSystem 字面量事件名的一致性。",
+      "layerFit": "放在 agent/runtime 合适；但作为全局单例且生产几乎只写不读，大部分 RPC/订阅能力是无消费者的公开面（属决定②范围）。",
+      "verdict": "minor-issues"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U20-F1",
+      "file": "src/agent/policies/BudgetPolicy.ts",
+      "line": 84,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "会话 token 限额只靠 reason 字符串传达，被 ExitController 屏蔽后单独配置 maxSessionTokens 完全不生效，并遮蔽后续策略",
+      "evidence": "BudgetPolicy.ts:84-89 `if (this.#maxSessionTokens && totalTokens && totalTokens >= this.#maxSessionTokens) { return { ok: false, action: 'stop', reason: `Budget: session token limit (...) reached — used ${totalTokens}` }`；消费方 ExitController.ts:370-382 `const stageSessionBudget = (ctx.budget?.maxSessionInputTokens as number) || 0; ... if (!result.ok && typeof result.reason === 'string' && result.reason.includes('session')) { return { ok: true, action: 'continue' }; }`；PolicyEngine.ts:31-35 遇到第一个拒绝即返回。BudgetController 只读取 maxSessionInputTokens，从不使用 maxSessionTokens（BudgetController.ts 仅在 :35 声明）。探针（scratchpad probe.mts）：PolicyEngine([new BudgetPolicy({maxSessionTokens:100}), StopAll]) + createExitController，在 input=80/output=80 时返回 {action:'continue'}，而 token 未超时 StopAll 正常返回 policy_stop。",
+      "failureScenario": "声明式 profile 或调用方传 {type:'budget', maxSessionTokens: N}（AgentProfileCompiler.ts:190-192 接受）而未同时给 maxSessionInputTokens：会话总 token 超过 N 后 BudgetPolicy 每轮都返回 session 拒绝，ExitController 因 loop 预算无 maxSessionInputTokens 将其改写为 continue，于是 (1) 文档声称的'会话累计 token 预算'从不生效，运行一直跑到迭代/超时上限；(2) PolicyEngine 短路使排在 BudgetPolicy 之后的任何策略（自定义 stop 策略）从此永远不被评估。即使配置了 maxSessionInputTokens，分类也完全依赖 reason 文案含 'token'/'session'，改一个字就会把 token_budget_exhausted 变成 policy_stop 或失去 graceful SUMMARIZE。当前内置预设未单独配置 maxSessionTokens，因此是下一个调用方会踩的契约漂移；两个会话分支均无测试。",
+      "suggestedFix": "给 validateDuring 返回值增加可选结构化字段 code（'budget_max_iterations' | 'budget_timeout' | 'budget_session_tokens' | 'budget_session_input_tokens'），ExitController 改为按 code 分类而非子串；屏蔽逻辑只针对确实由 stage BudgetController 接管的 code，且屏蔽后应继续评估后续策略（PolicyEngine 增加 validateDuring 的'跳过某 code'选项或由 ExitController 直接逐个评估）。若决定会话预算只归 BudgetController（insightPreset.ts:163-164 的注释已如此声明），则删除 BudgetPolicy 的两个会话分支并在 BudgetController 中实现 maxSessionTokens。返回值新增可选字段不改变公开绑定名/种类；删除会话字段属于公开面变更，依赖决定②。补两个会话分支与 ExitController 组合的单测。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U20-F2",
+      "file": "src/agent/policies/PolicyEngine.ts",
+      "line": 115,
+      "severity": "medium",
+      "category": "security",
+      "title": "fileScope 只检查硬编码的 code.path/filePath/filePaths，code.structure 的 directory 与 code.search 可越出声明的范围",
+      "evidence": "PolicyEngine.ts:115-131 `if (toolName === 'code') { const p = (args?.params || args) ...; if (typeof p?.path === 'string') ...; if (typeof p?.filePath === 'string') ...; if (Array.isArray(p?.filePaths)) ... }`；而 code 工具的 structure 动作读取 `const directory = (params.directory as string) || '.';`（src/tools/runtime/handlers/code.ts:1002），search 动作只有 patterns/glob 没有路径参数；accessGates.ts:139-148 也只把 path/filePath/filePaths 解析到 projectRoot。探针（scratchpad probe2.mts）：SafetyPolicy({fileScope:'/repo/src'}) 下 validateToolCall('code',{action:'structure',params:{directory:'/repo/secrets'}}) 返回 {ok:true}，同参数换成 read 的 path 则被拦截。",
+      "failureScenario": "profile override 声明 {type:'safety', fileScope:'<project>/src'} 想把模型限制在子目录：模型调用 code.structure {directory:'config'} 或 code.search {patterns:['API_KEY']} 即可列出/检索 scope 外（但仍在项目根内）的目录树和文件内容片段，SafetyPolicy 声称的路径边界失效。handler 自身只保证不越出 projectRoot。当前无内置 profile 声明 safety，属于下一个使用 fileScope 的调用方会踩的安全契约漂移。",
+      "suggestedFix": "在 validateSafetyToolCall 中把 code 的 directory 纳入检查（accessGates 同步把 directory 解析到 projectRoot）；对 code.search 在 fileScope 比 projectRoot 窄时要么把 scope 作为搜索根注入，要么拒绝并给出明确原因。更稳的做法是在工具 spec 参数上声明 path 语义（如 x-path: true），由策略层按 spec 抽取路径，去掉按工具名硬编码。只收紧 SafetyPolicy 启用时的行为，不改变公开绑定；无 SafetyPolicy 时宿主行为不变。补 structure/search 的越界用例。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U20-F3",
+      "file": "src/agent/policies/QualityGatePolicy.ts",
+      "line": 37,
+      "severity": "low",
+      "category": "observability",
+      "title": "insight 管线上的运行后质量告警评估的是 produce 阶段回复，且在取消后仍对占位回复报质量不足",
+      "evidence": "QualityGatePolicy.ts:37-40 `const reply = result.reply || ''; if (reply.length < this.#minEvidenceLength) { reasons.push(`分析长度不足: ...`) }`；PipelineStrategy.ts:375-379/415 最终 `reply: lastStage?.reply || ''`，insight 预设的最后一个主阶段是 produce（insightPreset.ts:113），分析质量已由 quality_gate 阶段的 insightGateEvaluator 评估（insightPreset.ts:104-108）；AgentRuntime.ts:404/413 取消时先把 result.reply 改写为 '[run stopped: abort_signal] Execution was cancelled.' 再调用 validateAfter。",
+      "failureScenario": "宿主 bootstrap 的 generate-dimension（basePreset insight、未声明 policies）每次运行都由 QualityGatePolicy 对 produce 阶段的总结回复做 500 字/3 文件引用检查：produce 回复通常是提交汇报而非分析正文，容易产生与真实分析质量无关的 '分析长度不足' quality_warning；用户取消的运行也会额外带一条 quality_warning，诊断里出现误导性的质量告警，掩盖真正的取消原因。仅影响诊断与 result.qualityWarning，不改变持久化。",
+      "suggestedFix": "AgentRuntime 在 cancelled 或 timedOut 时跳过 validateAfter（或 QualityGatePolicy 识别 _pipelineOutcome.outcome !== 'completed' 时返回 ok）；对管线结果改为评估 phases.analyze 的回复，或在 insight 预设中移除运行级 QualityGatePolicy、完全依赖管线内 quality_gate。属于宿主可见诊断变化，不改公开绑定；预设层面的取舍依赖决定④（旧 insight 链与 strict 链收敛）。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U20-F4",
+      "file": "src/agent/policies/QualityGatePolicy.ts",
+      "line": 45,
+      "severity": "low",
+      "category": "duplication",
+      "title": "阈值质量门有两份实现且已漂移，文件引用正则把 e.g./Node.js/v1.2 计为文件引用",
+      "evidence": "QualityGatePolicy.ts:45 `const fileRefCount = (reply.match(/[\\w/-]+\\.\\w{1,6}/g) || []).length;`；PipelineStrategy.ts:1545 `const fileRefCount = (reply.match(/[\\w/]+\\.\\w+/g) || []).length;`，后者不做已持久化提交豁免、只看单阶段 toolCalls；QualityGatePolicy.ts:72 注释称 toGateConfig 是'两份现有公开合同的唯一翻译点'，但全仓生产代码无 toGateConfig 调用方。探针：minFileRefs=3 时 validateAfter({reply:'例如 e.g. 使用 Node.js 与 v1.2 版本'}) 返回 {ok:true}。",
+      "failureScenario": "没有引用任何源文件、只写了 'e.g.'、'Node.js'、版本号的分析也能通过 minFileRefs=3 的底线（Core DIMENSION_COMPLETION_FLOOR 声称与宿主同一标准）；两份实现的正则、豁免规则不同，同一段文本在运行级策略与管线 gate 上得出不同结论，阈值单源化的目的落空。",
+      "suggestedFix": "抽一个共享的 countFileRefs（要求含路径分隔符或命中已知源码扩展名，排除纯版本号/缩写）供 QualityGatePolicy 与 PipelineStrategy.#evaluateGate 共用；让 #evaluateGate 的阈值模式直接复用 QualityGatePolicy.validateAfter，或删除无调用方的 toGateConfig（公开面变更，依赖决定②）。计数口径收紧会改变 quality_warning/gate 判定，属宿主可见行为变化，需随决定④一起落。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U20-F5",
+      "file": "src/agent/policies/PolicyEngine.ts",
+      "line": 108,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "validateSafetyToolCall 中 write_project_file 分支与 terminal bin/args 分支对应的工具形状在生产中不存在，测试固化了假形状",
+      "evidence": "PolicyEngine.ts:108 `if (toolName === 'write_project_file' && args?.filePath) {`——全仓（含宿主 lib）没有名为 write_project_file 的工具；PolicyEngine.ts:98-99 `: typeof args?.bin === 'string' ? formatTerminalExecForSafetyPolicy(args)` 与 :147-152 的格式化函数——terminal 工具只接受 params.command（handlers/terminal.ts:50），且 runtimeSafetyGate 总是传入 params 对象（accessGates.ts:150-153）。test/agent-surface-floor.test.ts:206 用 `{ bin: 'sudo', args: ['whoami'] }`、:226 用 write_project_file 断言拦截。",
+      "failureScenario": "维护者看到 surface-floor 测试通过会以为终端命令与写文件的策略拦截已被覆盖，实际覆盖的是生产永远不会出现的参数形状；真正的写文件入口 code.write 只因恰好使用 path 参数才被检查。若有人据此删改 code 分支，回归不会被这些用例捕获。",
+      "suggestedFix": "删除 write_project_file 分支和 bin/args 回退及 formatTerminalExecForSafetyPolicy，把测试改为生产形状（terminal {action:'exec', params:{command}}、code {action:'write', params:{path}}）。均为模块内私有函数，不影响公开面与宿主行为。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U20-F6",
+      "file": "src/agent/policies/SafetyPolicy.ts",
+      "line": 12,
+      "severity": "low",
+      "category": "duplication",
+      "title": "内置 DANGEROUS_COMMANDS 是 terminalSafety 规则的弱化副本，SAFE_COMMANDS 无任何读取方",
+      "evidence": "SafetyPolicy.ts:13 `/\\brm\\s+-rf\\s+[/~]/` 只匹配 'rm -rf /'；tools/runtime/handlers/terminalSafety.ts:56-80 的 detectDangerousShellPayload 已覆盖 -fr/-r -f 等变体、sudo/su、curl|wget 管道等，并由 terminal handler 在每次执行前调用（terminal.ts:78）。SafetyPolicy.ts:25-47 `static SAFE_COMMANDS = Object.freeze([...])` 在 src、test、宿主中均无读取。",
+      "failureScenario": "依赖 SafetyPolicy 内置黑名单的调用方会以为 'rm -fr /'、'rm -r -f ~' 被策略拦截，实际只是碰巧被下游 terminalSafety 拦下；两份危险命令清单独立演进，任一侧放宽都不会在另一侧产生信号。SAFE_COMMANDS 暗示存在只读白名单语义，但任何路径都不使用它，与真正生效的 checkTerminalCommandAllowlist 白名单混淆。",
+      "suggestedFix": "SafetyPolicy.checkCommand 内部改为先调用 terminalSafety 的 detectDangerousShellPayload（agent→tools 依赖符合分层契约），DANGEROUS_COMMANDS 仅保留为兼容常量或删除；SAFE_COMMANDS 删除或标注废弃。两个静态属性属于公开面，删除依赖决定②；仅复用检测逻辑不改变公开绑定，terminal 的实际拦截结果不变。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U20-F7",
+      "file": "src/agent/policies/PolicyEngine.ts",
+      "line": 140,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "requireApprovalFor 实为硬拒绝，却告诉模型'需要人工确认'，不存在任何审批通道",
+      "evidence": "PolicyEngine.ts:140-142 `if (safety.needsApproval(toolName)) { return { ok: false, reason: `[SafetyPolicy] 工具 \"${toolName}\" 需要人工确认` }; }`；SafetyPolicy.ts:104-106 needsApproval 仅做名单包含判断；runtimeSafetyGate 把它转成 blocked 工具结果（accessGates.ts:154-158），全链路没有暂停、审批或重放机制。",
+      "failureScenario": "profile 声明 requireApprovalFor:['code'] 后，模型每次调用 code 都收到'需要人工确认'，会倾向于等待或反复重试同一工具，浪费迭代直至预算耗尽；运营方看到诊断也会误以为存在可批准的挂起请求。",
+      "suggestedFix": "在没有审批通道前，把拒绝文案改为明确的'工具被安全策略禁止（当前无审批通道）'并在诊断中带 rule 码；若要真正支持审批，需宿主提供审批端口（跨仓库，依赖决定③单宿主假设）。改文案对模型/宿主可见，不改公开绑定。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U20-F8",
+      "file": "src/agent/runtime/AgentEventBus.ts",
+      "line": 25,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "事件常量与 request/subscribe 大多无消费者，HookSystem 另以字面量发布同名事件",
+      "evidence": "AgentEventBus.ts:41-52 的 HANDOFF_REQUEST/ACCEPT/RESULT、THINKING、STREAM_DELTA、USER_INPUT、SCAN_REQUEST 在 src 与宿主中无发布/订阅；LLM_CALL_START/END、STEP_COMPLETED 常量未被引用，而 HookSystem.ts:319/332/345 以 `bus.publish('llm:call:start', ...)`、`'llm:call:end'`、`'step:completed'` 字面量发布；request()（:175-223）与 subscribe()（:151-165）只有 test/hook-system.test.ts 调用，生产唯一订阅方是 attempt.ts:83 的 bus.on。",
+      "failureScenario": "有人改动 AgentEvents.LLM_CALL_START 的值时，HookSystem 的实际发布名不会跟随，订阅常量的新消费者将静默收不到事件；文件头宣称的 Agent 间 request/reply 与 handoff 通信在生产中不存在，误导后续设计在其上叠加能力。",
+      "suggestedFix": "HookSystem 改用 AgentEvents 常量（模块内改动，无公开面影响）；无消费者的常量与 request/subscribe 是否收窄属于公开面变更，依赖决定②，决定前在文件头注明生产仅使用 publish + bus.on 计数。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U20-F9",
+      "file": "src/agent/runtime/AgentEventBus.ts",
+      "line": 156,
+      "severity": "low",
+      "category": "correctness",
+      "title": "取消订阅后不清理空 topic，getStats().subscriptionTopics 持续虚高",
+      "evidence": "AgentEventBus.ts:156-164 取消函数只做 `handlers.splice(idx, 1)`，从不 `this.#subscriptions.delete(type)`；:229 `subscriptionTopics: this.#subscriptions.size`。",
+      "failureScenario": "订阅一个 topic 后立即取消，getStats().subscriptionTopics 仍为 1；在长生命周期进程中按动态 topic 订阅/取消会让 Map 只增不减，统计无法反映真实订阅数，用于泄漏排查时得出错误结论。",
+      "suggestedFix": "splice 后若数组为空则 delete 该 topic。不改公开签名；getStats 数值语义变为'有活跃处理器的 topic 数'，与字段名一致。补一条取消订阅后统计归零的测试。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U20-F10",
+      "file": "src/agent/policies/SafetyPolicy.ts",
+      "line": 108,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "applyToConfig 链与 toGateConfig 在生产中无调用方，SafetyPolicy 还把自身实例塞进 config",
+      "evidence": "SafetyPolicy.ts:108-113 `applyToConfig(config) { return { ...config, safetyPolicy: this }; }`；BudgetPolicy.ts:108-120、Policy.ts:39-41、PolicyEngine.ts:50-56 同名方法；QualityGatePolicy.ts:66-80 toGateConfig。rg 结果：src 与 ../Alembic/lib、bin 中均无 applyToConfig/toGateConfig 调用，仅 test/agent-surface-floor.test.ts:345 调用 toGateConfig。",
+      "failureScenario": "新调用方若按命名使用 PolicyEngine.applyToConfig 生成可序列化配置，会得到含 SafetyPolicy 实例（含 RegExp 与私有字段）的对象，JSON 序列化后 safetyPolicy 变成 {}，安全约束静默丢失；当前无生产路径触发。",
+      "suggestedFix": "依赖决定②：若收窄公开面，删除 applyToConfig 链与 toGateConfig；若保留，SafetyPolicy.applyToConfig 应写入可序列化的选项快照而非实例，并在注释说明无生产调用方。",
+      "confidence": "high",
+      "scope": "public-api"
+    }
+  ],
+  "crossFileNotes": [
+    "BudgetPolicy 与 BudgetController 都持有会话 token 预算：insightPreset 注释声明会话限额由 BudgetController 管理，BudgetController 只实现 maxSessionInputTokens，BudgetPolicy 又实现两种会话限额，ExitController 再用 reason 子串把 BudgetPolicy 的会话结果屏蔽掉——三处对'谁拥有会话预算'的理解不一致，应收敛为单一拥有者（见 U20-F1）。",
+    "策略决策契约 {ok, action?, reason?} 没有结构化码：ExitController 用 'token'/'session' 子串分类、runtimeSafetyGate 用 reason 作为工具错误文本。建议 Policy 决策增加可选 code 字段，由 ExitController 与工具管线按码路由。",
+    "SafetyPolicy 的路径/命令语义分散在三处：PolicyEngine.validateSafetyToolCall（按工具名硬编码参数）、accessGates.runtimeSafetyGate（只把 path/filePath/filePaths 解析到 projectRoot）、terminalSafety（真正的终端拦截）。路径参数应由工具 spec 声明，策略层按 spec 抽取（见 U20-F2/F5/F6）。",
+    "runtimeBridge.ts:72 只把第一个 SafetyPolicy 作为 request.runtime.safetyPolicy 透传，而 validateToolCall 叠加所有 SafetyPolicy；Agent 工具与宿主 ToolContextFactory 都不读取该字段，是无消费者的透传管道（属 runtimeBridge/kernel 单元，决定②范围）。",
+    "QualityGatePolicy.validateAfter 与 PipelineStrategy.#evaluateGate 是同一阈值门的两份实现，toGateConfig 本应是两者的桥但无人调用；与决定④（旧 insight 链与 strict 链收敛）一起处理（见 U20-F3/F4）。",
+    "AgentEventBus 是全局单例，PipelineStrategy/FanOutStrategy 直接 getInstance() 而非使用 runtime.bus；attempt.ts 依赖 payload.agentId 过滤跨运行事件。若后续需要按项目/运行隔离事件，应改为注入 runtime.bus。",
+    "PolicyEngine.validateToolCall 对非 code 工具的相对路径按 process.cwd() 解析（SafetyPolicy.checkFilePath 的 path.resolve），只有 runtimeSafetyGate 预先解析了 code 的路径；直接调用公开 validateToolCall 的新调用方需自行先解析到项目根，此前提应写进方法注释。"
+  ]
+}

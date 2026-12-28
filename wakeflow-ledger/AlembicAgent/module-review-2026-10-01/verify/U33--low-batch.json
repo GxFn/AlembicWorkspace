@@ -1,0 +1,44 @@
+{
+  "verdicts": [
+    {
+      "findingId": "U33-F6",
+      "verdict": "confirmed",
+      "reasoning": "属实。CompactionConfig.enableL4LLM（ContextWindow.ts:112-113）只在 needsL4Compaction（493-496）里读取，compactL4（504 起）不检查它。BudgetController 有自己的 #enableL4Compaction（156-157，config 或环境变量 ALEMBIC_AGENT_ENABLE_L4_COMPACTION），#requestL4IfReady（550 起）只看这个开关。激进 session 压力路径（236-238）直接调用 #requestL4IfReady，不经过 needsL4Compaction。所以窗口阈值路径要两个开关同时打开，session 压力路径只要环境变量。生产中唯一的构造点 SystemRunContextFactory.ts:32 是 new ContextWindow(tokenBudget)，不传 compactionConfig，enableL4LLM 恒为 false，窗口阈值路径在生产中从不触发。目前没有调用方传 enableL4LLM:false，文档描述的失效场景尚未发生，但两个开关的语义确实漂移了。按契约漂移且当前调用方未触发计，属于 low。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "不改公开面的最小修复：compactL4 开头在 !#enableL4LLM 时短路，写 info 日志，返回 {level:4, removed:0, failed:true, reason:'l4_disabled'} 之类的结果；同时让 BudgetController 在创建或注入时把自身开关同步给 ContextWindow，或者在注释里明确“ContextWindow.enableL4LLM 只控制窗口阈值判定，执行权在 BudgetController”。注意 compactL4 加短路后，开启环境变量但没传 enableL4LLM 的 session 压力路径会从可执行变为不可执行，这是可见行为变化，应先确认唯一开关以哪个为准。删除 enableL4LLM 字段取决于待定决定②（公开面收窄）。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U33-F7",
+      "verdict": "confirmed",
+      "reasoning": "逐条核对均属实。resolveTokenBudget 的注释（220-225）写的是 48000/32000/24000/12000/×0.7，代码（258-268）是 isSystem ? 48k:36k / 32k:24k / 24k:20k / 14k:12k / ×0.75:0.65，小窗口档 system 预算是 14000，不是 12000。compactIfNeeded 注释写“L0 ≥0.40 时 getToolResultQuota 降档”，但 397 行解构时丢弃了 t0，getToolResultQuota（905-921）的固定阶梯从 0.5 开始，全文件没有读取 thresholds[0] 的地方。不变量 3“压缩到 TOKEN_BUDGET 以内”：L3 保留最近轮次，不保证落入预算。不变量 4“不通过追加 user 消息控制 AI 行为”与 appendUserNudge（294-309）用 runtime_nudge user 消息引导模型的做法直接矛盾。纯注释漂移，属于 low。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "只改注释：resolveTokenBudget 列出 system 与非 system 两套档位和 0.75/0.65 系数；compactIfNeeded 的 L0 一行改为“getToolResultQuota 使用独立的固定阶梯（0.5/0.7/0.85/0.95），不读取 thresholds[0]”，并在 CompactionConfig.thresholds 注释中注明第 0 位当前无效；不变量 3 改为“尽量压缩，L3 至少保留最近轮次，不保证严格落入预算”；不变量 4 改为“运行时引导只通过单条 runtime_nudge user 消息，新 nudge 替换旧 nudge”。若要让 getToolResultQuota 读取 t0，会改变行为，需另行决定；删除 thresholds 第 0 位属于公开类型变更（待定决定②）。",
+      "behaviorChange": "none"
+    },
+    {
+      "findingId": "U33-F8",
+      "verdict": "confirmed",
+      "reasoning": "属实。SystemRunContextFactory（src/agent/service/SystemRunContextFactory.ts:19/23/31）只持有 Pick<AiProvider,'model'>，调用 resolveTokenBudget 时只传 isSystem，不传 provider。resolveTokenBudget（242-243）于是回退到 process.env.ALEMBIC_AI_PROVIDER。ModelRegistry.resolve（ModelRegistry.ts:54-67）严格按 provider 和 apiModelId 精确匹配，'auto'、别名或空值都会返回 undefined，随后静默走 MODEL_CONTEXT_WINDOWS 正则表，再落到默认 32000（即非 system 场景预算 12000），全程没有日志。主 provider 自动回退到另一个 provider 时，环境变量里的 provider 与实际 provider 不一致，同样会查错。这违反了仓库“回退/降级必须有日志”的规则，也存在两份模型窗口数据。宿主是否用 tokenBudget 计算 analyst 预算未逐一核实，但预算偏低本身已经可达。按发现原有分级保持 low；可观测性缺失这一点接近 medium 的边缘。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "分两步，都不改公开面。(1) 在 resolveTokenBudget 回退到正则表或默认 32000 时写 info/warn 日志，带上 providerHint、modelName 和所选路径（registry/regex/default）。(2) SystemRunContextFactory 把 Pick 扩为 'model'|'name'，传入 provider: this.#aiProvider?.name，这属于另一个单元的修改；可选地在 registry 查不到时按 apiModelId 跨 provider 再查一次。删除 MODEL_CONTEXT_WINDOWS 静态成员属于公开面变更，取决于待定决定②（公开面收窄）。第 (2) 步可能改变部分模型的预算数值，属于可见行为变化，需在回填中说明。",
+      "behaviorChange": "public-api"
+    },
+    {
+      "findingId": "U33-F9",
+      "verdict": "confirmed",
+      "reasoning": "属实。snipHeadTail（1196 起）先用初始 keepHead/keepTail 计算 omitted 并生成 marker，随后在 overflow>0 时收缩 safeTail，必要时再收缩 keepHead，但 marker 不再重算。只要发生收缩，marker 里的省略字数就会小于实际省略量；小 budget 时 safeTail 可能整体收缩为 0，偏差最大可达 keepTail 加上被削掉的 keepHead。只影响审计 marker 的准确性，不影响截断本身和预算上界，属于 low。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "收缩完成后，用最终的 keepHead/safeTail 计算 omitted = text.length - keepHead - safeTail 并重建 marker。新 marker 的数字位数可能不同，导致长度变化，可以用固定上界预留（例如按 text.length 的位数生成 marker 来计算预算），或者循环重算直到 overflow ≤ 0，保持 keepHead + marker.length + safeTail ≤ budget 的不变量。补一条小 budget 的单元测试，断言 marker 数字等于实际省略量，并检查依赖 marker 文本的现有测试。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U33-F10",
+      "verdict": "confirmed",
+      "reasoning": "属实。limitSearchResult 只在 1295 行被调用，前提是 result 为非 null 对象且带有 matches（batchResults 分支已提前返回），所以 1318-1324 行的 string 分支和非对象分支不可达。末尾 1352-1353 行仍是纯头截断加 '[truncated]'，会切坏 JSON、丢掉末尾的 _note/total，与同函数其他分支已统一使用的 snipHeadTail 不一致。limitFileContent（1410-1436）按整行累积 head/tail，首行长度超过 headBudget 时 head 为空，尾行超过 tailBudget 时 tail 也为空，content 只剩 marker。这些都是 V1 结构化兼容路径，生产中基本不可达，属于 low（死代码加一致性问题）。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "删除 limitSearchResult 中两个不可达分支，参数类型收窄为 SearchResultLike；末尾截断改为 snipHeadTail(str, maxChars, LIMIT_SNIP_MARKER_TAG)。limitFileContent 在 head 为空（或 head 与 tail 都为空）时退化为对 content 做 snipHeadTail 字符级头尾截断，并写诊断日志。均为模块私有函数，不涉及公开面。如果要整体删除 V1 结构化兼容路径，需先扫描生产来源，提供替代入口并补测试，按仓库删除规则执行，并且与待定决定③（单宿主假设与旧宿主兼容分支）相关。",
+      "behaviorChange": "internal"
+    }
+  ]
+}

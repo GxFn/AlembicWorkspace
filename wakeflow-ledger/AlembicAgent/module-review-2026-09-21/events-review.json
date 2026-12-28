@@ -1,0 +1,278 @@
+{
+  "baseCommit": "447b625",
+  "mode": "bounded read review followed by parent-authorized Agent-only fixes; main; frozen; no build/commit",
+  "reviewedFiles": [
+    {
+      "path": "src/agent/runtime/AgentEventBus.ts",
+      "readAllLinesAtBase": 198,
+      "role": "Broadcast and public request/reply bus; generic EventEmitter listeners and topic subscriptions.",
+      "consumers": [
+        "AgentRuntime constructor/run/tool/progress events",
+        "registerDefaultHooks LLM/exit bridge",
+        "PipelineStrategy and FanOutStrategy progress",
+        "pipeline/attempt native tool-start accounting"
+      ],
+      "conclusion": "Fixed observer isolation across publish listener channels and listener snapshot; request lifecycle delegates deadline/cleanup to shared runOperation; reset cancels old pending requests.",
+      "retained": [
+        "Public inherited emit remains ordinary EventEmitter behavior; safe observer dispatch is the publish boundary.",
+        "Preserves generic listener this/once/order, event payload identity, synchronous request publication, correlation matching, 30000ms default and legacy zero-to-default semantics.",
+        "No new AbortSignal request option or TTL/priority/filter API; removed stale unsupported header claim.",
+        "Cancellation stops waiting; it cannot undo effects already started by an observer."
+      ]
+    },
+    {
+      "path": "src/agent/runtime/HookSystem.ts",
+      "readAllLinesAtBase": 353,
+      "role": "Priority extension hooks, tool-before false blocking, observer diagnostics and compatible LLM/exit event bridge.",
+      "consumers": [
+        "AgentRuntime emits awaited tool:execute:before and synchronous LLM/tool/iteration/finalize events",
+        "Public runtime hookSystem getter and runtime barrel exports"
+      ],
+      "conclusion": "Fixed stable snapshots, shared once-claim state, PromiseLike handling, diagnostic-failure isolation and hook-error redaction before developer-facing metadata/logging.",
+      "retained": [
+        "Synchronous handlers still run inline in async emit; await only real thenables.",
+        "Existing hook exception behavior remains diagnostic-only; a later explicit false still blocks.",
+        "emitSync does not support blocking or await observers; rejected promises are observed.",
+        "AgentRuntime remains lifecycle/deadline owner; EventBus and ToolExecutionPipeline responsibilities stay separate.",
+        "Corrected obsolete module/header/synchronous-return documentation."
+      ]
+    },
+    {
+      "path": "src/agent/runtime/DiagnosticsCollector.ts",
+      "readAllLinesAtBase": 371,
+      "role": "Per-run diagnostics and efficiency aggregation with JSON snapshots.",
+      "consumers": [
+        "AgentRuntime options and strategy result merge",
+        "PipelineStrategy gate collector merge",
+        "pipeline/attempt single final diagnostics merge",
+        "runtime-efficiency and lifecycle regression suites"
+      ],
+      "conclusion": "Identified and forwarded two concrete defects to parent; this subagent did not edit the file. Parent subsequently reported the Diagnostics scope frozen.",
+      "findingsAtBase": [
+        {
+          "lines": [
+            243,
+            246
+          ],
+          "issue": "Non-finite externally supplied counters can make merge run forever; controlled child reached merge(Infinity), did not finish, and was terminated at 500ms.",
+          "suggestion": "Validate finite nonnegative counters, then O(1) addition instead of per-count loops."
+        },
+        {
+          "lines": [
+            75,
+            326,
+            328,
+            332
+          ],
+          "issue": "warnings/blockedTools/gateFailures snapshots retain mutable entry references; changing returned warning.message mutates the collector.",
+          "suggestion": "Detach entries consistently at capture/merge/output boundaries."
+        }
+      ],
+      "retained": [
+        "Shared collector identity via from(existingCollector) is intentional.",
+        "Diagnostics is not a new independent control-flow or cancellation owner."
+      ]
+    },
+    {
+      "path": "src/agent/runtime/AgentMessage.ts",
+      "readAllLinesAtBase": 282,
+      "role": "Normalized internal message and explicit channel factories with awaitable reply callback.",
+      "consumers": [
+        "AgentService.buildAgentMessage normalizes entry context and metadata",
+        "SingleStrategy forwards content/history/context",
+        "FanOutStrategy creates internal per-item messages",
+        "AgentRuntime awaits reply"
+      ],
+      "conclusion": "No confirmed blocker in this bounded review; no product edit.",
+      "retained": [
+        "reply deliberately awaits and propagates transport failure; timeout/cancellation policy belongs to the owning runtime/host.",
+        "toJSON excludes replyFn and history bodies but intentionally retains content/metadata; it is not a developer-safe output projection.",
+        "fromHttp/fromCli/fromMcp have no production call site in this repository scan but remain public compatibility factories; no adjacent-repository deletion decision was inferred."
+      ]
+    }
+  ],
+  "fixedFindings": [
+    {
+      "id": "eventbus-observer-isolation",
+      "severity": "P2",
+      "path": "src/agent/runtime/AgentEventBus.ts",
+      "line": 121,
+      "before": "Generic on listener throws escaped publish and skipped later subscribers; async subscribe rejection was unhandled.",
+      "after": "Raw generic listener wrappers preserve once/this, all channels snapshot before dispatch, shared observeSafely isolates both observer and diagnostic failures."
+    },
+    {
+      "id": "eventbus-request-lifecycle",
+      "severity": "P2",
+      "path": "src/agent/runtime/AgentEventBus.ts",
+      "line": 175,
+      "before": "Publication failure rejected outer request but left an orphan inner timeout; reset cleared the map but left timers/promises; >2^31 and Infinity expired after Node timer overflow.",
+      "after": "Shared runOperation owns waiting/deadline; publication errors settle the same reply promise; reset aborts/rejects old pending work; finally releases pending state."
+    },
+    {
+      "id": "hook-dispatch-control",
+      "severity": "P1",
+      "path": "src/agent/runtime/HookSystem.ts",
+      "line": 173,
+      "before": "Self-unsubscribe shifted the live array and skipped a later false hook; real Runtime probe executed the host once. PromiseLike false was also ignored.",
+      "after": "Stable dispatch snapshot and shared thenable detection retain blocking decisions and synchronous order."
+    },
+    {
+      "id": "hook-once-claim",
+      "severity": "P2",
+      "path": "src/agent/runtime/HookSystem.ts",
+      "line": 152,
+      "before": "Concurrent emissions behind a slow regular hook both invoked the same once entry; synchronous reentry also duplicated it.",
+      "after": "Snapshots share entry.fired, atomically set before callback; no list-presence shortcut changes current-snapshot unsubscribe behavior."
+    },
+    {
+      "id": "hook-diagnostic-isolation",
+      "severity": "P2",
+      "path": "src/agent/runtime/HookSystem.ts",
+      "line": 252,
+      "before": "Logger or frozen metadata failure inside error reporting escaped isolation and skipped later hooks.",
+      "after": "Shared safe observation contains diagnostic failure while preserving local hook error and later false decision."
+    },
+    {
+      "id": "hook-diagnostic-redaction",
+      "severity": "P2",
+      "path": "src/agent/runtime/HookSystem.ts",
+      "line": 267,
+      "before": "Hook error appended raw credential-shaped text after Runtime sanitized developer-facing event metadata.",
+      "after": "Existing redactDeveloperText is the only redactor; real Runtime regression verifies marker absence from processEvent, public hook diagnostics and log calls while keeping ordinary detail."
+    }
+  ],
+  "verification": [
+    {
+      "phase": "baseline",
+      "command": "tmp/npm-cache/_npx/52027bd8fc0022aa/node_modules/.bin/node node_modules/vitest/vitest.mjs run test/hook-system.test.ts test/agent-lifecycle.test.ts",
+      "log": "events-baseline.log",
+      "exitCode": 0,
+      "passed": 40
+    },
+    {
+      "phase": "eventbus-red",
+      "command": "tmp/npm-cache/_npx/52027bd8fc0022aa/node_modules/.bin/node node_modules/vitest/vitest.mjs run test/hook-system.test.ts -t AgentEventBus",
+      "log": "events-bus-red.log",
+      "exitCode": 1,
+      "failed": 8,
+      "passed": 6
+    },
+    {
+      "phase": "eventbus-green",
+      "command": "tmp/npm-cache/_npx/52027bd8fc0022aa/node_modules/.bin/node node_modules/vitest/vitest.mjs run test/hook-system.test.ts -t AgentEventBus",
+      "log": "events-bus-green.log",
+      "exitCode": 0,
+      "passed": 14
+    },
+    {
+      "phase": "hooks-red",
+      "command": "tmp/npm-cache/_npx/52027bd8fc0022aa/node_modules/.bin/node node_modules/vitest/vitest.mjs run test/hook-system.test.ts -t HookSystem",
+      "log": "events-hooks-red.log",
+      "exitCode": 1,
+      "failed": 8,
+      "passed": 3
+    },
+    {
+      "phase": "once-overlap-red",
+      "command": "tmp/npm-cache/_npx/52027bd8fc0022aa/node_modules/.bin/node node_modules/vitest/vitest.mjs run test/hook-system.test.ts -t 'claims an async once|diagnostic failures'",
+      "log": "events-hooks-overlap-red.log",
+      "exitCode": 1,
+      "failed": 1,
+      "passed": 4
+    },
+    {
+      "phase": "hooks-green",
+      "command": "tmp/npm-cache/_npx/52027bd8fc0022aa/node_modules/.bin/node node_modules/vitest/vitest.mjs run test/hook-system.test.ts -t HookSystem",
+      "log": "events-hooks-overlap-green.log",
+      "exitCode": 0,
+      "passed": 13
+    },
+    {
+      "phase": "long-timeout-red",
+      "command": "tmp/npm-cache/_npx/52027bd8fc0022aa/node_modules/.bin/node node_modules/vitest/vitest.mjs run test/hook-system.test.ts -t 'timer overflow'",
+      "log": "events-long-timeout-red.log",
+      "exitCode": 1,
+      "failed": 2
+    },
+    {
+      "phase": "redaction-red",
+      "command": "tmp/npm-cache/_npx/52027bd8fc0022aa/node_modules/.bin/node node_modules/vitest/vitest.mjs run test/hook-system.test.ts -t 'redacts hook failures'",
+      "log": "events-redaction-red.log",
+      "exitCode": 1,
+      "failed": 1
+    },
+    {
+      "phase": "redaction-green",
+      "command": "tmp/npm-cache/_npx/52027bd8fc0022aa/node_modules/.bin/node node_modules/vitest/vitest.mjs run test/hook-system.test.ts",
+      "log": "events-final-green.log",
+      "exitCode": 0,
+      "passed": 30
+    },
+    {
+      "phase": "sync-compatibility-red",
+      "command": "tmp/npm-cache/_npx/52027bd8fc0022aa/node_modules/.bin/node node_modules/vitest/vitest.mjs run test/hook-system.test.ts -t 'keeps synchronous hooks inline'",
+      "log": "events-sync-compat-red.log",
+      "exitCode": 1,
+      "failed": 1,
+      "note": "Caught and fixed an intermediate unconditional-await compatibility regression before freezing."
+    },
+    {
+      "phase": "final-regression",
+      "command": "tmp/npm-cache/_npx/52027bd8fc0022aa/node_modules/.bin/node node_modules/vitest/vitest.mjs run test/hook-system.test.ts test/agent-lifecycle.test.ts test/AgentRuntime.test.ts",
+      "log": "events-regression-green.log",
+      "exitCode": 0,
+      "files": 3,
+      "passed": 88,
+      "hookFileTests": 31
+    },
+    {
+      "phase": "typecheck",
+      "command": "tmp/npm-cache/_npx/52027bd8fc0022aa/node_modules/.bin/node node_modules/typescript/bin/tsc -p tsconfig.json --noEmit",
+      "log": "events-typecheck.log",
+      "exitCode": 0
+    },
+    {
+      "phase": "lint",
+      "command": "node_modules/.bin/biome check src/agent/runtime/AgentEventBus.ts src/agent/runtime/HookSystem.ts test/hook-system.test.ts",
+      "log": "events-lint.log",
+      "exitCode": 0
+    },
+    {
+      "phase": "layer",
+      "command": "tmp/npm-cache/_npx/52027bd8fc0022aa/node_modules/.bin/node scripts/lint-layer-contract.mjs",
+      "log": "events-layer.log",
+      "exitCode": 0
+    },
+    {
+      "phase": "diff-check",
+      "command": "git diff --check -- src/agent/runtime/AgentEventBus.ts src/agent/runtime/HookSystem.ts test/hook-system.test.ts",
+      "exitCode": 0
+    }
+  ],
+  "selfReview": {
+    "spec": "pass: only authorized EventBus/HookSystem implementation and existing hook-system tests; shared helper and redactor reused; no public API additions, no default gate changes, no product implementation moved to another repository.",
+    "quality": "pass: dispatch snapshots separate public observer behavior from Node emit; once ownership survives overlap/reentry; request has no independent timer algorithm; all existing failure-open hook behavior preserved except explicit false must still block.",
+    "postVerificationChange": "Only explanatory header/module/reset comments changed after the passing test/type/lint/layer run; no runtime behavior changed.",
+    "remainingOwnedBlockers": []
+  },
+  "ownedHashes": [
+    {
+      "path": "src/agent/runtime/AgentEventBus.ts",
+      "sha256": "979c03e1836925e66c7a7dbcf2ef43ecd9b16c20f6b64c9c59608315811a7eaa"
+    },
+    {
+      "path": "src/agent/runtime/HookSystem.ts",
+      "sha256": "9f3201376ee749e6199577eaadc7987f55a62947f42b282fb708b56a65cab985"
+    },
+    {
+      "path": "test/hook-system.test.ts",
+      "sha256": "927a2e262af61be3e7c0bd92d4b74705b49ed53b62205165e6248817b812a6a3"
+    }
+  ],
+  "noCommitReason": "Parent owns the single final full check/build and commit; subagent was explicitly prohibited from building or committing.",
+  "limits": [
+    "No full check/build by this subagent; parent will perform it after freeze.",
+    "No Main/Core or Wakeflow state edits.",
+    "Diagnostics findings were reported to the parent scope; AgentMessage was reviewed without edits."
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "id": "U38-F4",
+  "verdict": "confirmed",
+  "reachable": "yes",
+  "adjustedSeverity": "low",
+  "behaviorChange": "internal",
+  "realCallChain": "../Alembic/lib/recipe-pipeline/generate/completion/CompletionSteps.ts consolidateSemanticMemory → EpisodicConsolidator.consolidate(sessionStore,{clearPrevious:true}) → #extractFromFindings 生成带 sourceDimension/sourceEvidence/relatedEntities/tags 的 CandidateMemoryEntry → PersistentMemory.consolidate → MemoryConsolidator.consolidate：findSimilar 命中 0.6≤sim<0.85 走 :146-152 MERGE（只写 content/importance/relatedMemories），≥0.85 走 :134-137 UPDATE（只写 importance/accessCount），矛盾替换 :289-292 只写 content/importance；仅 ADD（:125/:160）借对象展开把这些字段写入 MemoryStore.add。",
+  "probe": "tmp/review-probes/U38-F4/metadata-loss.probe.test.ts（node:sqlite 适配，经生产路径 EpisodicConsolidator→PersistentMemory）：dim-a 与 dim-b 两条不矛盾、相似度落在 MERGE 区间的 finding，结果 merged=1、只剩 1 行；行 content 含 B 的 RedisStore，但 source_dimension='dim-a'、tags=['dim-a']、source_evidence='src/a/UserService.ts'，related_entities 不含 B 的实体。探针 1/1 通过，现象复现。",
+  "reasoning": "现象成立：生产宿主唯一调用链（Main 完成阶段 clearPrevious:true）可达，MERGE/UPDATE/矛盾替换三条路径都不写后到候选的维度、证据、实体和 tags，B 的文本被并入 A 的行后以 A 的来源出现；CandidateMemory 类型也未声明 ADD 实际写入的字段，类型与行为不一致。台账 R06 未把此行为记为有意设计。但严重度应下调：(1) 本仓 MemoryRetriever.retrieve/search/toPromptSection/load 只按 type/source/content/importance/access_count 排序和渲染，宿主 ../Alembic/lib 与 Core 也没有任何按 source_dimension、tags、related_entities 检索或展示 semantic_memories 的读者（Core 仅有 schema、索引和通用 Repository CRUD）；审阅者描述的“按维度或实体检索时只能以 A 的身份出现”今天没有消费者，丢失的是无人读取的来源元数据。(2) 类型漂移对下一个直接调用者是编译期可见的：给 PersistentMemory.consolidate 传带 tags 的对象字面量会触发多余属性报错，不会静默踩坑；只有像 EpisodicConsolidator 那样经自定义结构接口传入时才会走展开写入。(3) CandidateMemory 未从 memory/index.ts 或根 facade 导出，不在公开面上。因此现象确认，但属于持久化来源元数据不准确且当前无读者，按 low 计。",
+  "fixGuidance": "在 MemoryConsolidator.ts 的 CandidateMemory 中显式声明 ADD 路径实际写入的 sourceDimension?/sourceEvidence?/relatedEntities?/tags?/ttlDays?（该类型未进入公开导出，不影响签名清单）。MERGE/UPDATE 时对 tags、relatedEntities 取并集并截断，sourceEvidence 只在为空时补；矛盾替换时用新候选的来源元数据覆盖（内容已换成新候选）。MemoryUpdates 目前没有 sourceDimension/sourceEvidence，需要在 MemoryStore.update 增加对应列的更新分支并补单测。若暂不修，至少在 MERGE/UPDATE 的 debug 日志里注明丢弃了后到候选的来源维度，并在类型注释里说明只有 ADD 会保留来源元数据。",
+  "contractRisk": "CandidateMemory 不在公开导出面（只经 PersistentMemory.consolidate 的参数类型间接可见），扩展可选字段不增删运行时绑定。行为变化只体现在 semantic_memories 行的 tags/related_entities/source_* 列，当前没有读者，对宿主无可见差异。"
+}

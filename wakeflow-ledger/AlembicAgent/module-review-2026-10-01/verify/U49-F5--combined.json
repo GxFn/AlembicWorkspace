@@ -1,0 +1,12 @@
+{
+  "id": "U49-F5",
+  "verdict": "refuted",
+  "reasoning": "1) 设计意图明确：StrictAnalysisEpochSnapshotInputV1.populations 类型是 readonly unknown[]，analysisLoop.ts:141-144 注释写明 population 载荷只进入 snapshotHash，事实/日程权威来自经哈希校验的 context，即 Agent 侧把载荷当作不透明值，不承担载荷与 populationHashes 的结构绑定。2) 仓内调用方依赖这种不透明性：src/agent/evaluation/StrictProductionFixtureEvaluation.ts:173/185 传入 kind=FrozenSourcePopulationV1 的载荷（无 populationHash 字段），而 context.populationHashes 为 [hashCanonical(sourceManifest)]，两者按建议的规则必然不相等；test/strict-iterative-analysis.test.ts:67/663 等用例的载荷为 {populationId, revision, factIds}，同样无 populationHash。按建议修复会直接打断仓内固定评估链与现有测试，说明这不是遗漏而是契约选择。3) 唯一生产宿主 ../Alembic/lib/recipe-pipeline/generate/strict/StrictAnalysisRuntime.ts 在 :176/188、:340/370、:422/430/435 三处都从同一个 state.populations 数组同时派生 populations 与 populationHashes（populationHashes: state.populations.map(p => p.populationHash)），按构造一致；审阅者的失败场景需要假设未来宿主重构漏写，当前不可达。4) 宿主侧 Analyst 输出另有 lineage 校验（strict/lineage.ts:128 用 epoch.population.populationHash 对照 context.populationHashes），载荷/哈希脱节时会以 STRICT_*_POPULATION 类错误码暴露，并非完全无法定位。综上，属有意设计且无可达失败路径，驳回。",
+  "reachable": "no",
+  "realCallChain": "Alembic StrictAnalysisRuntime.ts executeAnalysisExpansion/seal -> state.populations.push(population); createStrictAnalysisContextProjectionV1({populationHashes: state.populations.map(r => r.populationHash)}) -> createStrictAnalysisEpochSnapshotV1({context, populations: state.populations}) -> PipelineStrategy.ts:1322 / StrictProductionStages.ts:281 重新规范化 -> StrictProductionPrompts.ts:25 序列化 epoch.populations；另一调用方 StrictProductionFixtureEvaluation.ts:182 使用不带 populationHash 的不透明载荷。",
+  "probe": "未写探针：静态证据已足以驳倒。StrictProductionFixtureEvaluation.ts:173-185 与 test/strict-iterative-analysis.test.ts:67 的载荷均不带 populationHash，且 populationHashes 不由载荷派生，建议的 STRICT_ANALYSIS_POPULATION_AUTHORITY_MISMATCH 校验会让这些合法调用失败；宿主三处构造点均从同一数组派生两者。",
+  "adjustedSeverity": "none",
+  "fixGuidance": "不建议修改。若担心未来宿主漂移，应在宿主 StrictAnalysisRuntime 内（宿主拥有载荷形状）加一致性断言或测试，而不是在 Agent 通用契约里把 unknown[] 收紧为带 populationHash 的结构；后者会破坏仓内 fixture 评估链与既有测试，并属于契约语义变更，需要单独决定。",
+  "behaviorChange": "none",
+  "contractRisk": "建议的修复本身才是契约风险：会把 populations 从不透明载荷收紧为必须携带 populationHash 且与 context 精确相等，打断 StrictProductionFixtureEvaluation 和 strict-iterative-analysis 测试中的合法输入，并改变 createStrictAnalysisEpochSnapshotV1（公开导出）的接受域。"
+}

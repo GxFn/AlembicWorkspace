@@ -1,0 +1,137 @@
+{
+  "schemaVersion": 1,
+  "exclusiveOwner": "assembly structure/consumer/parity reviewer; only assembly-* files",
+  "baseline": "5ba9612b2c9334af2948ee6a62e0907ea03f2272",
+  "scope": {
+    "readOnly": true,
+    "noFormalEdits": true,
+    "noBuild": true,
+    "noFullcheck": true,
+    "noCommit": true,
+    "noSpawn": true,
+    "noNeighborWrites": true,
+    "noRealKeys": true
+  },
+  "files": [
+    {
+      "path": "src/agent/runtime/AgentRuntime.ts",
+      "baselineSha256": "f5fc1c32f127f072511c00cc4c54cb632465ad8a4eae0478b57ad015762c489e",
+      "role": "Loop-local capability resolver, capability/extra-tool union, current-resource catalog query, stage diagnostics and execution-context admission.",
+      "callers": "AgentRuntimeBuilder and public direct Runtime; PipelineStrategy forwards stage overrides."
+    },
+    {
+      "path": "src/agent/service/AgentRuntimeBuilder.ts",
+      "baselineSha256": "44c071d341215dc67b8ea6253a51748074eb96539303df8e8daa818031abfd15",
+      "role": "Instantiates compiled profile preset blocks into Runtime, capabilities, policies, strategy and host adapters.",
+      "callers": "AgentService receives Main-injected compiler output; direct Builder compiles via shared default compiler."
+    },
+    {
+      "path": "src/agent/profiles/AgentProfileCompiler.ts",
+      "baselineSha256": "01471b23fb36e43d1829c866c4ac853a939e112da25bc2f474c85ad69572498c",
+      "role": "Compiles serializable definitions/refs/overrides into runtime declarations, policy objects, dynamic stage plans and additive tool IDs.",
+      "callers": "Main AgentModule injects registry/factories into AgentService; Main PcvStageNodeMap compiles actual stage policy projections."
+    },
+    {
+      "path": "src/agent/profiles/AgentStageFactoryRegistry.ts",
+      "baselineSha256": "abc3d1c024c5face3a3195c8f032e93a6638bad4058595e08b25da734bdb4717",
+      "role": "Named dynamic stage factories, task-specific stage/prompt/budget decisions, returning own ordinary config containers.",
+      "callers": "AgentProfileCompiler pipeline strategy compilation; tests ensure independent budgets/gates."
+    },
+    {
+      "path": "src/tools/runtime/toolsets/CapabilityRegistry.ts",
+      "baselineSha256": "36dd75833f40a8447ba0bfdfab9882e6df89b255c38e61d0841552be84f7cea4",
+      "role": "Name-to-constructor registry with explicit create/register surface.",
+      "callers": "Builder creates initial instances with shared opts; Runtime fallback creates only absent override names."
+    },
+    {
+      "path": "src/tools/runtime/toolsets/RuntimeCapability.ts",
+      "baselineSha256": "4afd995bedd8b175ea9bfcc3830ec84bd92eec04923c49b26d29d95d94c800d1",
+      "role": "Built-in capability action declarations, deterministic registry-derived prompt description, compatibility toDef projection.",
+      "callers": "Conversation/GenerateAnalyze/GenerateProduce/Scan/Evolution/System subclasses; external ToolRouter capability definition."
+    },
+    {
+      "path": "src/tools/runtime/toolsets/Capability.ts",
+      "baselineSha256": "eb88a8b57df5f2459a590ab764439119cf763687682c85186ab98c6d3d4d64f9",
+      "role": "Minimal generic capability lifecycle and prompt port independent of Agent orchestration.",
+      "callers": "Builder/Runtime instanceof and hook/context invocation; built-in RuntimeCapability superclass."
+    }
+  ],
+  "minimalConclusion": "Keep Builder, Compiler, StageFactoryRegistry and CapabilityRegistry responsibilities. No evidence of duplicated business assembly requiring a new Runtime tool-access layer. Reuse one kernel declaration snapshot at validated-consumption seams, keeping existing Runtime union and order.",
+  "mustPreserve": [
+    "Runtime-global additionalTools plus per-loop additionalToolsOverride are additive grants; stage [] does not erase global extras.",
+    "capabilityOverride undefined/null reuses loaded capabilities; [] removes capabilities only; existing extras remain additive.",
+    "Explicit allowedTools {} suppresses the legacy cap.tools fallback. allowedTools undefined permits fallback. Invalid explicit contracts must reject instead of widening.",
+    "Capability grants form a stable union. A null/undefined action entry grants all actions and dominates restricted grants; empty action arrays are no grant, not a deny override of another capability.",
+    "Tool and action insertion order is stable, duplicate actions collapse, empty action strings are ignored by current union.",
+    "Explicit Capability objects and loaded same-name instances retain identity and state; only missing string names use the registry factory.",
+    "Generic capability action words remain generic until the selected catalog normalizes them; do not derive runtime permissions from prompt text.",
+    "Runtime builds evidence/memory resources before schema query; catalog returns schema and effective action mask used by model inputs, diagnostics and runtimeBridge.",
+    "Listed profile actionSpace becomes additive tool IDs. Current none/all produce no additional list; changing this into global deny/all semantics would alter existing profile behavior and is not authorized by cleanup.",
+    "Preserve Core-owned generate terminal toolset resolver and Main stage policy projection; Agent does not create another terminal registry or actor permission source."
+  ],
+  "confirmedFindings": [
+    {
+      "id": "R14-ASSEMBLY-1",
+      "severity": "P2",
+      "file": "src/agent/runtime/AgentRuntime.ts",
+      "title": "Validated capability action declarations are re-read before consumption",
+      "proof": "Real Runtime + RuntimeCapabilityCatalog + synthetic provider/tool host: allowedTools.code getter returns [] for isToolActionAllowlist then null for Object.entries, causing code.write to reach the host. An action array index getter read then write also reaches code.write. No actual file is written.",
+      "minimalFix": "Consume a locally owned, validated kernel declaration snapshot exactly once before the union. Preserve normal union semantics, ordering and fallback behavior; no new Runtime module required.",
+      "owner": "test/tool-schema-projection.test.ts runtime schema query/invalid capability block, with shared kernel boundary cases owned by existing selection/availability tests."
+    }
+  ],
+  "nonFindings": [
+    {
+      "subject": "Registry fallback does not receive Builder opts",
+      "facts": "Only Conversation currently uses memoryCoordinator/projectBriefing constructor opts; GenerateProduce/ScanProduce use strictColdStart. Built-in chat already loads Conversation, and loaded-name override reuses it. Built-in pipeline stage lists use analysis/production/evolution or empty capability arrays, not a newly requested Conversation. Main does not directly call CapabilityRegistry.",
+      "disposition": "No current real caller demonstrated lost options. Do not modify Registry factory or thread a new Builder option bag through Runtime in this task."
+    },
+    {
+      "subject": "Builder and Service compiler paths",
+      "facts": "Both already use createDefaultProfileCompiler and compiled profile bypass. Service injects Main custom compiler and passes compiled profile into Builder.",
+      "disposition": "No duplicate policy interpretation to merge; retain separation."
+    },
+    {
+      "subject": "Profile/preset duplication",
+      "facts": "Profile is serialized declaration; preset keeps function/Policy/closure runtime blocks. Compiler links them intentionally.",
+      "disposition": "Do not merge serialized profiles with nonserializable preset/runtime state."
+    }
+  ],
+  "MainEvidence": [
+    "../Alembic/lib/injection/modules/AgentModule.ts registers ProfileRegistry/StageFactoryRegistry/ProfileCompiler separately, passes compiler to Service and host ports to Builder.",
+    "../Alembic/lib/recipe-pipeline/generate/execution/PcvStageNodeMap.ts compiles runInput with the same Agent compiler/factories to project stage additionalTools/terminal policy.",
+    "AgentStageFactoryRegistry calls @alembic/core/host-agent-workflows getGenerateStageTerminalTools/resolveGenerateTerminalToolset; those deterministic contracts remain external.",
+    "PipelineStrategy.#runPreparedStage forwards stage.capabilities and stage.additionalTools directly to Runtime. StrictProductionStages has explicit [] and toolChoice none; do not change its policy here."
+  ],
+  "ownerConvergence": {
+    "kernelAndSchema": "Pure declaration snapshot cases and real Runtime permission admission are complementary. Do not replace one with a mock-only unit case.",
+    "agentLifecycle": "Direct Builder budget override, Service real-builder seam and raw policy declaration execution test distinct entrances; they are not duplicates.",
+    "agentSurfaceFloor": "Profile serialization, registry ownership, stage-factory own budgets/gates and factory compilation exercise distinct contracts from Runtime union.",
+    "possibleCleanup": "Use one focused fixture for normal Runtime capability union/override cases in the schema owner rather than scattering new fixture copies among lifecycle/floor; avoid moving unchanged classes solely for line count."
+  },
+  "validation": [
+    {
+      "config": "assembly-parity.vitest.config.ts",
+      "log": "assembly-parity-baseline.log",
+      "passed": 9,
+      "failed": 0,
+      "normalUnionConfigurations": 96,
+      "resolverBranches": 7,
+      "identityControl": 1,
+      "durationSeconds": 3.74,
+      "scope": "Fixed baseline Runtime logic versus current real Runtime; original self-check before source changes."
+    },
+    {
+      "config": "assembly-allowlist.vitest.config.ts",
+      "log": "assembly-allowlist-red.log",
+      "passed": 0,
+      "failed": 2,
+      "durationSeconds": 3.59,
+      "scope": "Confirmed Runtime->fake host permission widening; no real write or API."
+    }
+  ],
+  "baselineUpdate": "After initial baseline self-check, toolSelection dependency copied from exact baseline so forthcoming kernel predicate changes cannot silently change the old collector reference. Re-run parity after root implementation.",
+  "dynamicComplete": true,
+  "buildMayProceed": true,
+  "noCommitReason": "Only ignored scratch artifacts written. Root owns formal changes and acceptance."
+}

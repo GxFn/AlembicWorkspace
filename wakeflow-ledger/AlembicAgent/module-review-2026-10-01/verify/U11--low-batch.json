@@ -1,0 +1,36 @@
+{
+  "verdicts": [
+    {
+      "findingId": "U11-F4",
+      "verdict": "confirmed",
+      "reasoning": "availability.ts:101-114 对 knowledge.search 的 kind 只做 parameters 收窄，不像 branches()（50-59 行）那样为被剔除分支推入 unavailable；生产宿主 ../Alembic/lib/tools/KnowledgeServiceAdapter.ts:60 固定 supportedKinds=['all']，因此 registry.ts:300 的 recipe/candidate 在每次生产运行中都被静默剔除。AgentRuntime.ts:750 的 tool_host_unavailable 诊断与 SystemPromptBuilder.injectToolAvailability（231-263 行按 operation 列分支）都只读 unavailable，所以两条都不会出现。全不相交时原因文案固定为 'searchEngine.search is unavailable'，与实际（方法存在但无可用 kind）不符。属于可观测性/一致性小缺口，不影响结果正确性。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "在 kinds 非 null 时，对 enumValues('knowledge','search','kind') 中未被保留的值推入 {tool:'knowledge', action:'search', operation: kind, reason: 'knowledge.search kind=<k> is not in searchEngine.supportedKinds'}；全缺时按 canSearch 区分两种原因文案。最好直接把 kind 收窄改写为复用 branches()（supported 映射由 declaredKinds 生成，declaredKinds 缺省时视为全部支持）。补一条 availability 测试覆盖 supportedKinds=['all'] 与不相交两种情形。注意 knowledge.prime 的检查依赖 kinds 是否含 'all'，改写时保留。",
+      "behaviorChange": "visible"
+    },
+    {
+      "findingId": "U11-F5",
+      "verdict": "confirmed",
+      "reasoning": "describeToolAvailability 对 memory.save/recall 用 sessionMethod 收窄，但 meta.review 没有任何 check；handlers/meta.ts:120-121 在无 sessionStore 时返回普通 ok 文本，没有 degraded 也没有诊断，而同文件 meta.plan 有 META_PLAN_NOT_PERSISTED。meta.review 是 GenerateProduce 阶段（toolsets/GenerateProduce.ts:32）放行的动作。生产宿主 ToolContextFactory.ts:121/135 总是注入 sessionStore 且 sessionStoreAvailable:true，主路径不触发，属于对下一个宿主的潜在契约漂移，且违反仓库“短路必须有诊断”规则。严重度保持 low。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "二选一：在 availability.ts 增加 check('meta','review', sessionMethod('recall'), 'sessionStore.recall is unavailable')，让快照与 memory.recall 一致；或保留广告，让 handleReview 在无 sessionStore 时返回 degraded 结果并附 diagnosticWarnings（如 META_REVIEW_NO_SESSION_STORE，stage 'meta.review'），与 meta.plan 写法对齐。前者更符合“可用性单一事实”的设计；无论哪种都补一条测试。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U11-F6",
+      "verdict": "refuted",
+      "reasoning": "发现的核心论点是“两条投影路径并存、可能分叉”，与代码不符：generateLightweightSchemas（registry.ts:900-909）与 RuntimeCapabilityCatalog.querySchemas（adapter/RuntimeCapabilityCatalog.ts:46,63-67）调用的是同一对函数 createToolRegistryView(TOOL_REGISTRY, selection, availability) + projectRegistrySchemas(view, selection!=null||availability!==undefined, availability?.parameters)，restricted 判定和参数收窄完全一致，schema 不可能分叉；两者区别仅在 querySchemas 额外返回 allowedTools/unavailable。getToolNames/getActionNames 是两行的注册表读取器，不是重复实现。剩下的“无生产消费者”只是公开面 451 个绑定中多数未被宿主使用的一般事实，已由待决定事项②统一覆盖，不构成单独发现。",
+      "adjustedSeverity": "none",
+      "fixGuidance": "不单独处理。若用户在待决定事项②中决定收窄公开面，再把 generateLightweightSchemas/getToolNames/getActionNames/ToolRouter.getSchemas 列入候选删除清单（同步 config/agent-public-api-signatures.json 并把测试迁到 querySchemas）。",
+      "behaviorChange": "none"
+    },
+    {
+      "findingId": "U11-F7",
+      "verdict": "confirmed",
+      "reasoning": "registry.ts:4-6 写“新增工具/action 只需在此文件加一行”，但实际新增动作还要实现 handler，并且阶段 toolsets（如 toolsets/GenerateProduce.ts 的动作白名单）、availability.ts 的显式检查、agent/runtime/toolPipeline/phaseGates.ts 等处有各自的动作集，只加注册表条目时新动作在多数阶段不会被放行，宿主缺服务时也不会被收窄（actions 默认取注册表全部动作，缺 check 即视为可用）。registry.ts:870 说“lightweight schema 按引用直达 provider”，而 selection.ts:120 的 projectAction 已用 JSON 深拷贝 params，投影不再引用注册表原件，这条理由已过时。纯注释漂移，误导后续维护者。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "把头注释改成说明注册表是 schema/handler 的唯一声明处，新增动作还需同步：handler 实现、availability.ts 中对应宿主方法的检查、相关阶段 toolsets 白名单、phaseGates 等阶段动作集、测试。第 870 行改为：投影阶段已深拷贝参数，变体仍只返回克隆、不改输入数组，保持纯函数。只改注释，不碰代码和公开面。",
+      "behaviorChange": "none"
+    }
+  ]
+}

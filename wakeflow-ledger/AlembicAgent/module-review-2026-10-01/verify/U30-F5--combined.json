@@ -1,0 +1,12 @@
+{
+  "id": "U30-F5",
+  "verdict": "confirmed",
+  "reasoning": "行为本身成立：FanOutStrategy.#groupByTier（src/agent/strategies/FanOutStrategy.ts:200）用 `item.tier || 1`，tier 0 被并入 tier 1 组并发执行；而 tier -1 能正常先于 tier 1 串行，说明 0 的特殊化不是有意设计（FanOutItem.tier?: number 无任何“从 1 开始”的注释或测试约定）。探针三条断言全部通过：tier0/1 顺序为 start:p0,start:p1,end:p0,end:p1（并发）；tier-1/1 与 tier1/2 均为先结束前一层再启动后一层。但审阅证据有误：引用的 test/agent-lifecycle.test.ts 中 `{ id: 'a', tier: 0 }` 用例走的是 AgentRunCoordinator（自有分层实现，不导入 FanOutStrategy），不是 FanOut；宿主 ../Alembic 的 0 基 tier（SessionExecutionBuilder.resolveGenerateDimensionTier）同样进入 Coordinator 路径。FanOutStrategy 在本仓与宿主均无生产调用方：三个 preset（chat/insight/evolution）与所有 profile 只用 single/pipeline，AgentRunContracts 的 StrategyConfig 不含 fan_out；宿主未引用 FanOutStrategy/resolveStrategy。上一轮台账 r05-strategies-review 也记录“Main 与内置生产 profile 用 Coordinator；FanOut 保留公开 Runtime 调用”。因此这是仅经公开导出（FanOutStrategy、resolveStrategy({type:'fan_out'})、AgentRuntime.execute 传 items）可达的潜在契约缺陷，生产当前不触发；若有调用方沿用宿主的 0 基 tier 约定改用 FanOut，就会踩到依赖层被并发的问题。严重度从 medium 下调为 low。",
+  "reachable": "no",
+  "realCallChain": "生产路径不可达：宿主 SessionExecutionBuilder → AgentRunInputBuilders(params.dimensions[].tier, 0 基) → AgentRunCoordinator.run（独立分层实现）。FanOutStrategy 仅可经公开面到达：@alembic/agent 导出 FanOutStrategy / resolveStrategy({type:'fan_out'}) → FanOutStrategy.execute(runtime, msg, {items}) → #groupByTier（L200 `item.tier || 1`）→ Object.entries 按 Number 升序逐层执行。",
+  "probe": "tmp/review-probes/U30-F5/tier0.probe.test.ts：默认 FanOutStrategy + 带 5ms 延迟的假 runtime。断言 tier0/1 顺序为 'start:p0,start:p1,end:p0,end:p1'（并发，缺陷复现）；对照 tier-1/1 为 'start:pm1,end:pm1,start:p1,end:p1'，tier1/2 为 'start:p1,end:p1,start:p2,end:p2'（串行）。运行 npx vitest run --config tmp/review-probes/vitest.probe.config.mts --maxWorkers=1 U30-F5：3 passed。",
+  "adjustedSeverity": "low",
+  "fixGuidance": "若保留 FanOutStrategy（取决于待决事项②公开面收窄，FanOut 可能整体移出公开面或删除）：把 L200 改为保留 0 的写法，例如 `const tier = typeof item.tier === 'number' && Number.isFinite(item.tier) ? item.tier : 1;`，对非数字/NaN 回落到 1 时记录诊断事件（仓库规则要求 fallback 可观测）；L81 的 tierConfig 查找 `this.#tiers[tier] || this.#tiers[1]` 对 '0' 键已能工作，无需改。补 test/agent-lifecycle.test.ts 用例断言 tier 0 先于 tier 1 完成。若决定②删除或收窄 FanOut，则本条随之关闭，不单独修。",
+  "behaviorChange": "public-api",
+  "contractRisk": "修复改变公开 FanOutStrategy 的调度顺序：显式传 tier 0 的外部调用方将从“与 tier 1 并发”变为“tier 0 先完成”，总耗时可能增加；导出名与签名不变。本仓与宿主均无生产调用方，实际影响面限于潜在外部消费者，且需与待决事项②（公开面收窄）一并决定。"
+}

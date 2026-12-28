@@ -1,0 +1,262 @@
+{
+  "unitId": "U47",
+  "moduleSummary": "L7 evidence 层的两条独立采集链：EvidenceCapture 是运行时工具管线 after 钩子背后的机械采集器，把证据类工具（Core EVIDENCE_TOOL_IDS）的成功回执归一为台账草稿、append 进 EvidenceLedgerStore，并给模型可见文本追加 `[evidence] E-x=file:range` 标注；EvidenceCollector 是旧 insight 链（非 strict，insightGateEvaluator → buildAnalysisArtifact）的事后投影器，把 Analyst 的 toolCalls 历史转成 evidenceMap 片段、探索日志、负空间信号与 graph 引用，并经注入的只读端口做锚点补齐。Capture 整体健康，只有空读取被伪造成带 file 的证据条目、以及一段无消费方的旧兼容分支。Collector 问题更多，且都已用探针复现：单 path 读取的 delta 缓存派生视图（\"[unchanged since last read]\"、diff 文本）会被当成第 1 行逐字源码入库并渲染为“可复制 coreCode”；search 单行片段占满每文件 3 个片段配额，后续全文读与 R1 锚点补齐被静默丢弃；clamp 截断后剥行号前缀的逻辑过宽，会把行号残片拼进片段；glob 限定的零命中被写成全项目负证据；采集异常和预算丢弃都没有诊断。两个文件对同一 code.read 展示格式各写了一套剥离器，严格程度不同。",
+  "files": [
+    {
+      "path": "src/agent/evidence/EvidenceCapture.ts",
+      "lines": 348,
+      "readCompletely": true,
+      "responsibility": "拥有：从证据类工具的成功 envelope 生成台账草稿（code.read 剥 `N|` 显示前缀存原文并取真实行号 range；code.search 按文件分组且不设 range；其余证据工具用结构化 JSON 或模型可见文本兜底，terminal.exec 用词法规则推断文件归属），逐条 append 到注入的 EvidenceLedgerStore，并生成模型可见的证据标注。不拥有：台账持久化、哈希、freshness 与 verified 判据（EvidenceLedgerStore 与 Core 负责），证据工具清单（Core 契约），诊断事件的发出（observations.ts 中间件负责）。",
+      "interface": [
+        {
+          "name": "EvidenceCaptureCall",
+          "kind": "interface",
+          "contract": "管道 ToolCall 的采集视图：name 是工具族名（如 'code'），args.action 是动作，args.params 下是参数；id 是 callId。"
+        },
+        {
+          "name": "EvidenceCaptureEnvelope",
+          "kind": "interface",
+          "contract": "{ ok, text, structuredContent? }：模型可见文本加可选的结构化结果。采集只读这三个字段。"
+        },
+        {
+          "name": "resolveEvidenceAction",
+          "kind": "function",
+          "contract": "(call) => EvidenceToolId | null。按 `${name}.${args.action}` 拼出 id，用 Core 的 isEvidenceToolId 判定；非证据工具返回 null。不抛错。"
+        },
+        {
+          "name": "EvidenceCaptureError",
+          "kind": "class (Error)",
+          "contract": "包装 ledger.append 的失败，并带上失败前已经持久化的 entries（冻结数组）。append-only 存储不会回滚，调用方据此保留已确认的标注。"
+        },
+        {
+          "name": "captureEvidenceFromEnvelope",
+          "kind": "function",
+          "contract": "(ledger, call, envelope) => EvidenceEntry[]。envelope.ok 为假、readToolObservation 判定失败或不是证据工具时返回 []，不产生任何行为。否则把归一出的草稿逐条 append，返回已落账的条目。append 抛错时改抛 EvidenceCaptureError，携带此前已落账的部分结果。同步执行，没有取消语义。"
+        },
+        {
+          "name": "appendEvidenceAnnotation",
+          "kind": "function",
+          "contract": "(text, entries) => string。entries 为空时原样返回；否则在文本尾追加 `[evidence] E-1=file:start-end; E-2=file; E-3`，原文本为空时只返回标注。纯函数。"
+        }
+      ],
+      "consumers": [
+        "src/agent/runtime/toolPipeline/observations.ts（evidenceCapture.after：落账、改写 envelope.text 标注、刷新 tracker 台账统计、发 EVIDENCE_CAPTURE_FAILED 诊断）",
+        "src/agent/runtime/ToolExecutionPipeline.ts（createToolPipeline 把 evidenceCapture 排在 observationRecord/trace 之前；并重导出 evidenceCapture）",
+        "src/tools/runtime/handlers/code.ts（只在注释里说明 search 结构化返回是为了这里的分组分支）",
+        "../Alembic/lib、../Alembic/bin：没有直接 import；宿主经 AgentRuntime 的工具管线间接触发"
+      ],
+      "dependencies": [
+        "@alembic/core/knowledge（EvidenceEntry、EvidenceRange、EvidenceToolId、isEvidenceToolId）",
+        "../utils/toolOutcomes.js（readToolObservation：判断回执和批量成员是否成功）",
+        "./EvidenceLedgerStore.js（EvidenceEntryDraft 类型、EvidenceLedgerStore.append）"
+      ],
+      "failureHandling": "失败回执、被判失败的批量成员、非证据工具一律不采集。append 失败时用 EvidenceCaptureError 保留已持久化的部分结果，由中间件回写标注并发出 warn 诊断。read 的派生视图（outline/delta/unchanged/截断展示）降级为只有 file 的条目，不带 range。缺口：空读取（range 超出文件末尾）会掉进通用兜底，被记成内容为 `\"\"` 的 file 条目；terminal 的文件归属推断是启发式，不留诊断。",
+      "testCoverage": "test/EvidenceCapture.test.ts：工具 id 合成、read/search 归一、文本兜底、失败不采集、标注格式、中间件端到端、run-13 EVIDENCE_STALE 回归（full/range/截断）、单 path 嵌套参数、批量部分成功、空末行、不连续展示投影、append 中途失败保留标注。test/tool-resource-scope.test.ts 和 test/SubmissionSanitize.test.ts 有端到端用例。缺口：没有覆盖空内容 range 读（超出 EOF）、terminal.exec 归属规则（只验证了无 file 文本兜底）、graph.query 兜底。",
+      "layerFit": "合适。位于 agent/evidence，只依赖 Core 包子路径与 agent 内部工具函数，不越过分层契约。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/evidence/EvidenceCollector.ts",
+      "lines": 1033,
+      "readCompletely": true,
+      "responsibility": "拥有：把旧 insight 链（非 strict）的 Analyst toolCalls 历史投影成有预算的 evidenceMap（code.read 片段经展示态净化、search 命中单行片段、graph 类/协议结构摘要）、探索日志（意图、摘要、是否有效）、零命中负空间信号，以及按调用轮转选取的 graph 引用（宿主 graphRefs 优先，旧形态由结构结论拼出）；并经注入的 SnippetRangeReader 把 finding 里的 `path:line` 锚点补成逐字片段（R1）。还导出 isDocEvidencePath，供 Producer 降级文档文件。不拥有：台账（EvidenceCapture/EvidenceLedgerStore）、文件系统读取（由 analysisArtifact 注入）、质量评分与 Producer 渲染。",
+      "interface": [
+        {
+          "name": "isDocEvidencePath",
+          "kind": "function",
+          "contract": "(filePath) => boolean。md/markdown/rst/txt 视为文档类，不算代码证据。"
+        },
+        {
+          "name": "SnippetRangeReader",
+          "kind": "type",
+          "contract": "(filePath, startLine, endLine) => { content, endLine } | null。返回逐字源码与收缩后的截止行；路径越界、文件缺失或空范围返回 null。"
+        },
+        {
+          "name": "FindingRefLike",
+          "kind": "interface",
+          "contract": "{ finding, evidence?, importance? }，与 AnalysisArtifact.findings 对齐。"
+        },
+        {
+          "name": "CodeSnippet / EvidenceEntry / ExplorationEntry / NegativeSignal / EvidenceCollectorResult / ToolCall",
+          "kind": "interface（经 @alembic/agent/domain 公开）",
+          "contract": "evidenceMap 条目与片段（startLine/endLine/content/analystNote?）、探索日志条目、负空间信号、build() 结果形状，以及输入工具调用形状 { tool|name, params|args, result, envelope }。"
+        },
+        {
+          "name": "EvidenceCollector",
+          "kind": "class（具名导出与 default，经 @alembic/agent/domain 公开）",
+          "contract": "constructor({ snippetBudget = 32000 })。processToolCall(toolCall, round)：同步执行，从不抛错；回执未确认时只记日志，提取异常被吞，只在日志里标 `[evidence extraction failed]`。build()：返回内部 Map 和数组的引用（不是副本），graphEvidence 按调用轮转最多取 8 条。groundFindingRefs(findings, reader)：同步执行，端口返回 null、超出预算或每文件片段已满时都静默跳过。"
+        }
+      ],
+      "consumers": [
+        "src/agent/evaluation/analysisArtifact.ts（collectToolEvidence 逐条 processToolCall；buildReportFromEvidence 计算 groundedFiles；buildAnalysisArtifact 调 groundFindingRefs + createFsSnippetRangeReader 后 build() 写进 artifact）",
+        "src/agent/prompts/insightProducer.ts（isDocEvidencePath，EvidenceEntry 类型；把片段渲染成“可复制 coreCode”）",
+        "src/agent/evaluation/qualityGates.ts（EvidenceCollectorResult 类型；用 explorationLog.effective 计算 breadthScore）",
+        "src/agent/evaluation/stageBuilders.ts（EvidenceEntry 类型；把 negativeSignals 注入 Produce 提示）",
+        "src/agent/evaluation/gateEvaluators.ts（insightGateEvaluator 间接调用 buildAnalysisArtifact，不传 strictColdStart，所以总走 Collector）",
+        "src/agent/domain/index.ts（公开再导出 EvidenceCollector 及其类型，@alembic/agent/domain）",
+        "src/agent/context/l4MemoryPackage.ts（没有 import，而是另写了一份结构等价的 EvidenceCollectorResultLike）",
+        "../Alembic/lib：宿主只从 @alembic/agent/domain 动态加载 EpisodicConsolidator（CompletionSteps.ts:142），没有直接使用 EvidenceCollector；宿主 PCV generate 的 quality_gate 阶段经 insightPreset/insightGateEvaluator 间接到达"
+      ],
+      "dependencies": [
+        "../utils/toolOutcomes.js（readToolObservation）"
+      ],
+      "failureHandling": "回执未确认时不提取，只记日志。提取中的异常被 catch 后丢弃（`void err`），只在探索日志摘要加前缀，不保留错误原因，也不发诊断。片段预算、每文件片段上限、端口返回 null 都静默丢弃，没有计数。负空间信号只在明确完成的零命中时产生（partial、截断、incomplete 都排除），但没有考虑 glob 范围。没有取消或超时语义（同步投影）。",
+      "testCoverage": "test/evidence-collector-fidelity.test.ts：search 字符串输出与结构化 matches、0 matches 负信号、范围读剥前缀与 startLine 校准、批量 clamp head 保留、批量 unchanged/delta 模式跳过、端到端照抄过 cold-start 门禁、R1 锚点补齐（窗口外、单行扩展、symlink 越界、md 跳过）、graph 引用（包装、宿主 graphRefs、概览、轮转、未解析）、失败 envelope、预算共享、路由头尾截断、外层 partial、真实单 path outline。test/contract-surface.test.ts 验证 domain 导出。缺口：单 path 字符串形态的 unchanged/delta 回执（只测了批量 mode 字段）；search 先占满每文件片段、导致后续 read 和锚点补齐被丢；clamp 切在行号前缀中间；glob 限定零命中；graph 宿主字段畸形时的异常路径。",
+      "layerFit": "目录位置合适（agent/evidence，零依赖 node:fs，读盘经端口注入）。但它是旧 insight 链专用的事后投影，和 EvidenceCapture 的台账链在同一目录，并重复实现了 code.read 展示态剥离；它的公开导出（domain 子路径）在宿主里没有消费方。",
+      "verdict": "needs-fix"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U47-F1",
+      "file": "src/agent/evidence/EvidenceCollector.ts",
+      "line": 501,
+      "severity": "high",
+      "category": "correctness",
+      "title": "单 path code.read 的 delta 缓存派生视图被当作第 1 行逐字源码入库，渲染成“可复制 coreCode”",
+      "evidence": "L501-507: `if (typeof result === 'string') { if (this.#isErrorString(result)) { return; } if (argPath) { this.#addSanitizedSnippet(argPath, result, args.startLine || 1); } return; }`；L92-93: `if (!firstMatch) { return { content: text, startLineFromPrefix: null }; }`。mode 过滤（L533/L543-545 `#isNonSourceReadMode`）只作用于对象形态。单 path 读取的 structuredContent 是纯字符串（code.ts handleRead `ok(result.content)`），mode 已经丢失；DeltaCache.check 返回 '[unchanged since last read]' 或 '[delta: N hunk(s)]\\n@@ line 3 @@\\n- old\\n+ new'。L997 `return !this.#isErrorString(result) && result.length > 10;` 还把这类重读记为有效探索。",
+      "failureScenario": "宿主 ToolScopeResources 为每个视图接入了 DeltaCache。Analyst 用 `{path:'src/a.ts'}` 全文读一个不超过 500 行的文件，之后重读一次：第二次回执是 '[unchanged since last read]'，Collector 把它存成片段 {startLine:1,endLine:1,content:'[unchanged since last read]'}（已用探针复现）；文件有改动时，diff 文本会被存成 1-4 行的“源码”。insightProducer 随后渲染出 `src/a.ts:1-1` 和 `可复制 coreCode(来源 src/a.ts:1-1): [unchanged since last read]`。模型照抄就会触发 SNIPPET_MISMATCH 被拒。这个片段还占用每文件 3 个片段的名额，并让 hasSnippetCovering(file,1) 为真，第 1 行的锚点补齐因此被跳过；breadthScore 的 effectiveRatio 也被抬高。",
+      "suggestedFix": "在 #extractFileEvidence 的字符串分支和 sanitizeReadSnippet 中改为严格判定：去掉 clamp 和省略标记后，只有每一行都是行号连续的 `N|` 前缀时才视为源码切片（规则与 EvidenceCapture.stripReadDisplayDecorations 相同，最好抽成 evidence 目录内共享的纯函数），否则不入片段。#isEffective 对单 path 字符串同样用这个判定，不能只看长度 > 10。补一条单 path 字符串 unchanged/delta 的回归用例。不改变公开导出；可见变化是 Producer 提示里不再出现占位片段。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U47-F2",
+      "file": "src/agent/evidence/EvidenceCollector.ts",
+      "line": 779,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "search 单行片段占满每文件 3 个片段的名额，后续全文读与 R1 锚点补齐被静默丢弃",
+      "evidence": "L778-781: `const entry = this.#evidenceMap.get(filePath); if ((entry?.codeSnippets.length ?? 0) >= MAX_SNIPPETS_PER_FILE) { return; }`；L818-821 的 search 去重只比较起始行是否相等：`if (entry?.codeSnippets.some((s) => s.startLine === match.line)) { return; }`，不检查是否已被已有片段覆盖；L473-480 的 groundFindingRefs 读取后也调用同一个 #addCodeSnippet。",
+      "failureScenario": "常见探索顺序是先 code.search 再 code.read。search 在 src/a.ts 命中第 3、9、20 行（每次调用最多保留 5 条），产生 3 个单行片段。随后对 src/a.ts 的全文读和 finding 锚点 `src/a.ts:40` 的补齐都因片段名额已满被丢弃（探针复现：evidenceMap 只剩 3 个 search 单行）。Producer 拿到的 coreCode 只有零散单行，finding 引用的锚点行没有可照抄代码，R1 修复要解决的 SNIPPET_MISMATCH 再次出现。read 在前、search 在后时，被 read 片段覆盖的行（如第 12 行）也会再产生一个冗余单行片段，占掉名额。",
+      "suggestedFix": "(1) #addSearchMatch 改用 #hasSnippetCovering(file, line) 去重，已覆盖就跳过；(2) 片段按来源分优先级：read/锚点补齐的连续片段可以替换它所覆盖的 search 单行片段，或者 search 单行另设一个小上限，不占 read/锚点的名额；(3) groundFindingRefs 遇到名额已满时，允许替换不覆盖任何锚点的 search 单行。不改公开导出；Producer 提示里的片段组成会变化。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U47-F3",
+      "file": "src/agent/evidence/EvidenceCollector.ts",
+      "line": 97,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "clamp 截断后剥行号前缀的逻辑过宽：残缺的末行和无前缀行原样进入“逐字”片段",
+      "evidence": "L83: `text = text.replace(READ_CLAMP_MARKER_RE, '');`；L95-101: `// 个别行（空行等）可能无前缀，原样保留。 const stripped = lines.map((line) => line.replace(READ_LINE_PREFIX_RE, '')); return { content: stripped.join('\\n'), startLineFromPrefix: Number(firstMatch[1]) };`。handler 的 clampReadResult 按字符切 head（`result.content.slice(0, headChars)`），切点可能落在下一行的 `N|` 前缀中间；而 readSingleFile 对每一行（包括空行）都加前缀，注释里说的“空行无前缀”并不存在。",
+      "failureScenario": "批量读取每个文件约 200 token 的配额下，head 大约 640 字符，常落在前 30 行窗口之内。如果切点落在第 3 行前缀 `1` 之后，净化结果是 'const a = 1;\\nconst b = 2;\\n1'，endLine=3（探针复现）。片段末尾的 '1' 是行号残片而不是源码，去空白后与源文件的子串包含比对失败，Producer 照抄后被 SNIPPET_MISMATCH 拒绝；endLine 也多算了一行。",
+      "suggestedFix": "删掉 clamp 或路由截断标记后，丢弃最后一行（它可能是残行）；逐行校验 `N|` 前缀且行号连续，遇到第一行不合格就截断片段，或者整段放弃。建议与 EvidenceCapture.stripReadDisplayDecorations 合并成一个共享的严格剥离器，Capture 再在其上叠加“截断即降级 file-only”的语义。同时修正 L96 注释。不改公开导出。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U47-F4",
+      "file": "src/agent/evidence/EvidenceCollector.ts",
+      "line": 610,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "glob 限定范围的零命中被写成“项目里不存在”的负空间证据",
+      "evidence": "L610-615: `if (matches.length === 0) { if (complete && this.#isCompleteEmptySearch(result)) { for (const p of patterns) { this.#addNegativeSignal(p); } } }`；L842-846: `implication: \\`未在项目中找到 \"${pattern}\" 相关模式\\``；#extractSearchPatterns（L858-869）只取 patterns/pattern/query，忽略 args.glob。code.search handler 把 glob 传给 rg（`--glob`）。",
+      "failureScenario": "Analyst 调用 `code.search {patterns:['Repository'], glob:'*.swift'}`，在 TS 项目里零命中。Collector 生成 {searchPattern:'Repository', implication:'未在项目中找到 \"Repository\" 相关模式'}（探针复现），stageBuilders 把它注入 Produce 提示（“这不存在”）。项目里的 .ts 文件其实大量使用 Repository，Producer 可能据此写出错误的负面结论或回避真实模式。",
+      "suggestedFix": "args.glob（或其它缩小范围的参数）存在时，要么不产生负空间信号，要么把范围写进 searchPattern 和 implication，例如 `未在 *.swift 中找到 \"Repository\"`。NegativeSignal 可以增加可选的 scope 字段；这是对公开类型的增量变更，依赖公开面收窄决定②，不想动类型就只改 implication 文案。补一条带 glob 的用例。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U47-F5",
+      "file": "src/agent/evidence/EvidenceCollector.ts",
+      "line": 406,
+      "severity": "medium",
+      "category": "observability",
+      "title": "提取异常的原因被丢弃，预算和名额导致的丢弃没有任何计数或诊断",
+      "evidence": "L406-410: `} catch (err: unknown) { // 采集降级必须留在探索日志，不能把有返回体等同于成功证据。 extractionFailed = true; void err; }`；L774-776、L779-781、L791-793 的 #addCodeSnippet 在预算耗尽、每文件名额已满或单片段超预算时都直接 `return`；groundFindingRefs 的 L476-479 在端口返回 null 时 `continue`。analysisArtifact 只记录片段数差值 `groundedSnippets=+N`。",
+      "failureScenario": "宿主 graph 回执字段畸形（见 F7），或者以后某个 handler 返回体不符合预期时，探索日志只显示 `[evidence extraction failed] class A, 0 methods`，没有异常类型和消息，无法定位。32K 预算耗尽或每文件名额已满后，后续片段和锚点补齐全部静默消失，日志只有 `groundedSnippets=+0`，无法区分“锚点路径解析失败”“名额已满”和“预算耗尽”。analysisArtifact 注释里自己写的根因分辨表因此失效。这违反仓库规则：跳过、降级必须有可定位的日志或诊断事件。",
+      "suggestedFix": "在 Collector 内维护内部计数 { extractionErrors:[{tool,action,message}], droppedByBudget, droppedByFileCap, anchorReaderMiss }，catch 时记录 `err instanceof Error ? err.message : String(err)`，并写进 resultSummary 前缀。暴露方式二选一：新增一个非公开方法（如 diagnostics()），由 analysisArtifact 在现有的 anchor grounding 日志里输出；或者给 build() 结果加可选字段（对 domain 公开类型是增量变更，依赖决定②）。宿主行为不变。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U47-F6",
+      "file": "src/agent/evidence/EvidenceCapture.ts",
+      "line": 218,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "空读取（range 超出文件末尾）掉进通用兜底，被记成带 file、内容为 `\"\"` 的证据条目",
+      "evidence": "L209-229 的单 path 分支只在 textContent 非空时返回：`if (textContent) { return [...] }`，否则继续向下执行；通用兜底 L285-289 是 `const content = envelope.text || (envelope.structuredContent !== undefined ? JSON.stringify(data ?? envelope.structuredContent) : '');`，而 structuredContent 是空字符串 '' 时，JSON.stringify('') 得到 '\"\"'。handler 的 readSingleFile 在 startLine 大于行数时返回 ok('')（mode 'range'）。",
+      "failureScenario": "模型调用 `code.read {path:'src/a.ts', startLine:900, endLine:950}`，而文件只有 100 行。回执是空串，仍算成功，Capture 落账 E-1 {file:'src/a.ts', content:'\"\"'}，ledger.stats() 变成 {entries:1, distinctFiles:1}（探针复现）。模型看到 `[evidence] E-1=src/a.ts`，note_finding 引用 E-1 时按“file 在场”判为 verified，RECORD 配额也被这个什么都没看到的条目抬高。",
+      "suggestedFix": "单 path 分支在 textContent 为空时直接 `return []`。通用兜底在 structuredContent 是字符串时不做 JSON.stringify（为空就不落账）。补一条超出 EOF 的 range 读用例。可见变化：这类调用不再出现 `[evidence]` 标注；不改公开导出。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U47-F7",
+      "file": "src/agent/evidence/EvidenceCollector.ts",
+      "line": 652,
+      "severity": "low",
+      "category": "error-handling",
+      "title": "graph 宿主结果未经校验就调用数组方法，且结构摘要先于宿主 graphRefs 计算，一处畸形就丢掉全部引用",
+      "evidence": "L652-660: `const summaryRef = isProtocol ? this.#extractProtocolEvidence(args, payload) : this.#extractClassEvidence(args, payload); const hostRefs = hostGraphRefs(payload); if (hostRefs) { this.#recordGraphEvidence(hostRefs); }`；L679-680: `if (result.protocols?.length) { parts.push(\\`Implements: ${result.protocols.join(', ')}\\`); }`，L683-685 的 methods.slice/map、L714 的 conformers.slice 同样没有 Array.isArray 守卫。",
+      "failureScenario": "宿主或其它 ProjectGraph 端口返回 `protocols: 'P'`（字符串）这类不符合类型声明的字段时，`.join` 抛出 TypeError，被 L406 吞掉。已经合法的宿主 graphRefs 也因此没有记录（探针：graphEvidence=[]，日志 `[evidence extraction failed]`），getOrCreateEntry 还留下一个只有 role、没有 summary 的条目。仓库规则要求宿主结果先校验或归一化再进入核心流程。",
+      "suggestedFix": "先用 hostGraphRefs 记录宿主引用，再计算结构摘要；对 protocols、methods、conformers、properties 用 Array.isArray 守卫（非数组就忽略该字段并计入 F5 的诊断）。不改公开面。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U47-F8",
+      "file": "src/agent/evidence/EvidenceCollector.ts",
+      "line": 617,
+      "severity": "low",
+      "category": "correctness",
+      "title": "多模式 search 的命中一律标成第一个模式；analystNote 没有任何消费方",
+      "evidence": "L617-620: `const searchNote = patterns[0] || '?'; for (const m of matches.slice(0, MAX_SEARCH_MATCHES)) { this.#addSearchMatch(m, searchNote); }`（字符串分支 L575 同样如此）。code.search handler 把多个模式的命中合并到一个 matches 数组，不标注每条命中来自哪个模式。rg 显示 analystNote 在 src 内只在本文件写入，没有读取。",
+      "failureScenario": "调用 `patterns:['alpha','beta']` 只命中 beta，片段却带着 analystNote 'search: \"alpha\"'（探针复现）。目前没有消费方，所以不影响行为，但这是错误的元数据；以后谁要渲染 analystNote，就会把命中归到错误的模式上。",
+      "suggestedFix": "多模式时 analystNote 改成 `search: \"alpha|beta\"`，或干脆不写。长期看，CodeSnippet.analystNote 字段可以删掉；它是 domain 公开类型的可选字段，删除属于公开面变更，依赖公开面收窄决定②。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U47-F9",
+      "file": "src/agent/evidence/EvidenceCollector.ts",
+      "line": 152,
+      "severity": "low",
+      "category": "doc-drift",
+      "title": "注释仍说 search 返回格式化字符串（已不成立），旧格式兼容分支没有登记消费方",
+      "evidence": "L152-155: `* search handler 最终 ok() 的 data 就是这个格式化字符串（不是 {matches} 对象），不解析它 search 证据就 100% 进不了 evidenceMap。`，但 code.ts L156-159 写明 search 已改为返回结构化 `{total, shown, matches}`。batchResults 分支（L586-607）和 `0 matches (showing 0)` 字符串负信号（L568）对应的旧 handler 输出都已不存在。文件头写的是 `EvidenceCollector.js`；build() 的 JSDoc（L426-431）缺少 graphEvidence；L1029-1031 是空的“类型定义 (JSDoc)”段。",
+      "failureScenario": "维护者读了 L152 的注释，会以为字符串解析是主路径，继续在死分支上修补；仓库规则要求兼容代码登记消费方、原因和移除条件，这里都没有。没有运行时错误结果。",
+      "suggestedFix": "把 L152-155 改成“旧轨迹或旧宿主的字符串回执兼容”，并登记消费方和移除条件；更新文件头和 build() 的 JSDoc，删掉空段落。是否删除字符串和 batchResults 兼容分支，依赖单宿主/旧宿主兼容决定③。不改公开面。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U47-F10",
+      "file": "src/agent/evidence/EvidenceCapture.ts",
+      "line": 184,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "无 mode 的批量 read 兼容分支没有生产来源，而且会给未剥离的展示内容配上 range",
+      "evidence": "L184-200: `...(!mode && requestedRange ? { range: { start: requestedRange.start, end: Math.min(requestedRange.end, requestedRange.start + file.content.split('\\n').length - 1) } } : {})`，以及只为它服务的 extractRequestedRange/firstFiniteInt（L40-61）。当前 code.ts 的 ReadSingleSuccess 总是带 mode（full/range/outline/delta/unchanged），失败成员没有 content，所以这个分支只有 test/EvidenceCapture.test.ts:48 的无 mode 夹具会走到。",
+      "failureScenario": "生产中走不到。如果某个旧宿主或新 handler 返回无 mode、但带 `N|` 前缀且无法被严格剥离的内容（例如 clamp 截断），这个分支会把展示态内容和请求区间一起落账，freshness 重切时原文与展示态必然不一致，重现 run-13 的 EVIDENCE_STALE 事故。",
+      "suggestedFix": "删除无 mode 的 range 推断（无 mode 时与派生视图一样降级为 file-only），同时删除 extractRequestedRange/firstFiniteInt，并把测试夹具改成带 mode 或带前缀的真实形态；如果要保留，就按仓库规则登记兼容消费方和移除条件（依赖决定③）。不改公开面。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U47-F11",
+      "file": "src/agent/evidence/EvidenceCollector.ts",
+      "line": 473,
+      "severity": "low",
+      "category": "correctness",
+      "title": "锚点覆盖判定只看起始行，范围锚点的大部分区间可能没有被补齐",
+      "evidence": "L473-475: `if (this.#hasSnippetCovering(filePath, startLine)) { continue; }`；L491: `return entry.codeSnippets.some((s) => s.startLine <= line && line <= s.endLine);`，只检查 startLine，不看 requestedEnd。",
+      "failureScenario": "finding 写的是 `src/a.ts:10-25`，而 evidenceMap 已有全文读窗口 1-30 中被截短的片段，或 1-12 的范围读片段。补齐被跳过，Producer 只能拿到 10-12 行，finding 实际引用的 13-25 行没有可照抄的代码。",
+      "suggestedFix": "覆盖判定改为同时检查 startLine 和 requestedEnd（或要求整个区间都被覆盖）；没被覆盖时只补读缺失的尾段。不改公开面。",
+      "confidence": "medium",
+      "scope": "module"
+    }
+  ],
+  "crossFileNotes": [
+    "同一个 code.read 展示格式（`N|` 前缀、`... [N lines omitted` 后缀、clamp 和路由截断标记）有两套剥离实现：EvidenceCapture.stripReadDisplayDecorations 很严格（每行都要有前缀且行号连续，否则返回 null），EvidenceCollector.sanitizeReadSnippet 很宽松（只看首行，无前缀行原样保留，靠模板识别派生视图）。F1、F3 都源于宽松版本。建议抽成 evidence 目录内的一个共享纯函数，由两边按各自语义（Capture 降级为 file-only，Collector 跳过）使用。",
+    "EvidenceCollector 导出的 `EvidenceEntry`（文件 → 片段）与 EvidenceCapture、EvidenceLedgerStore 使用的 Core `EvidenceEntry`（台账条目）同名但语义不同，而前者经 @alembic/agent/domain 公开。改名属于公开面变更，依赖公开面收窄决定②；宿主没有使用 domain 子路径下的 EvidenceCollector（只用 EpisodicConsolidator）。",
+    "EvidenceCollector 只服务旧 insight 链：gateEvaluators.insightGateEvaluator 调 buildAnalysisArtifact 时从不传 strictColdStart，因此 Collector 仍在宿主 PCV generate 的 quality_gate 阶段可达。它与 EvidenceCapture 台账链对同一次工具调用各自做一遍投影，两套证据面（evidenceMap 片段、台账 E-id）的取舍依赖旧 insight 链与 strict 链收敛决定④。",
+    "src/agent/context/l4MemoryPackage.ts 另写了一份结构等价的 EvidenceCollectorResultLike，而不是 import EvidenceCollectorResult 类型；以后 Collector 结果的形状变化（如 F4、F5 建议的可选字段）不会被类型检查传递过去。",
+    "EvidenceCollector.build() 返回内部 Map 和数组的引用；analysisArtifact 先 build() 计算 groundedFiles，再 groundFindingRefs 修改同一个 Map，然后再次 build()。目前顺序正确，但以后任何调用方在 build() 之后再调 processToolCall，都会改动已交出的 artifact。",
+    "EvidenceCapture 的 terminal.exec 文件归属是纯词法启发式：要求带斜杠和扩展名，所以根目录的 package.json 不会被归属，而 `node scripts/x.mjs` 会把程序输出归到 scripts/x.mjs 名下。这是已注释的有意设计（由提交侧 fs 校验兜底），但归属决策没有诊断；如果以后 verified 判据收紧，这里应补充可定位的日志。"
+  ]
+}

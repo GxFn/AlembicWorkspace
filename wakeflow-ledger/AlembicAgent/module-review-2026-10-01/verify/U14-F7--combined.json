@@ -1,0 +1,11 @@
+{
+  "verdict": "confirmed",
+  "reasoning": "当前代码确实如此：EvidenceLedgerStore.get 在子区间越界或落入截断尾部时，由 sliceEntry 返回 null（第106-107行、第118-120行）。evidence.ts:33-41 把所有 null 一律报成“无法解析 ref（只能引用 [evidence] 标注过的条目 id）”，再附上近期条目。它不区分“id 不存在”和“id 存在但子区间越界或不可达”。range 条目的子区间用文件绝对行号，sliceEntry 的注释写明了这是有意设计；但 registry.ts:700 的参数说明写的是 '1-indexed sub-range'，第46行的截断提示 'narrow with \"E-3@start-end\"' 也没说明坐标系。探针 tmp/review-probes/U14-F7/subrange-error.probe.test.ts 已复现：条目 E-3 为 lib/a.ts:200-450 共251行，get 'E-3' 返回 capped=true；get 'E-3@120-200' 返回 ok=false，错误文案含“无法解析”；get 'E-3@319-450' 成功。有缓解因素：[evidence] 标注本身是 E-3=lib/a.ts:200-450，整条 get 的返回也带 range 字段，模型有线索推断出文件行号坐标。所以这是诊断文案误导加文档漂移，切片行为本身是对的，严重度从 medium 下调为 low。memory.ts:145（note_finding）和 submitEvidenceExpansion.ts:84 用的是同一种“无法解析”笼统文案，同类子区间越界也会被误报，修复时应一并处理。",
+  "reachable": "yes",
+  "realCallChain": "模型发起工具调用 evidence.get → registry.ts EVIDENCE_SPEC.get.handler → handlers/evidence.ts handle('get') → ctx.runtime.evidenceLedger.get(ref)（EvidenceLedgerStore.get → parseEvidenceRef → sliceEntry 返回 null）→ evidence.ts:39 fail('无法解析…')。证据台账在维度运行时由 LoopContext.evidenceLedger 注入，RECORD/VERIFY/produce 阶段都开放 evidence 只读工具（LLMInputAssembly.ts:330）。",
+  "probe": "tmp/review-probes/U14-F7/subrange-error.probe.test.ts：先追加 E-1、E-2，再追加 E-3（file=lib/a.ts，range 200-450，251行）。get 'E-3' 的 capped=true；get 'E-3@120-200' 失败，错误文案含“无法解析”；get 'E-3@319-450' 成功。运行 npx vitest run --config tmp/review-probes/vitest.probe.config.mts --maxWorkers=1 U14-F7，1 个用例通过。",
+  "adjustedSeverity": "low",
+  "fixGuidance": "在 evidence.ts 中，ledger.get(ref) 返回 null 且 ref 含 '@' 时，用基础 id 再调一次 ledger.get；若基础条目存在，返回“子区间越界或位于截断尾部”类错误，并写明可用区间：range 条目给文件行号 range.start 到 range.end，无 range 条目给 1 到 lineCount，并说明截断尾部不可取。第46行的截断提示按条目是否带 range 给出具体示例，例如 E-3@319-450。registry.ts:700 的参数说明改为“range 条目用文件行号，无 range 条目用 1 起的条目内行号”。memory.ts:145 和 submitEvidenceExpansion.ts:84 的同类文案一并区分。补测试：range 条目相对行号越界、截断尾部越界、id 不存在，三种情况的错误文案各不相同。公开面不变。",
+  "behaviorChange": "visible",
+  "contractRisk": "只改错误文案和工具参数说明文本，ToolSpec 结构、导出名和返回字段不变，不触及 config/agent-public-api-signatures.json。模型看到的提示文本会变，属于可见的提示面变化。"
+}

@@ -1,0 +1,626 @@
+{
+  "unitId": "U09",
+  "moduleSummary": "U09 覆盖 src/tools/kernel 的 10 个契约叶子文件（availability/context/decision/handler/index/knowledge/manifest/presenter/registry/request，共约 1132 行）。它们基本都是纯类型或很小的辅助函数，分层正确（只依赖 kernel 自身，没有反向依赖 agent 或宿主），生产主路径（ToolRouterAdapter → ToolRouter → handler → ToolResult → 信封）实际使用 registry.ts、availability.ts、knowledge.ts、request.ts 中的 ToolCallRequest/ToolRouterContract.execute/releaseScope，以及 presenter.isToolResultEnvelope。主要问题不是逻辑崩溃，而是契约面比真实调用链宽很多：(1) ToolRuntimeCallContext 中的 policyValidator/cache/diagnostics 三个行为端口由 runtimeBridge 每次调用都装配，但 router、adapter、handler 和宿主都不读，导致 DiagnosticsCollector.recordToolCallEnvelope 从未被调用，运行级诊断里的 toolCalls 永远为空；(2) ToolResult 的 ok 与 _meta.resultStatus 没有定义组合规则，ok() 允许 ok:true 搭配 error/timeout/aborted，下游消费方有的看 ok、有的看 status，判断互相矛盾；(3) 严格信封守卫要求 durationMs≥0，而 adapter 用的是墙钟差值，时钟回拨时整个信封会被当成普通数据序列化进模型上下文，而且没有日志；(4) 遗留的 contextFromToolCall/InternalToolHandler*、ToolExecutionAdapter、ToolServiceContracts、allow/deny 辅助函数、ToolRouterContract.explain/executeChildCall 都没有生产消费者，仍挂在根 facade 上，去留依赖“公开面收窄”这项决定；(5) 两套 estimateTokens 口径并存。今天的修复提交没有触及这些点。",
+  "files": [
+    {
+      "path": "src/tools/kernel/availability.ts",
+      "readCompletely": true,
+      "lines": 28,
+      "responsibility": "定义宿主接线可用性快照的纯类型合同：哪些 tool/action 已经接线、哪些参数分支可用、不可用的原因，以及可用性查询的输入上下文。它只描述“有没有接线”，不负责 actor 权限，也不保证某次业务输入会被 Core 接受，不包含探测逻辑。",
+      "interface": [
+        {
+          "name": "ToolUnavailableReason",
+          "kind": "interface",
+          "contract": "{tool, action?, operation?, reason}；记录一条不可用原因。operation 对应参数分支的取值。"
+        },
+        {
+          "name": "ToolAvailabilitySnapshot",
+          "kind": "interface",
+          "contract": "actions 是稀疏 ToolActionAllowlist：没声明的工具沿用已有合同，显式空数组表示禁用该工具。parameters 是 tool→action→参数→枚举值；缺项表示不限制，空数组表示禁用整个 action。unavailable 是可选原因列表。"
+        },
+        {
+          "name": "ToolAvailabilityContext",
+          "kind": "interface",
+          "contract": "Partial<ToolContext> 加上 sessionStoreAvailable?。宿主借助它在没有副作用的前提下声明会话存储工厂可用；查询时不创建会话。"
+        }
+      ],
+      "consumers": [
+        "src/tools/runtime/availability.ts（describeToolAvailability 计算快照）",
+        "src/tools/runtime/router.ts / selection.ts（explain 与 schema 投影时按快照收窄）",
+        "src/tools/runtime/adapter/ToolRouterAdapter.ts、RuntimeCapabilityCatalog.ts（getAvailability 透传）",
+        "src/agent/runtime/SystemPromptBuilder.ts（系统提示中注明未接线的工具）",
+        "../Alembic/lib/tools/ToolContextFactory.ts（getAvailability 中固定传 sessionStoreAvailable: true，并调用 ToolRouter.describeAvailability）"
+      ],
+      "dependencies": [
+        "./registry.js（ToolContext 类型）",
+        "./toolSchema.js（ToolActionAllowlist 类型）"
+      ],
+      "failureHandling": "纯类型，无运行时行为。“空数组禁用、缺项不限制”这套语义由 runtime/availability.ts 和 router 实现。",
+      "testCoverage": "test/tool-availability.test.ts、test/tool-availability-prompt.test.ts、test/tool-schema-projection.test.ts 通过 describeToolAvailability 和 router 间接覆盖三级语义。",
+      "layerFit": "合适。它是 kernel 的叶子类型，不依赖具体实现。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/tools/kernel/context.ts",
+      "readCompletely": true,
+      "lines": 196,
+      "responsibility": "定义一次工具调用的身份与运行时上下文：surface、actor、source，运行时投影（allowedTools、resourceScope、证据台账、共享去重集合等），以及 service locator、service-contract 接缝、策略/缓存/诊断最小端口和 EvidenceLedgerLike。它不负责执行、不负责校验，也不持有任何实现。",
+      "interface": [
+        {
+          "name": "ToolSurface / ToolActor / ToolCallSource",
+          "kind": "type/interface",
+          "contract": "调用来源身份。ToolSurface 与 ToolCallSource.kind 是同一组字面量，重复定义了两次。"
+        },
+        {
+          "name": "ToolServiceLocator",
+          "kind": "interface",
+          "contract": "get<T>(name)：服务不存在时由实现决定是否抛错。"
+        },
+        {
+          "name": "ToolRoutingServiceContract / ToolKnowledgeServiceContract / ToolGuardServiceContract / ToolLifecycleServiceContract / ToolInfraServiceContract / ToolQualityServiceContract / ToolServiceContracts",
+          "kind": "interface",
+          "contract": "service-contract 接缝，所有 getter 返回 unknown|null。目前只有 toolRouting 在 routing.ts 中被读取；其余五组在 Agent 和宿主中都没有实现者，也没有读取者。"
+        },
+        {
+          "name": "ToolPolicyDecision / ToolPolicyValidator",
+          "kind": "interface",
+          "contract": "validateToolCall(toolName,args) 同步返回 {ok, reason?, resultStatus?, requiresConfirmation?…}。"
+        },
+        {
+          "name": "ToolResultCacheProvider",
+          "kind": "interface",
+          "contract": "getCachedResult 返回 unknown|null|undefined；cacheToolResult 可选。"
+        },
+        {
+          "name": "ToolDiagnosticsRecorder",
+          "kind": "interface",
+          "contract": "recordToolCallEnvelope(envelope, {kind?,surface?,source?})：void。"
+        },
+        {
+          "name": "EvidenceLedgerLike",
+          "kind": "interface",
+          "contract": "证据台账只读端口：get、search、listRecent、stats、checkFreshness 必需；searchByFile 可选，缺席时推断静默跳过。checkFreshness 无法复核时返回 'unknown'。"
+        },
+        {
+          "name": "ToolResourceScope / ToolScopeRelease",
+          "kind": "interface",
+          "contract": "{runId, viewId, revision}，由运行时生成，不能从模型参数推导。release 时不带 viewId 表示释放整个 run。"
+        },
+        {
+          "name": "ToolRuntimeCallContext",
+          "kind": "interface",
+          "contract": "runtime 投影，共约 27 个可选字段。allowedTools 只能收窄范围；evidenceLedger 缺席时 note_finding 降级为不校验直接存。其中 policyValidator、cache、diagnostics、logger、fileCache、dataRoot、validator、sessionToolCalls、currentRound 没有任何活跃读取方。"
+        },
+        {
+          "name": "ToolCallContext",
+          "kind": "interface",
+          "contract": "完整执行上下文（callId、toolId、surface、actor、source、runtime、abortSignal、projectRoot、services、serviceContracts）。只出现在 ToolExecutionRequest.context 和 WorkflowRegistry 中。"
+        }
+      ],
+      "consumers": [
+        "src/agent/runtime/toolPipeline/runtimeBridge.ts（组装 ToolCallRequest.runtime）",
+        "src/agent/runtime/AgentRuntime.ts / LoopContext.ts（生成和释放 resourceScope，持有 evidenceLedger）",
+        "src/agent/runtime/DiagnosticsCollector.ts（implements ToolDiagnosticsRecorder，但 recordToolCallEnvelope 从未被调用）",
+        "src/tools/runtime/handlers/{memory,evidence,knowledge/*,terminal}.ts（经 ctx.runtime 读 evidenceLedger、dimensionScopeId、submitted*、agentId 等）",
+        "src/tools/runtime/handlers/submitEvidenceExpansion.ts、parameters.ts（EvidenceLedgerLike）",
+        "src/tools/kernel/routing.ts（resolveToolRouterFromContext 读 serviceContracts.toolRouting）",
+        "src/tools/index.ts（根 facade 全量再导出）",
+        "../Alembic/lib/tools/ToolContextFactory.ts（读 runtime.safetyPolicy、memoryCoordinator，把整个 runtime 转交给 ToolContext.runtime）",
+        "../Alembic/lib/tools/ToolScopeResources.ts（读 runtime.resourceScope、agentId 与 actor）",
+        "../Alembic/lib/http/routes/ai.ts（HTTP 路径构造 runtime {aiProvider,dataRoot,logger}）"
+      ],
+      "dependencies": [
+        "./decision.js（ToolDecisionResultStatus）",
+        "./result.js（ToolResultEnvelope）",
+        "./toolSchema.js（ToolActionAllowlist）"
+      ],
+      "failureHandling": "纯类型。取消依赖 ToolCallRequest/ToolCallContext 上的 abortSignal；部分结果语义不在这一层。",
+      "testCoverage": "test/tool-resource-scope.test.ts 覆盖 resourceScope/releaseScope；test/tool-schema-projection.test.ts 使用 allowedTools；handler 测试覆盖 evidenceLedger 路径。policyValidator、cache、diagnostics 端口以及 ToolServiceContracts 没有任何测试，也没有生产调用。",
+      "layerFit": "放在 kernel 是对的。但它承载了一批没有接线的端口和遗留字段，名义上的契约比实际调用链宽。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/tools/kernel/decision.ts",
+      "readCompletely": true,
+      "lines": 40,
+      "responsibility": "定义工具准入裁决 ToolDecision（allowed、stage、reason、resultStatus、确认与预览元数据），提供 allow/deny 构造辅助函数，保证 extras 不能覆盖 allowed 和 stage。",
+      "interface": [
+        {
+          "name": "ToolDecisionStage",
+          "kind": "type",
+          "contract": "'discover'|'plan'|'approve'|'execute'。生产中只出现 discover、approve、execute。"
+        },
+        {
+          "name": "ToolDecisionResultStatus",
+          "kind": "type",
+          "contract": "'blocked'|'aborted'|'timeout'|'needs-confirmation'。"
+        },
+        {
+          "name": "ToolExecutionPreview / ToolDecision",
+          "kind": "interface",
+          "contract": "allowed 加 stage 为必需字段；preview 只能由 ToolExecutionAdapter.preview 填写，但该接口没有实现者。"
+        },
+        {
+          "name": "allowToolDecision(stage, extras?)",
+          "kind": "function",
+          "contract": "返回 {...extras, allowed:true, stage}，extras 不能把裁决反转为拒绝。"
+        },
+        {
+          "name": "denyToolDecision(stage, reason, extras?)",
+          "kind": "function",
+          "contract": "返回 {...extras, allowed:false, stage, reason}。"
+        }
+      ],
+      "consumers": [
+        "src/tools/runtime/router.ts（explain 返回 ToolDecision 字面量）",
+        "src/tools/runtime/admission.ts（toolAdmissionFailure 把 decision 映射成 ToolResult）",
+        "src/tools/runtime/adapter/ToolRouterAdapter.ts（explain 返回 aborted 或 discover 裁决字面量）",
+        "src/tools/index.ts（根 facade 导出）",
+        "../Alembic/lib/http/utils/dashboard-operation.ts（手写 {allowed:true, stage:'execute'}）",
+        "allowToolDecision/denyToolDecision：只有 test/contract-surface.test.ts 使用"
+      ],
+      "dependencies": [],
+      "failureHandling": "无运行时失败路径。",
+      "testCoverage": "test/contract-surface.test.ts 断言 extras 不能反转 allowed 和 stage。",
+      "layerFit": "合适。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/tools/kernel/handler.ts",
+      "readCompletely": true,
+      "lines": 130,
+      "responsibility": "遗留的 InternalToolHandler 合同：handler 签名、带下划线前缀的旧 handler 上下文、handler store，以及把 ToolCallContext 投影成旧上下文的 contextFromToolCall。它不参与当前 ToolRouter → ActionHandler 的执行链。",
+      "interface": [
+        {
+          "name": "InternalToolLogger / InternalToolSharedState / InternalToolHandlerContext",
+          "kind": "interface",
+          "contract": "旧 handler 上下文。下划线字段对应 runtime 投影。"
+        },
+        {
+          "name": "InternalToolHandler",
+          "kind": "type",
+          "contract": "(params, context) => Promise<unknown>|unknown。"
+        },
+        {
+          "name": "InternalToolHandlerEntry / InternalToolHandlerStore",
+          "kind": "interface",
+          "contract": "getInternalTool(name) 返回 Entry 或 null。"
+        },
+        {
+          "name": "contextFromToolCall(requestContext)",
+          "kind": "function",
+          "contract": "把 ToolCallContext 投影为 InternalToolHandlerContext。services 不是 locator 时，返回一个 get 必抛 Error 的 locator；projectRoot 和 dataRoot 缺省时静默回落到 process.cwd()，不抛错。"
+        }
+      ],
+      "consumers": [
+        "src/tools/catalog/UnifiedToolCatalog.ts（implements InternalToolHandlerStore 的 getInternalTool；只有 test/tool-system.test.ts:900 调用）",
+        "src/tools/index.ts（根 facade 导出 contextFromToolCall）",
+        "contextFromToolCall 在 Agent src、../Alembic/lib、../Alembic/bin 中都没有调用；宿主只在 ServiceContainer.ts:270 的注释里提到 InternalToolHandlerContext"
+      ],
+      "dependencies": [
+        "./context.js"
+      ],
+      "failureHandling": "缺少 locator 时延迟抛 Error（可以定位）。projectRoot、dataRoot 回落到 process.cwd() 时没有日志。",
+      "testCoverage": "contextFromToolCall 没有测试；getInternalTool 只在 tool-system.test.ts 中有一条断言。",
+      "layerFit": "作为兼容层放在 kernel 不合适：它没有消费者，也没有记录兼容层的移除条件。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/tools/kernel/index.ts",
+      "readCompletely": true,
+      "lines": 32,
+      "responsibility": "kernel 的统一 barrel，再导出 availability、manifest、toolSchema 的类型，以及 context、decision、handler、presenter、registry、request、result、routing 的全部内容。它没有自己的实现。",
+      "interface": [
+        {
+          "name": "barrel 再导出",
+          "kind": "module",
+          "contract": "包含 availability 类型、context/decision/handler/presenter/registry/request/result/routing 的全部导出、manifest 类型、toolSchema 类型。不导出 knowledge.ts 和 toolSelection.ts。"
+        }
+      ],
+      "consumers": [
+        "src/agent/runtime/{AgentRuntime,MessageAdapter,toolReceipt,DiagnosticsCollector,runtimeBridge,forcedSummary,PcvNodeEvidenceRecorder,…}.ts（#tools/kernel/index.js）",
+        "src/agent/memory/ActiveContext.ts、src/agent/tasks/AgentTaskHandlers.ts、src/tools/catalog/UnifiedToolCatalog.ts、src/tools/workflow/WorkflowRegistry.ts",
+        "test/tool-system.test.ts 等测试"
+      ],
+      "dependencies": [
+        "kernel 下的各叶子文件"
+      ],
+      "failureHandling": "无。",
+      "testCoverage": "test/tool-system.test.ts 的 'tool kernel contract' 断言旧 V1 shim 不存在，源码中也没有残留导入。",
+      "layerFit": "合适。头部注释声称它是 router contract、call context、handler、registry 的单一来源，但 knowledge 端口和 toolSelection 实际不经过它导出（见 crossFileNotes）。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/tools/kernel/knowledge.ts",
+      "readCompletely": true,
+      "lines": 35,
+      "responsibility": "知识读、搜索、管理三类宿主端口的 DTO 合同，以及默认搜索 kind 'all' 的单一来源。它不持有仓储实体或生命周期状态机，Core 的 SearchResponse 由宿主负责转换。",
+      "interface": [
+        {
+          "name": "KNOWLEDGE_SEARCH_DEFAULT_KIND",
+          "kind": "const",
+          "contract": "'all'"
+        },
+        {
+          "name": "KnowledgeReadPort",
+          "kind": "interface",
+          "contract": "getById(id) 返回 Promise<Record|null>。"
+        },
+        {
+          "name": "KnowledgeSearchResult / KnowledgeSearchPort",
+          "kind": "interface",
+          "contract": "search(query,{limit,kind?,category?}) 返回有界 DTO 数组；supportedKinds 可选，用来声明支持的 kind 分支。"
+        },
+        {
+          "name": "KnowledgeManagementPort",
+          "kind": "interface",
+          "contract": "update、reject、score、validate 都是可选方法，缺席时必须报告不可用，不能回落到原始仓储。"
+        }
+      ],
+      "consumers": [
+        "src/tools/runtime/handlers/knowledge/{contracts,queries}.ts（能力检查与读取）",
+        "src/tools/runtime/registry.ts（默认 kind）",
+        "src/tools/runtime/index.ts（经 @alembic/agent/tools/runtime 公开）",
+        "../Alembic/lib/tools/KnowledgeServiceAdapter.ts（宿主实现 Read、Search、Management 端口）"
+      ],
+      "dependencies": [],
+      "failureHandling": "纯类型。缺少方法即视为不可用，由 handler 报告。",
+      "testCoverage": "test/tool-system.test.ts（knowledgeRead 信封边界）、test/tool-availability.test.ts、test/tool-runtime-contract.test.ts。",
+      "layerFit": "合适。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/tools/kernel/manifest.ts",
+      "readCompletely": true,
+      "lines": 108,
+      "responsibility": "能力清单 ToolCapabilityManifest 的可序列化类型：种类、生命周期、surface、风险、执行、治理、外部信任、评测画像。它只描述元数据，不负责执行。",
+      "interface": [
+        {
+          "name": "CapabilityKind / CapabilityLifecycle / CapabilitySurface / CapabilityPolicyProfile / CapabilityAuditLevel / CapabilityAbortMode",
+          "kind": "type",
+          "contract": "字面量枚举。CapabilitySurface 与 context.ToolSurface 不是同一集合。"
+        },
+        {
+          "name": "ToolExample / ToolFailureMode / ToolRiskProfile / ToolExecutionProfile / ToolGovernanceProfile / ToolEvalProfile / ToolExternalTrustProfile / ToolCapabilityManifest",
+          "kind": "interface",
+          "contract": "全部为描述性字段。execution.timeoutMs、abortMode、maxOutputBytes 和 governance.approvalPolicy、allowedRoles、allowInNonInteractive 等字段在 Agent 和宿主中都没有执行方读取。"
+        }
+      ],
+      "consumers": [
+        "src/tools/catalog/{CapabilityCatalog,CapabilityManifest,UnifiedToolCatalog}.ts（构造和过滤清单，UnifiedToolCatalog 读 allowInRemoteMcp）",
+        "src/agent/runtime/toolPipeline/duplicateCache.ts（读 risk.*、policyProfile、execution.concurrency、cachePolicy 来判断能否重复短路）",
+        "../Alembic/lib/tools/adapters/{DashboardOperations,SkillCapabilities}.ts（宿主声明清单）"
+      ],
+      "dependencies": [],
+      "failureHandling": "纯类型。",
+      "testCoverage": "通过 catalog 和 duplicateCache 的测试间接覆盖；没有测试证明 timeoutMs、approvalPolicy 等字段会被执行。",
+      "layerFit": "放在 kernel 是对的。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/tools/kernel/presenter.ts",
+      "readCompletely": true,
+      "lines": 155,
+      "responsibility": "提供信封的普通输出文本 presentToolResult，以及把 unknown 严格判定为 ToolResultEnvelope 的守卫 isToolResultEnvelope。守卫只接受普通对象和数据属性，拒绝原型继承、getter 和非法枚举，并且不会触发调用方的 toString。",
+      "interface": [
+        {
+          "name": "presentToolResult(envelope)",
+          "kind": "function",
+          "contract": "返回 projectToolResultOrdinaryOutput(envelope).text，并遵循 result.ts 的私有字段投影规则。"
+        },
+        {
+          "name": "isToolResultEnvelope(value)",
+          "kind": "function",
+          "contract": "按结构严格校验 ok、toolId、callId、startedAt、text、durationMs≥0、7 种 status、trust、diagnostics、cache、artifacts、resources；遇到不可读对象（例如 revoked proxy）时 catch 后返回 false，不会抛出。"
+        }
+      ],
+      "consumers": [
+        "src/agent/runtime/toolReceipt.ts:28（守卫命中时用 envelope.text 作为模型文本，否则整份对象交给 limitToolResult）",
+        "src/agent/runtime/MessageAdapter.ts:169（formatToolResult）",
+        "src/tools/index.ts（根 facade 导出）",
+        "src/agent/memory/ActiveContext.ts:1312 另有一个宽松的同名私有守卫（重复实现）"
+      ],
+      "dependencies": [
+        "./result.js"
+      ],
+      "failureHandling": "守卫内部吞掉异常并返回 false，注释已说明原因。不合格时只返回 false，不记录诊断，回退行为由调用方决定。",
+      "testCoverage": "test/tool-system.test.ts 覆盖 7 种 status、非法字段、伪装枚举、继承和 getter、diagnostics 子字段。缺口：没有覆盖“生产 adapter 产出 durationMs<0 的信封”这种真实缺陷场景，也没有测试 toolReceipt 在守卫失败时的回退。",
+      "layerFit": "合适。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/tools/kernel/registry.ts",
+      "readCompletely": true,
+      "lines": 346,
+      "responsibility": "handler 侧执行合同：ToolAction/ToolSpec/ToolRegistry 定义、ParsedToolCall、内部 ToolResult 与 ToolResultMeta、handler 依赖注入上下文 ToolContext、CapabilityDef 与终端命令白名单、轻量依赖注入接口（*Like），以及 ok/fail/estimateTokens 三个辅助函数。TOOL_REGISTRY 数据本身不在这里。",
+      "interface": [
+        {
+          "name": "JSONSchema4",
+          "kind": "type",
+          "contract": "Record<string, unknown>"
+        },
+        {
+          "name": "ToolAction / ToolSpec / ToolRegistry",
+          "kind": "interface/type",
+          "contract": "action 包含 summary、description、params、handler、cache(none|session|delta)、concurrency、risk、maxOutputTokens。"
+        },
+        {
+          "name": "ParsedToolCall",
+          "kind": "interface",
+          "contract": "{tool, action, params}"
+        },
+        {
+          "name": "ToolResultMeta",
+          "kind": "interface",
+          "contract": "resultStatus 优先于 ok，但没有定义两者的合法组合。另有 cached、tokensEstimate、durationMs、degraded、fallbackUsed、diagnosticWarnings；compression 没有任何生产者。"
+        },
+        {
+          "name": "ToolResult",
+          "kind": "interface",
+          "contract": "{ok, data, error?, _meta?}"
+        },
+        {
+          "name": "ToolContext",
+          "kind": "interface",
+          "contract": "projectRoot 和 tokenBudget 必需，其余依赖注入字段可选。sandboxExecutor 缺席且 allowUnsandboxedTerminal 不是字面量 true 时，终端拒绝执行。knowledgeRead/knowledgeManagement 优先于遗留的 knowledgeRepo。"
+        },
+        {
+          "name": "ToolDiagnosticWarning / ToolAuditEntry / ToolAuditSinkLike",
+          "kind": "interface",
+          "contract": "诊断警告与审计条目。"
+        },
+        {
+          "name": "ActionHandler",
+          "kind": "type",
+          "contract": "(params, ctx) => Promise<ToolResult>"
+        },
+        {
+          "name": "CapabilityDef / TerminalCommandAllowlist",
+          "kind": "interface",
+          "contract": "能力对应的 allowlist 和终端 bins 白名单。"
+        },
+        {
+          "name": "MemoryNoteFindingResult / MemoryCoordinatorLike / DeltaCacheLike / SearchCacheLike / SessionStoreLike / OutputCompressorLike / CompressOpts",
+          "kind": "interface",
+          "contract": "轻量依赖注入端口。noteFinding 返回 Result 或 string，string 是遗留形态。"
+        },
+        {
+          "name": "ok(data, meta?)",
+          "kind": "function",
+          "contract": "返回 ok:true，_meta 默认 {cached:false,tokensEstimate:0,durationMs:0} 再合并 meta。meta.resultStatus 可以是任意 ToolResultStatus，没有约束。"
+        },
+        {
+          "name": "fail(error)",
+          "kind": "function",
+          "contract": "返回 {ok:false,data:null,error}，没有 _meta。"
+        },
+        {
+          "name": "estimateTokens(text)",
+          "kind": "function",
+          "contract": "ceil(len/4)，与 src/shared/tokenUtils.estimateTokens（CJK 每字 0.5）口径不同。"
+        }
+      ],
+      "consumers": [
+        "src/tools/runtime/registry.ts（TOOL_REGISTRY 定义）",
+        "src/tools/runtime/router.ts（参数、权限、并发门禁，执行 handler，enforceOutputLimit 使用 estimateTokens）",
+        "src/tools/runtime/handlers/{code,terminal,graph,memory,meta,evidence,knowledge/*}.ts（ToolContext 与 ok/fail/estimateTokens）",
+        "src/tools/runtime/adapter/ToolRouterAdapter.ts（把 ToolResult 投影为信封）",
+        "src/agent/runtime/toolPipeline/accessGates.ts（TerminalCommandAllowlist）",
+        "src/tools/runtime/index.ts（经 @alembic/agent/tools/runtime 公开 ok、fail、estimateTokens 与类型）",
+        "../Alembic/lib/tools/ToolContextFactory.ts（组装 ToolContext，使用 MemoryCoordinatorLike、ToolAuditSinkLike）"
+      ],
+      "dependencies": [
+        "./availability.js",
+        "./context.js",
+        "./knowledge.js",
+        "./result.js",
+        "./toolSchema.js"
+      ],
+      "failureHandling": "辅助函数本身不抛错。取消通过 ToolContext.abortSignal 传给 handler，部分结果通过 _meta.degraded/resultStatus 表达，但没有定义 ok 与 status 的组合规则。",
+      "testCoverage": "test/tool-runtime-contract.test.ts、test/tool-system.test.ts 及各 handler 测试间接覆盖。没有测试约束 ok/resultStatus 的组合，也没有比较两套 estimateTokens。",
+      "layerFit": "合适。ToolContext 中的遗留 knowledgeRepo 和 noteFinding 的 string 返回属于 ③ 兼容分支。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/tools/kernel/request.ts",
+      "readCompletely": true,
+      "lines": 62,
+      "responsibility": "定义调用请求 ToolCallRequest、执行请求和预览请求、执行 adapter 接口，以及路由合同 ToolRouterContract（execute/executeChildCall/explain/releaseScope?）。",
+      "interface": [
+        {
+          "name": "ToolCallRequest",
+          "kind": "interface",
+          "contract": "toolId、args、surface、actor、source 为必需字段；parentCallId、abortSignal、runtime、governance 为可选。governance 字段没有任何读取方。"
+        },
+        {
+          "name": "ToolExecutionRequest",
+          "kind": "interface",
+          "contract": "{manifest, args, context: ToolCallContext, decision}。宿主 DashboardOperations 以它作为 handler 入参，但 dashboard-operation.ts 构造的是不完整的对象再强转。"
+        },
+        {
+          "name": "ToolExecutionPreviewRequest / ToolExecutionAdapter",
+          "kind": "interface",
+          "contract": "preview 和 execute 都返回 ToolResultEnvelope。Agent 和宿主中都没有实现者。"
+        },
+        {
+          "name": "ToolRouterContract",
+          "kind": "interface",
+          "contract": "execute(request) 返回 Promise<Envelope>，按约定不抛错，失败归一为信封。executeChildCall 和 explain 是必需方法，但没有任何调用方；releaseScope 可选，供旧宿主兼容。"
+        }
+      ],
+      "consumers": [
+        "src/tools/runtime/adapter/ToolRouterAdapter.ts（implements ToolRouterContract）",
+        "src/agent/runtime/toolPipeline/runtimeBridge.ts（构造 ToolCallRequest 并调用 execute）",
+        "src/agent/runtime/AgentRuntime.ts:293（releaseScope?）",
+        "src/tools/kernel/routing.ts（isToolRouterContract 要求三个方法都存在）",
+        "../Alembic/lib/http/routes/ai.ts（toolRouter.execute 走 HTTP 和 system surface）",
+        "../Alembic/lib/tools/ToolContextFactory.ts、ToolScopeResources.ts（ToolCallRequest）",
+        "../Alembic/lib/tools/adapters/DashboardOperations.ts（ToolExecutionRequest）"
+      ],
+      "dependencies": [
+        "./context.js",
+        "./decision.js",
+        "./manifest.js",
+        "./result.js"
+      ],
+      "failureHandling": "纯类型；abortSignal 可以为 null。",
+      "testCoverage": "test/tool-availability.test.ts、test/tool-schema-projection.test.ts 使用 ToolCallRequest；executeChildCall 和 explain 只经 adapter 自身测试，没有生产调用。",
+      "layerFit": "合适。但头部注释说 host-surface router 也实现了 ToolRouterContract，与事实不符。",
+      "verdict": "minor-issues"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U09-F1",
+      "file": "src/tools/kernel/context.ts",
+      "line": 159,
+      "severity": "medium",
+      "category": "observability",
+      "title": "ToolRuntimeCallContext 的 policyValidator/cache/diagnostics 端口每次调用都装配，但没有任何读取方，recordToolCallEnvelope 从未被调用",
+      "evidence": "context.ts:159-161 `policyValidator?: ToolPolicyValidator | null;` `cache?: ToolResultCacheProvider | null;` `diagnostics?: ToolDiagnosticsRecorder | null;`。runtimeBridge.ts:97-99 每次调用都写入 `policyValidator: runtime.policies, cache: loopCtx.memoryCoordinator || null, diagnostics: loopCtx.diagnostics || null`。全仓 rg 显示 src/tools、../Alembic/lib/tools 和 ToolRouterAdapter 都不读 request.runtime.policyValidator/cache/diagnostics。`recordToolCallEnvelope(` 只在 DiagnosticsCollector.ts:168 有定义，没有调用点。DiagnosticsCollector.ts:306 只合并子诊断里的 toolCalls，而子诊断的 toolCalls 同样无人写入。",
+      "failureScenario": "任何一次 AgentRuntime 运行都执行 N 次工具调用，但运行级 diagnostics.toolCalls（callId、status、parentCallId、durationMs 的逐调用轨迹，ToolResultDiagnostics.toolCalls 契约字段）始终缺席。排查“哪次调用是 timeout/blocked、耗时多少”时只能看到聚合计数，无法逐次定位。另外，下一个实现 ToolRouterContract 的宿主看到 runtime.policyValidator 和 runtime.cache，会以为路由层负责策略和缓存，实际上策略只在 accessGates.ts:150 经 runtime.policies 执行，缓存只在 duplicateCache 中，这里的契约会误导实现方。",
+      "suggestedFix": "二选一。(a) 接线：在 ToolRouterAdapter.execute 返回前调用 request.runtime?.diagnostics?.recordToolCallEnvelope(envelope,{surface:request.surface,source:request.source.name})，并补测试断言运行诊断里出现 toolCalls。(b) 收缩：删除 ToolRuntimeCallContext 的 policyValidator 和 cache 字段，并删除 runtimeBridge.ts:97-98 的写入。cache 端口的去留依赖决定 ①（重复调用缓存随图谱接线），在那之前只删 policyValidator 或保持不动。删字段会改变公开类型（root facade 的类型导出，不影响 451 个运行时绑定）；对宿主行为来说，(a) 只新增诊断内容，(b) 无行为变化。",
+      "confidence": "high",
+      "scope": "cross-layer"
+    },
+    {
+      "id": "U09-F2",
+      "file": "src/tools/kernel/registry.ts",
+      "line": 65,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "ToolResult 的 ok 与 _meta.resultStatus 没有定义组合规则，ok() 允许 ok:true 搭配 error/timeout/aborted/blocked，下游判断互相矛盾",
+      "evidence": "registry.ts:65-66 `/** producer/路由层确认的结果状态，优先于旧 ok 标记；缺省时 adapter 才按 ok 归一化。 */ resultStatus?: ToolResultStatus;`。registry.ts:325-335 `export function ok(data: unknown, meta?: Partial<ToolResultMeta>): ToolResult { return { ok: true, data, _meta: { …, ...meta } } }` 对 resultStatus 不做任何约束。真实产出：terminal.ts:181-188 在 exit≠0 时返回 `ok(text, …{ resultStatus: 'error' })`；code.ts:195 在搜索中途 aborted/timeout 但已有部分匹配时返回 `ok(data,{degraded:true,resultStatus: incomplete?.status ?? 'partial'})`。ToolRouterAdapter.ts:245-248 把它原样映射成 `ok: result.ok, status: result._meta?.resultStatus`。各消费方的判断方式不一致：runtimeBridge.ts:166 `if (!envelope.ok && BLOCKING_ENVELOPE_STATUSES.has(envelope.status))`；PcvNodeEvidenceRecorder.ts:543 `envelope ? envelope.ok : …`；AgentTaskHandlers.ts:306 `envelope.ok !== true || envelope.status !== 'success'`。",
+      "failureScenario": "场景一：code.search 在第二个 pattern 前收到取消或超时，此时已有匹配，返回的信封是 {ok:true,status:'timeout'}。runtimeBridge 只在 !ok 时记录 blocked，DiagnosticsCollector 不会记录 cancel 或 timeout，运行诊断看不出这次调用被截断；PCV 证据记录器按 envelope.ok 把它记为工具成功。场景二：terminal 命令退出码为 1，返回 {ok:true,status:'error'}，PCV 记成功，AgentTaskHandlers 记失败，HTTP 层（tool-envelope-response.ts:29）回复 success:true 但带非 200 状态码。同一个结果在三个消费方得到三种结论。",
+      "suggestedFix": "在 registry.ts 的 ToolResultMeta 注释中写明组合矩阵：ok:true 只能搭配 success|partial，或在有部分数据时搭配 timeout|aborted；error、blocked、needs-confirmation 必须是 ok:false。把 ok() 的 meta.resultStatus 类型收窄为 Exclude<ToolResultStatus,'error'|'blocked'|'needs-confirmation'>，再新增 partial(data, status, meta) 辅助函数，专门表达“有部分数据的 timeout/aborted”。terminal 的非零退出码改为 ok:false 或 status:'partial'，这需要用户决定退出码语义。runtimeBridge 和 PCV 改为按 status 判定，不再按 ok 判定。这会改变 ok() 的参数类型（公开于 @alembic/agent/tools/runtime），宿主可见的 HTTP 响应也可能变化（terminal 非零退出改为 success:false），需要列入公开面变更评审。",
+      "confidence": "medium",
+      "scope": "public-api"
+    },
+    {
+      "id": "U09-F3",
+      "file": "src/tools/kernel/presenter.ts",
+      "line": 21,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "严格信封守卫要求 durationMs≥0，但生产 adapter 用墙钟差值计算；守卫失败时整份信封会被序列化进模型上下文，而且没有日志",
+      "evidence": "presenter.ts:21 `nonnegativeNumber(value.durationMs) &&`，presenter.ts:89-91 `return typeof value === 'number' && Number.isFinite(value) && value >= 0;`。ToolRouterAdapter.ts:163 `const durationMs = Date.now() - t0;`（Date.now 不单调，NTP 回拨时可能为负）。消费方 toolReceipt.ts:27-28 `const raw = entry.envelope || entry.result; const text = limitToolResult(entry.tool, isToolResultEnvelope(raw) ? raw.text : raw, quota);`，ContextWindow.ts:1262-1265 对 knowledge 工具执行 `JSON.stringify(result)` 后截到 500 字符。",
+      "failureScenario": "工具执行期间系统时钟被 NTP 向后校正几十毫秒，adapter 得到 durationMs=-37，isToolResultEnvelope 返回 false。toolReceipt 于是把整个信封对象交给 limitToolResult：knowledge 工具时，模型看到的是信封 JSON 的前 500 个字符（ok、toolId、callId、startedAt、durationMs、status、text 等元数据），真正的知识内容被截掉；其他工具时，模型看到 callId、diagnostics、trust 等内部字段。整个过程没有警告或诊断事件，事后无法定位。",
+      "suggestedFix": "生产端：ToolRouterAdapter 的 durationMs 改用 performance.now() 的差值，或至少写成 Math.max(0, Date.now()-t0)，这属于另一个单元的修改，但根因在这里的契约。消费端：toolReceipt 在 entry.envelope 存在而守卫失败时，记录诊断 warn（code 如 TOOL_ENVELOPE_SHAPE_REJECTED，注明是哪个字段不合格），并在 envelope.text 是字符串时回退使用它，而不是整份对象。补一个“负 durationMs 的生产信封”的回归测试。守卫本身的契约保持不变，不影响公开面；宿主可见行为只在异常时变好。",
+      "confidence": "medium",
+      "scope": "cross-layer"
+    },
+    {
+      "id": "U09-F4",
+      "file": "src/tools/kernel/registry.ts",
+      "line": 344,
+      "severity": "low",
+      "category": "duplication",
+      "title": "kernel 的 estimateTokens（len/4）与 shared/tokenUtils.estimateTokens（CJK 每字 0.5）重复且口径不一致，工具输出上限在中文内容下被放宽约一倍",
+      "evidence": "registry.ts:344-346 `export function estimateTokens(text: string): number { return Math.ceil(text.length / 4); }`；src/shared/tokenUtils.ts:1-9 `tokens += ch.charCodeAt(0) > 0x2e80 ? 0.5 : 0.25;`。router.ts:442-447 enforceOutputLimit 用 kernel 版判断，并按 `maxChars = maxTokens * 4` 截断；ActiveContext 和 MemoryCoordinator 用 shared 版；ContextWindow 用 estimateTokensFast（len/3.5）。",
+      "failureScenario": "knowledge 或 code 返回以中文为主的 recipe 文本时，maxOutputTokens=3000 的 action 实际允许约 12000 个汉字通过。按 shared 口径这相当于约 6000 token，是声明上限的两倍。同一段文本的 _meta.tokensEstimate 与记忆层的估算也相差一倍，预算类诊断无法对齐。",
+      "suggestedFix": "kernel 的 estimateTokens 改为 re-export #shared/tokenUtils 的 estimateTokens（tools→shared 符合分层），并把 router.enforceOutputLimit 中按字符截断的逻辑改用 truncateToTokenBudget，否则两处会不一致。导出名和种类不变，不改公开签名；但截断位置和 tokensEstimate 数值会变化，属于宿主可见的输出长度变化，需要同步检查 code.search 的预算测试。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U09-F5",
+      "file": "src/tools/kernel/handler.ts",
+      "line": 64,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "contextFromToolCall 与 InternalToolHandler* 遗留层没有生产消费者，内部还有一个无日志的 process.cwd() 回落",
+      "evidence": "handler.ts:64-70 `export function contextFromToolCall(requestContext: ToolCallContext): InternalToolHandlerContext { … projectRoot: requestContext.projectRoot || process.cwd(), dataRoot: requestContext.dataRoot || requestContext.projectRoot || process.cwd(),`。rg 结果：contextFromToolCall 在 Agent src、../Alembic/lib、../Alembic/bin 中都没有调用；getInternalTool 只有 test/tool-system.test.ts:900 调用。它仍经 src/tools/index.ts:7 `export * from './kernel/handler.js'` 进入根 facade，并登记在 config/agent-public-api-signatures.json:422。",
+      "failureScenario": "目前没有调用方会触发。将来如果有调用方用宿主构造的 ToolCallContext（例如 dashboard-operation.ts 传的 projectRoot:''）调用它，projectRoot 和 dataRoot 会静默变成进程 cwd，而 daemon 的 cwd 不一定是项目根，handler 就会在错误的目录读写，且没有日志，违反“fallback 必须有日志”的仓库规则。这个兼容层也没有记录消费者、原因和移除条件，违反仓库的临时兼容代码规则。",
+      "suggestedFix": "依赖决定 ②（公开面收窄）。如果决定收窄，就删除 handler.ts 中的 contextFromToolCall、InternalToolHandlerContext/Logger/SharedState，以及 UnifiedToolCatalog.getInternalTool 和对应的 Store/Entry 实现，并更新签名清单（这会减少根导出的运行时绑定，属于 public-api 变更）。如果决定保留，就在文件头登记消费者、原因和移除条件，并把两处 process.cwd() 回落改为抛 Error 或输出可定位的 warn。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U09-F6",
+      "file": "src/tools/kernel/request.ts",
+      "line": 54,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "ToolRouterContract 强制要求的 explain/executeChildCall 没有调用方；ToolExecutionAdapter、ToolExecutionPreviewRequest 和 ToolCallRequest.governance 没有实现者或读取方；注释说宿主路由也实现了该契约，与事实不符",
+      "evidence": "request.ts:3-4 `ToolRouterContract implemented by both the Agent tool router and the host-surface router`；request.ts:58-61 `executeChildCall(…): Promise<ToolResultEnvelope>; explain(request: ToolCallRequest): Promise<ToolDecision>;`；request.ts:28-32 `governance?: { gatewayAction?…; gatewayData?… }`；request.ts:42-52 ToolExecutionPreviewRequest 与 ToolExecutionAdapter。rg 显示 `toolRouter.explain(`、`executeChildCall(` 在 Agent 和宿主中没有任何调用（只有 routing.ts:31-32 的存在性检查）；宿主 AgentModule.ts:61 的 toolRouter 就是 ToolRouterAdapter，没有第二个实现；ToolExecutionAdapter 没有 implements；governance 和 gatewayData 只出现在 AgentInterfaceContract.ts:237 的隐藏字段名单里。",
+      "failureScenario": "下一个宿主路由实现者必须实现两个永远不会被调用的方法，才能通过 isToolRouterContract 的检查（否则 resolveToolRouterFromContext 返回 null）。调用方在 ToolCallRequest.governance 中传入的 gatewayAction 会被静默忽略，看起来像是治理门禁生效了，实际上没有。",
+      "suggestedFix": "依赖决定 ②。收窄方案：把 explain 和 executeChildCall 改为可选（routing.ts 的守卫同步只检查 execute），删除 ToolExecutionAdapter、ToolExecutionPreviewRequest 和 governance 字段，修正头部注释。这些都是类型层面的改动，不影响运行时绑定数，但会改变公开的 .d.ts；宿主 DashboardOperations 只用 ToolExecutionRequest，不受影响。在决定之前，至少先修正 request.ts:3-4 的注释。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U09-F7",
+      "file": "src/tools/kernel/context.ts",
+      "line": 63,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "ToolServiceContracts 中 knowledge/guard/lifecycle/infra/quality 五组 service contract 在 Agent 和宿主中都没有实现者和读取者，ToolCallContext.serviceContracts 也从未被赋值",
+      "evidence": "context.ts:32-70 定义 ToolKnowledgeServiceContract、ToolGuardServiceContract、ToolLifecycleServiceContract、ToolInfraServiceContract、ToolQualityServiceContract 和 ToolServiceContracts；context.ts:195 `serviceContracts?: ToolServiceContracts;`。rg 搜索 `getGuardCheckEngine|getViolationsStore|getConsolidationAdvisor|getRecipeCandidateValidator|getIndexingPipeline|createToolRoutingServiceContract|resolveToolRouterFromContext`，在 Agent src（kernel 以外）、../Alembic/lib、../Alembic/bin 中都没有结果；宿主 dashboard-operation.ts 构造的 context 也不带 serviceContracts。",
+      "failureScenario": "目前不会出错，但这些接缝看起来像是一条“经 context 访问 Guard/Lifecycle 服务”的现成路径。新 handler 如果按它们编写，在生产中会永远拿到 undefined。它们与 ToolContext 上已有的显式依赖注入字段（knowledgeRead、proposalGateway 等）构成两套平行的服务注入方式。",
+      "suggestedFix": "依赖决定 ②。如果收窄，删除五组 service contract 和 serviceContracts 字段；toolRouting 一组的去留与 routing.ts（另一个单元）一并决定。这些是纯类型，不影响运行时绑定数，也不影响宿主行为。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U09-F8",
+      "file": "src/tools/kernel/context.ts",
+      "line": 175,
+      "severity": "low",
+      "category": "performance",
+      "title": "sessionToolCalls、currentRound、fileCache、dataRoot、logger、validator 等运行时字段只被已经没有调用方的 contextFromToolCall 读取，但 runtimeBridge 每次调用仍会全量复制工具调用历史",
+      "evidence": "context.ts:175 `sessionToolCalls?: Array<{ tool: string; params?: Record<string, unknown> }> | null;`、:178 `currentRound?: number;`、:171 `validator?: unknown;`。runtimeBridge.ts:112 `sessionToolCalls: projectSessionToolCalls(loopCtx),`（:146 每次调用都 map 整个 loopCtx.toolCalls）、:117 `currentRound: loopCtx.iteration || 0`（与 :96 的 iteration 重复）。rg 显示这几个字段在 src/tools、src/agent/runtime/toolPipeline（只写不读）、../Alembic/lib/tools 中都没有读取方，只有 handler.ts:91-96 读取。runtime.validator 在整个仓库中都没有写入方。",
+      "failureScenario": "一次有 N 次工具调用的长运行中，第 k 次调用都要分配并复制 k-1 条历史，总开销是 O(N²) 次分配，而产出没有任何消费者。字段名还暗示 handler 能拿到会话调用历史，后续实现者会依赖一个只在旧上下文路径上生效的字段。",
+      "suggestedFix": "删除 runtimeBridge.ts 中 sessionToolCalls 和 currentRound 的写入（以及 policyValidator，见 F1），从 ToolRuntimeCallContext 中移除 validator、sessionToolCalls、currentRound。如果 F5 决定保留 contextFromToolCall，就同步删掉其中对应的投影。这是类型层面的公开面变更，宿主不读这些字段，因此宿主行为没有变化。",
+      "confidence": "high",
+      "scope": "cross-layer"
+    },
+    {
+      "id": "U09-F9",
+      "file": "src/tools/kernel/decision.ts",
+      "line": 29,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "allowToolDecision/denyToolDecision 没有生产调用方，路由和宿主都手写 ToolDecision 字面量，这两个“extras 不能反转裁决”的防护函数实际上没有被使用",
+      "evidence": "decision.ts:29-40 定义两个辅助函数；rg -lw 显示 src 中只有 decision.ts 自身引用它们，测试中只有 test/contract-surface.test.ts。router.ts:73-160 和 ToolRouterAdapter.ts:199-204 都直接返回 `{ allowed: false, stage: 'discover', reason: … }` 这样的字面量；宿主 dashboard-operation.ts:78 也是 `decision: { allowed: true, stage: 'execute' }`。上一轮审阅台账已把它们记为“受保护的兼容出口，没有生产消费”。",
+      "failureScenario": "这两个辅助函数要保证的不变量（extras 不能覆盖 allowed 和 stage）在真实的裁决构造路径上没有生效。将来如果有人在 router 中写 `{...policyExtras, allowed:true, stage:'execute'}` 之外的顺序，测试不会发现问题。",
+      "suggestedFix": "依赖决定 ②。如果保留导出，就让 router.ts 和 ToolRouterAdapter.explain 改用这两个辅助函数构造裁决，使不变量真正落到生产路径上（运行时行为等价，不改公开面）。如果收窄，就删除这两个函数并更新签名清单（会减少两个运行时绑定）。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U09-F10",
+      "file": "src/tools/kernel/manifest.ts",
+      "line": 50,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "能力清单的执行和治理字段（timeoutMs、abortMode、approvalPolicy、allowedRoles、allowInNonInteractive、requiresHumanConfirmation）看起来会被执行，实际上 Agent 和宿主都不读取",
+      "evidence": "manifest.ts:50-70 定义 `timeoutMs: number; maxOutputBytes: number; abortMode: CapabilityAbortMode;`，以及 `approvalPolicy: 'auto' | 'explain-then-run' | 'confirm-once' | 'confirm-every-time'; allowedRoles: string[]; … allowInNonInteractive: boolean;`。rg 搜索 `execution.(timeoutMs|maxOutputBytes|abortMode)|governance.(approvalPolicy|allowedRoles|allowInNonInteractive)`，在 Agent src 和 ../Alembic/lib 中都没有读取方。宿主 DashboardOperations.ts:115-132 为 rescan 等操作声明了 `timeoutMs: … 60_000`、`abortMode: 'cooperative'`、`approvalPolicy: 'explain-then-run'`、`allowInNonInteractive: false`，但 dashboard-operation.ts:57-79 直接执行 handler，既没有超时也没有取消。",
+      "failureScenario": "宿主的 dashboard 重扫或引导操作卡住时，清单声明的 300000ms 或 60000ms 超时不会生效，HTTP 请求会一直挂起。审阅者看到清单上的 approvalPolicy 'explain-then-run' 会误以为存在“先说明再执行”的门禁。",
+      "suggestedFix": "在 manifest.ts 中把这些字段明确注释为“仅描述性，执行方需要自行实现”，并列出当前实际消费的字段（risk.*、policyProfile、execution.concurrency/cachePolicy、allowInRemoteMcp）。是否在宿主执行超时和取消属于跨仓库问题，需要用户授权由宿主窗口处理。只改注释的话，不影响公开面和行为。",
+      "confidence": "high",
+      "scope": "cross-repo"
+    },
+    {
+      "id": "U09-F11",
+      "file": "src/tools/kernel/registry.ts",
+      "line": 68,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "ToolResultMeta.compression 没有任何生产者，也没有任何消费者",
+      "evidence": "registry.ts:68 `compression?: { parser: string; ratio: number };`。rg 搜索 `compression:`，在 src/tools 中没有任何赋值；ToolRouterAdapter 的 diagnosticsFromResult（ToolRouterAdapter.ts:62-76）和 #toEnvelope 也都不读它。终端输出压缩的结果只体现在 text 中。",
+      "failureScenario": "想观察压缩比的实现者会以为 _meta.compression 有数据，实际上永远是 undefined，压缩是否发生、压缩比多少无法通过这个契约观察到。",
+      "suggestedFix": "删除该字段（这是公开类型，经 @alembic/agent/tools/runtime 导出，属于 .d.ts 变更）；或者在 terminal 的 compressOutput 中实际填写它，并由 adapter 提升为诊断 warning。宿主行为不变。",
+      "confidence": "high",
+      "scope": "public-api"
+    }
+  ],
+  "crossFileNotes": [
+    "presenter.isToolResultEnvelope 与 src/agent/memory/ActiveContext.ts:1312 的私有同名宽松守卫重复：后者只检查 toolId、callId、status。同一个对象在两处可能得到不同判定，例如 F3 中 durationMs 为负的信封会被 ActiveContext 接受、被 toolReceipt 拒绝。上一轮台账已记录这一点并认为不能无测试直接替换；建议在 F3 修复时一并统一，或者把宽松守卫改名以区分语义。",
+    "ToolSurface（context.ts:11）与 ToolCallSource.kind（context.ts:20）字面量完全相同，却各写了一遍；manifest.ts 的 CapabilitySurface 是另一组值（包含 skill、internal，不含 composer、system）。三组 surface 枚举缺少对应关系说明，宿主在 SkillCapabilities 中声明的 surfaces 与调用时的 surface 无法直接比对。",
+    "kernel/index.ts 的头注释声称它是 router contract、call context、handler、registry 的单一来源，但 knowledge.ts（端口与 KNOWLEDGE_SEARCH_DEFAULT_KIND）和 toolSelection.ts 不经它导出；消费方直接导入 #tools/kernel/knowledge.js，公开出口在 tools/runtime/index.ts。src/tools/index.ts 也只再导出部分 kernel 文件（context/decision/handler/presenter/request/result/routing），registry/manifest/availability 经 runtime/index 或 catalog 间接导出。公开面的归属分散在三个 barrel 中，适合在决定 ② 时一并梳理。",
+    "EvidenceLedgerLike.searchByFile（context.ts:126）标为可选，理由是“旧实现缺席时推断静默跳过”，但唯一实现 EvidenceLedgerStore.ts:250 已经提供该方法，submitEvidenceExpansion.ts:449 的静默跳过分支在生产中不可达。可以改为必需方法，删除这个无日志的跳过分支。",
+    "registry.ts 中的 ToolContext.knowledgeRepo（旧宿主兼容入口）、MemoryCoordinatorLike.noteFinding 返回 `MemoryNoteFindingResult | string`（string 是旧形态），以及 request.ts 中 ToolRouterContract.releaseScope 可选（“旧宿主仍可运行”），都属于决定 ③（单宿主假设与旧宿主兼容分支）的范围，本单元不单独报告。",
+    "宿主 ../Alembic/lib/http/utils/dashboard-operation.ts:64-79 构造的 ToolExecutionRequest 缺少 callId、toolId、source，projectRoot 为 ''，manifest 可能只是 `{id, kind}`，然后通过 `(handler as (req: unknown) => …)` 绕过类型检查。Agent 的 ToolExecutionRequest/ToolCallContext 契约在宿主侧没有被真正满足；如果宿主 handler 读取 context.projectRoot，会拿到空串。这属于跨仓库问题，记录在这里，供宿主窗口处理。",
+    "F1、F8 与 runtimeBridge.ts（另一单元）是同一条链：runtimeBridge 装配的 ToolRuntimeCallContext 字段中，有接近一半没有读取方。建议由负责 toolPipeline 的单元与本单元一起，按“写入方、读取方”逐字段对账后统一收缩。"
+  ]
+}

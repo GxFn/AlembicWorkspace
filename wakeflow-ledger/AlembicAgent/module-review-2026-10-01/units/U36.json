@@ -1,0 +1,241 @@
+{
+  "unitId": "U36",
+  "moduleSummary": "U36 覆盖探索器（ExplorationTracker）的两个子模块：PlanTracker（计划征询、周期/偏差 replan、工具动作到计划步骤的模糊匹配、质量评分）与 SignalDetector（按工具调用形态判断是否产生新信息并维护 uniqueFiles/uniquePatterns/uniqueQueries）。两者都只被 ExplorationTracker 持有，宿主 Alembic 通过 DimensionRuntimeBuilder 的 ExplorationTracker.resolve({source:'system',strategy:'analyst'}) 间接走到这条链路（analyst 与 bootstrap 的 enablePlanning=true）。SignalDetector 在 R06 修复后与真实 nested V2 参数和结构化 code.search 结果一致，只剩死别名、死导出和注释漂移。PlanTracker 的主要问题是语义层：deviationScore 实际是“未完成比例”而非“偏离程度”，导致按计划推进的运行在第 3 轮就收到“计划偏差检查”replan 并耗尽 replan 配额（已用临时探针复现）；语义回退匹配过宽（“总结分析发现”被 code.search 标记完成）、文件目标抽取把 Node.js/Vue.js 当文件导致步骤永远无法完成、失败轮/记录类动作被计为偏离。这些都会进入模型可见的 replan nudge 与 LLMInputAssembly 的 planProgress 证据行。getQualityMetrics 全仓与宿主均无调用方。",
+  "files": [
+    {
+      "path": "src/agent/context/exploration/PlanTracker.ts",
+      "lines": 488,
+      "readCompletely": true,
+      "responsibility": "拥有单次探索运行内的计划进度状态（PlanProgress、pendingReplan、replanCount）：第 1 轮生成计划征询 nudge，之后按周期/偏差触发有上限、有冷却的 replan nudge；每轮把 ActiveContext 当前轮动作模糊匹配到计划步骤并就地把步骤标为 done；另提供一个推理质量评分。不拥有计划文本解析与计划存储（属于 ActiveContext.extractAndSetPlan/#parsePlanSteps），不拥有阶段路由与 nudge 注入（属于 ExplorationTracker/AgentRuntime）。",
+      "interface": [
+        {
+          "name": "PlanTracker",
+          "kind": "class（公开运行时绑定：根 facade 与 ./context 子路径）",
+          "contract": "无参构造；状态仅在实例内，单次运行一个实例（ExplorationTracker 构造时创建）。不抛错、不感知取消；所有 trace 方法都是可选端口，缺失时降级为 null/空数组。"
+        },
+        {
+          "name": "PlanTracker#progress",
+          "kind": "getter",
+          "contract": "返回 PlanProgress 的浅拷贝 {coveredSteps,totalSteps,deviationScore,unplannedActions,lastReplanIteration,consecutiveOffPlan}；经 ExplorationTracker.getPlanProgress 进入 LLMInputAssembly 的 planProgress 证据行（模型可见）。"
+        },
+        {
+          "name": "PlanTracker#checkPlanning(state, trace)",
+          "kind": "method",
+          "contract": "输入 PlanCheckState（phase、metrics.iteration、budget.maxIterations、strategy.replanInterval、pipelineType、isTerminalPhase）与可选 ActiveTrace。终结阶段/PRODUCE/RECORD 返回 null；iteration===1 返回 {type:'planning', text: 征询提示} 并调用 trace.expectPlan；之后有计划且满足周期或偏差触发、未超 replan 上限（bootstrap 1 次，其余 2 次）、bootstrap 未过 65% 轮次、过了 3 轮冷却时返回 replan nudge，并副作用地更新 lastReplanIteration/pendingReplan/replanCount 与 expectPlan。其余情况静默返回 null。"
+        },
+        {
+          "name": "PlanTracker#updatePlanProgress(trace)",
+          "kind": "method",
+          "contract": "通过 trace.getPlanStepsMutable 拿到计划步骤的可变引用，若有 pendingReplan 先重置计数；对 getCurrentRoundActions 的每个 ok!==false 动作做模糊匹配，命中则把步骤 status 改为 'done'（直接改写 ActiveContext 内部状态），未命中计 unplannedActions；更新 consecutiveOffPlan、coveredSteps、totalSteps、deviationScore（=1-covered/total）。无步骤或无动作时提前返回。"
+        },
+        {
+          "name": "PlanTracker#getQualityMetrics(trace)",
+          "kind": "method",
+          "contract": "基于 trace.getStats 与计划进度计算 0-100 的 score 与 breakdown。当前仓内、测试和宿主均无调用方（仅 ExplorationTracker.getQualityMetrics 透传，而后者也无人调用）。"
+        },
+        {
+          "name": "ActiveTrace",
+          "kind": "exported interface（仅类型，未从 index 再导出）",
+          "contract": "ActiveContext 的计划相关子集：expectPlan/getPlan/getPlanStepsMutable/getCurrentRoundActions(含 ok、successfulReadPaths)/getStats，全部可选。与 ExplorationStrategies.ExplorationTrace 重复定义，ExplorationTracker 通过 as 强转衔接。"
+        }
+      ],
+      "consumers": [
+        "src/agent/context/ExplorationTracker.ts（构造时 new PlanTracker；getNudge 在 enablePlanning 时调用 checkPlanning；updatePlanProgress/getPlanProgress/getQualityMetrics 透传；import type ActiveTrace 做强转）",
+        "src/agent/context/index.ts（公开再导出 PlanTracker）",
+        "src/agent/runtime/AgentRuntime.ts:1702（每轮结束 tracker.updatePlanProgress）与 :917（每轮开始 tracker.getNudge → planning nudge 入列）——间接",
+        "src/agent/runtime/LLMInputAssembly.ts:441（getPlanProgress 进入模型可见证据上下文）——间接",
+        "../Alembic/lib/recipe-pipeline/generate/execution/DimensionRuntimeBuilder.ts:272（宿主 ExplorationTracker.resolve({source:'system',strategy:'analyst'})，analyst enablePlanning=true）——间接；宿主未直接 import PlanTracker"
+      ],
+      "dependencies": [
+        "src/agent/utils/toolOutcomes.ts（readToolObservation 归一 nested params）",
+        "src/agent/context/exploration/ExplorationStrategies.ts（DEFAULT_REPLAN_INTERVAL、PipelineType）",
+        "运行时端口：src/agent/memory/ActiveContext.ts（getPlan 返回克隆、getPlanStepsMutable 返回内部可变引用、getCurrentRoundActions 带 ok/successfulReadPaths）"
+      ],
+      "failureHandling": "不抛错，trace 端口缺失时降级为 null/空。失败工具动作（ok===false）不完成步骤，但会让本轮 consecutiveOffPlan+1。replan 被上限/冷却/bootstrap 后段抑制时静默返回 null，无日志或诊断事件；只有真正发出的 planning nudge 由 ExplorationTracker 打 info 日志。无取消/超时语义（纯同步内存计算）。",
+      "testCoverage": "test/ExplorationStrategies.test.ts：失败读不完成步骤、读另一文件不完成具体文件步骤、通用 read 计划可完成、句末标点、tsx 子串不误匹配、envelope 形态读完成。test/runtime-efficiency.test.ts:965 起：bootstrap 在 PRODUCE/终结阶段不 replan。缺口：没有任何用例覆盖偏差触发（deviationTrigger/consecutiveOffPlan）、周期触发、非 bootstrap 的 2 次上限与冷却、pendingReplan 重置、语义回退的误匹配（总结步骤、'类'、'read' 子串）、非文件 token（Node.js）作目标、getQualityMetrics。",
+      "layerFit": "位于 agent/context/exploration，属于 Agent 侧非确定性编排，分层正确（只依赖 agent/utils 与同目录策略）。但它通过 getPlanStepsMutable 直接改写 ActiveContext 的计划状态，计划所有权分散在 memory/ActiveContext 与 context/exploration 两处，这是 R06 已记录的有意 mutation seam。getQualityMetrics 是无消费方的附带职责。",
+      "verdict": "needs-fix"
+    },
+    {
+      "path": "src/agent/context/exploration/SignalDetector.ts",
+      "lines": 242,
+      "readCompletely": true,
+      "responsibility": "拥有“这次成功工具调用是否带来新信息”的判定：按 code.search/read/outline/write/structure、graph、knowledge、terminal 与通用工具分别提取文件、搜索模式或查询指纹，写入 ExplorationTracker 传入的共享指标 Set 并返回布尔。不拥有成功/失败判定之外的证据计数、阶段转换与 nudge 生成（属于 ExplorationTracker/NudgeGenerator）。",
+      "interface": [
+        {
+          "name": "SEARCH_TOOLS",
+          "kind": "const Set<string>（公开运行时绑定）",
+          "contract": "值为 {'code','graph'}。仓内、测试与宿主均无消费方。"
+        },
+        {
+          "name": "isSearchAction(toolName, args)",
+          "kind": "function（公开运行时绑定）",
+          "contract": "code 且 args.action==='search'，或 graph 且 args.action==='query' 时返回 true；只读顶层 args.action。ExplorationTracker.recordToolCall 用它标记本轮有搜索。"
+        },
+        {
+          "name": "SignalDetector",
+          "kind": "class（公开运行时绑定）",
+          "contract": "构造参数为 {uniqueFiles, uniquePatterns, uniqueQueries} 三个 Set 的引用（与 ExplorationTracker 的 metrics 共享，直接被改写）。"
+        },
+        {
+          "name": "SignalDetector#detect(toolName, args, result)",
+          "kind": "method",
+          "contract": "先用 readToolObservation 归一 nested params 与结果；失败结果返回 false 且不写 Set。成功时按工具/动作去重写入对应 Set，任一新键返回 true。code.read 只认 successfulReadPaths 的成功成员；code.search 同时消费结构化 matches[].file 与文本回退格式；knowledge.submit/submit_batch 恒为 false；其余工具按 stableStringify(params) 指纹去重。不抛错，无取消语义。"
+        }
+      ],
+      "consumers": [
+        "src/agent/context/ExplorationTracker.ts（构造 new SignalDetector(this.#metrics)；recordToolCall 中 detect 决定 isNew，isSearchAction 决定 #currentRoundHasSearch）",
+        "src/agent/runtime/toolPipeline/observations.ts:84（trackerSignal after 中间件调用 tracker.recordToolCall，meta.isNew 来自 detect）——间接",
+        "src/agent/context/index.ts（公开再导出 SignalDetector/isSearchAction/SEARCH_TOOLS）",
+        "../Alembic/lib：无直接 import；经 DimensionRuntimeBuilder 的 ExplorationTracker 间接使用"
+      ],
+      "dependencies": [
+        "src/shared/serialization.ts（stableStringify，经 #shared 别名）",
+        "src/agent/utils/toolOutcomes.ts（readToolObservation、successfulReadPaths）"
+      ],
+      "failureHandling": "失败/blocked/timeout/aborted 观察直接返回 false，不计新信息（ExplorationTracker 已对失败打 debug 日志）。partial 结果按成功处理，code.read 只计入成功成员路径。无异常路径；正则为模块级 /g 正则，每次使用前重置 lastIndex，同步调用下安全。",
+      "testCoverage": "test/ExplorationStrategies.test.ts：nested V2 read/search 结构化 matches 记录文件与模式、graph 不同 entity 区分、legacy 扁平 read 与 partial 证据保留、失败观察不计新信息（R06 用例）。缺口：文本回退格式（'── file ──' 与 'file:42:'）、terminal 命令去重、structure 目录去重、通用指纹去重均无直接用例。",
+      "layerFit": "位于 agent/context/exploration，只依赖 shared 与 agent/utils，符合 agent → shared 分层。职责单一。SEARCH_TOOLS 死导出与文件头“V2”字样是公开面/文档残留。",
+      "verdict": "minor-issues"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U36-F1",
+      "file": "src/agent/context/exploration/PlanTracker.ts",
+      "line": 143,
+      "severity": "high",
+      "category": "correctness",
+      "title": "deviationScore 实为“未完成比例”，按计划推进的运行在第 3 轮就被判为偏差并耗尽 replan 配额",
+      "evidence": "L143-145: `const deviationTrigger = progress.consecutiveOffPlan >= 3 || (progress.totalSteps > 0 && progress.deviationScore > DEFAULT_DEVIATION_THRESHOLD);`；L277-278: `this.#planProgress.deviationScore = steps.length > 0 ? 1 - this.#planProgress.coveredSteps / steps.length : 0;`；L76 阈值 0.6。L304-308 的 getQualityMetrics 中 `completionRate = covered/total` 与 `adherenceRate = 1 - deviationScore` 数值恒等，也说明它只是完成度的反面。临时探针（ExplorationTracker(STRATEGY_ANALYST,{maxIterations:24}) + 真实 ActiveContext，第 1 轮设 5 步示例计划，第 2 轮 code.structure 正确命中第 1 步）输出：progress={coveredSteps:1,totalSteps:5,deviationScore:0.8,unplannedActions:0,consecutiveOffPlan:0}，第 3 轮 getNudge 返回 planning：“📋 计划偏差检查 (第 3/24 轮)”。",
+      "failureScenario": "宿主 DimensionRuntimeBuilder 走 analyst（enablePlanning=true，replan 上限 2）：模型完全按计划执行，第 2 轮完成 1/5 步，第 3 轮即收到“计划偏差检查”并被要求重写计划；pendingReplan 重置后新计划同样只完成少量步骤，第 6 轮（冷却 3 轮）再次触发，2 次配额在前 6 轮全部用掉，之后真正的连续偏离（consecutiveOffPlan≥3）已无法再触发 replan。bootstrap（计划≤3 步、上限 1 次）只要第 2 轮没完成 2/3 步就在第 3 轮消耗唯一一次 replan。结果是每次运行都有一条基于错误前提的控制 nudge 进入模型消息，浪费 token 并打断执行。",
+      "suggestedFix": "把偏差度量改为真正的偏离：例如自上次计划/replan 起 `unplannedActions / (matchedActions + unplannedActions)`（需新增 matchedActions 计数），或直接只用 consecutiveOffPlan 触发偏差 replan，未完成度只交给周期触发；同时修正 getQualityMetrics 的 adherenceRate 使用同一定义。补充单测：按计划推进（每轮命中 1 步）在 replanInterval 之前不得触发 planning；连续 3 轮未命中才触发偏差 replan。planProgress.deviationScore 字段名保持不变但语义改变，会改变 LLMInputAssembly 中模型可见的 planProgress 数值与 replan 时机（宿主可见行为变化：replan nudge 变少）；不改变公开导出名/种类。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U36-F2",
+      "file": "src/agent/context/exploration/PlanTracker.ts",
+      "line": 474,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "语义回退匹配过宽：code.search 会把“总结分析发现”标记为已完成，'类'/'read'/'call' 子串误命中",
+      "evidence": "L474-481: `toolName === 'code' && actionName === 'search' && (desc.includes('搜索') || desc.includes('search') || desc.includes('查找') || desc.includes('分析'))`；L448-460 graph 分支用 `desc.includes('类')`、`desc.includes('call')`；L463-471 read 分支用 `desc.includes('read')`。#buildPlanElicitationPrompt（L366）自己示例的最后一步就是“总结分析发现”。探针：计划 `1. 搜索网络请求相关类\\n2. 总结分析发现`，同一轮两次 code.search → 两步均为 done。",
+      "failureScenario": "analyst 按提示词示例给出 5 步计划（最后一步“总结分析发现”）；第 2、3 步被搜索完成后，下一次任意 code.search 就把“总结分析发现”标为 done，而模型尚未做任何总结。随后 replan nudge 会列出“✅ 已完成 … 总结分析发现”，planProgress.coveredSteps 虚高进入模型可见证据上下文，误导模型以为总结已完成；同理“分类/类型”等含“类”的步骤会被任意 graph 调用完成，“thread”“callback”“classify”等英文描述被子串命中。",
+      "suggestedFix": "语义回退排除总结/汇报类步骤（含“总结”“summary”“汇总”的描述不允许被工具动作完成）；从 search 关键词中去掉“分析”；英文关键词用词边界正则（/\\bread\\b/ 等）；中文单字“类”改为“类名/类继承/类关系”等多字词。补用例覆盖“总结分析发现”不被 search 完成。只影响内部匹配，不改变公开面；会改变 planProgress 与 replan nudge 文本中的完成列表。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U36-F3",
+      "file": "src/agent/context/exploration/PlanTracker.ts",
+      "line": 395,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "文件目标抽取把 Node.js/Vue.js/e.g 等普通词当作文件目标，且带目录的目标不接受后缀匹配，步骤永远无法完成",
+      "evidence": "L395-396: `step.description.match(/[\\w@.-]+(?:\\/[\\w@.-]+)*\\.[A-Za-z][\\w-]*(?:\\.[\\w-]+)*/g)`；非 read 工具 L417-422: `targets.length > 0 && !targets.some((target) => argsStr.includes(target.toLowerCase()))` 时 continue；read 分支 L411: `file === target || (!target.includes('/') && file.endsWith(`/${target}`))`。探针：计划 `1. 搜索 Node.js 服务端路由注册模式` + code.search(patterns:['router.get']) → 步骤 pending，unplannedActions=1，consecutiveOffPlan=1；计划 `1. Read src/auth.ts` + 读取 `packages/api/src/auth.ts` → pending。",
+      "failureScenario": "模型计划中出现技术名（Node.js、Vue.js、Next.js、socket.io、ASP.NET）或英文缩写 e.g./i.e.，这些 token 被当作“必须出现在参数中”的文件目标，除非工具参数恰好包含该字符串，该步骤对所有工具都不可完成，持续累计 unplannedActions 与 consecutiveOffPlan，3 轮后触发“你的行为已连续 3 轮偏离原定计划”的错误 replan。monorepo 中模型写 `src/auth.ts` 而实际读取 `packages/api/src/auth.ts` 时同样永不完成。",
+      "suggestedFix": "目标抽取只接受含 '/' 的路径或扩展名在源码扩展名白名单内（ts/js/swift/m/h/py/go/java/kt/rs 等）且不以大写技术名形式出现（排除 /^[A-Z][a-z]+\\.(js|io|NET)$/ 一类）的 token；对带 '/' 的目标允许按路径段边界后缀匹配（file === target || file.endsWith('/' + target)）。非 read 工具上把文件目标降为软关键词而不是硬性 continue。补用例覆盖 Node.js 计划与 monorepo 后缀。内部行为变化，不改公开面。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U36-F4",
+      "file": "src/agent/context/exploration/PlanTracker.ts",
+      "line": 256,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "只有失败调用或记录类动作（note_finding/knowledge）的轮次被计为“偏离计划”，在 VERIFY 阶段会触发错误的偏差 replan",
+      "evidence": "L256-273: 失败动作 `if (action.ok === false) { continue; }` 但循环后 `if (matchedThisRound) {...} else { this.#planProgress.consecutiveOffPlan++; }`；未命中的任何成功动作 `this.#planProgress.unplannedActions++`。checkPlanning L115 只在终结阶段/PRODUCE/RECORD 停止规划，analyst 的 VERIFY 阶段仍在规划范围内；NudgeGenerator.ts:226 要求 VERIFY 阶段“确认每个核心发现后立即调用 note_finding”。L186-188 在 consecutiveOffPlan≥3 时输出“你的行为已连续 N 轮偏离原定计划”。",
+      "failureScenario": "analyst 进入 VERIFY 后按指示每轮只调用 memory.note_finding 记录发现（这些动作不可能匹配“搜索/阅读”类计划步骤），或连续 3 轮读取因权限/超时失败：consecutiveOffPlan 达到 3，checkPlanning 发出“计划偏差检查…你的行为已连续 3 轮偏离原定计划…请更新你的探索计划”，与 VERIFY 阶段“不要重新进行泛搜索或扩展探索”的指令直接冲突，并把 note_finding 计入“⚡ 计划外行为”。",
+      "suggestedFix": "updatePlanProgress 只把探索类动作（code/graph 及其读、搜、结构类 action）纳入匹配与偏离统计；memory/knowledge/evidence 等记录动作与失败动作既不计 unplannedActions 也不使本轮计为 off-plan（本轮无可计动作时保持 consecutiveOffPlan 不变）。是否在 VERIFY 阶段整体停止 replan 属于阶段策略选择，需与 analyst 阶段设计确认后再定（与决定④阶段策略对象相关）。内部行为变化，不改公开面。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U36-F5",
+      "file": "src/agent/context/exploration/PlanTracker.ts",
+      "line": 151,
+      "severity": "low",
+      "category": "observability",
+      "title": "replan 已被触发但被上限/后段/冷却抑制时静默返回 null，无日志或诊断事件",
+      "evidence": "L151-168: `if (this.#replanCount >= maxReplans) { return null; }`、`if (pipelineType === 'bootstrap' && m.iteration >= Math.max(2, Math.floor(b.maxIterations * 0.65))) { return null; }`、冷却 `if (progress.lastReplanIteration && m.iteration - progress.lastReplanIteration < MIN_REPLAN_GAP) { return null; }`；文件内没有任何 logger/诊断调用，ExplorationTracker.getNudge 只在 planningNudge 非空时记日志。",
+      "failureScenario": "运行中模型确实连续偏离计划（consecutiveOffPlan≥3），但因 F1 已提前耗尽配额或处于冷却期，replan 被抑制；日志与诊断中看不到“偏差已检测但被抑制及其原因”，排查“为什么模型偏离却没收到纠偏”时无法定位。违反仓库规则“短路/跳过必须有可定位的日志或诊断事件”。",
+      "suggestedFix": "checkPlanning 在触发条件成立但被抑制时返回或记录抑制原因（replan_cap/bootstrap_late/cooldown），由 ExplorationTracker 以 debug 级日志或 signalBus 诊断事件输出，包含 iteration、replanCount、trigger 类型。不改变公开导出；如改返回类型需保持 null 语义兼容。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U36-F6",
+      "file": "src/agent/context/exploration/PlanTracker.ts",
+      "line": 285,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "getQualityMetrics 无任何调用方，且 adherence 与 completion 数值恒等",
+      "evidence": "L285 `getQualityMetrics(trace: ActiveTrace | null)`；rg 结果：仅 src/agent/context/ExplorationTracker.ts:663-664 透传，而 ExplorationTracker.getQualityMetrics 在 src、test、../Alembic/lib、../Alembic/bin 中均无调用。L304-308 `completionRate = coveredSteps/totalSteps`、`adherenceRate = 1 - deviationScore` 在当前定义下相等。ActiveContext.getStats 的注释“ExplorationTracker.getQualityMetrics 使用”同样过时（getStats 另被 LLMInputAssembly 使用）。",
+      "failureScenario": "无运行时错误；但它维持了一个看似有意义的“推理质量评分”公开方法，后续调用方若依赖其 planAdherence 会得到与 planCompletion 相同的值，误以为有独立的遵循度信号。",
+      "suggestedFix": "删除 PlanTracker.getQualityMetrics、ExplorationTracker.getQualityMetrics 与 ActiveTrace.getStats，并更新 ActiveContext.getStats 注释。ExplorationTracker 是公开类，删除方法会改变其类型表面（不改变 451 个运行时绑定的名称/种类），scope 标为 public-api，依赖用户关于公开面收窄的决定②；在决定前至少修正 adherenceRate 定义（随 U36-F1）。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U36-F7",
+      "file": "src/agent/context/exploration/SignalDetector.ts",
+      "line": 183,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "graph 信号读取 className/protocolName/name 别名，但成功的 graph 调用必然带 entity，别名分支不可达",
+      "evidence": "L183: `const entity = String(args.entity || args.className || args.protocolName || args.name || '');`；src/tools/runtime/handlers/graph.ts:188-191 `const entity = typeof params.entity === 'string' ? params.entity : ''; if (!entity) { return fail(`graph.query(${type}) requires entity`); }`；rg 在 toolPipeline、graph handler、registry、adapter 中都找不到 className/protocolName 的写入方；失败观察在 detect L57 已返回 false。",
+      "failureScenario": "无错误结果；只读不写的别名让后续维护者以为 graph 仍接受 className 等旧参数，与 001241e“删除无人写入的别名读取”的清理方向不一致。",
+      "suggestedFix": "改为只读 `args.entity`（typeof 守卫为字符串），删除其余别名。内部实现，不改变公开面与宿主行为。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U36-F8",
+      "file": "src/agent/context/exploration/SignalDetector.ts",
+      "line": 24,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "SEARCH_TOOLS 公开导出但无任何消费方",
+      "evidence": "L24 `export const SEARCH_TOOLS = new Set(['code', 'graph']);`；rg 结果仅 src/agent/context/index.ts:9 再导出与 config/agent-public-api-signatures.json:322/1776 冻结条目，src、test、../Alembic/lib、../Alembic/bin 中均无读取；搜索轮次判定实际使用 isSearchAction。",
+      "failureScenario": "无运行时错误；外部调用方若用 SEARCH_TOOLS 判断“搜索轮次”，会把 code.read/graph.overview 也算作搜索，与内部 isSearchAction 的口径不一致。",
+      "suggestedFix": "从 SignalDetector 与 context/index 移除 SEARCH_TOOLS 并更新公开面签名文件；属于公开运行时绑定删除，scope public-api，依赖用户决定②（公开面收窄）。决定前可在注释中标明其口径与 isSearchAction 不同。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U36-F9",
+      "file": "src/agent/context/ExplorationTracker.ts",
+      "line": 303,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "ActiveTrace 与 ExplorationTrace 重复定义同一 trace 端口且字段不一致，靠 as 强转衔接",
+      "evidence": "PlanTracker.ts L37-51 的 ToolAction/ActiveTrace 含 `ok?: boolean; successfulReadPaths?: string[]`；ExplorationStrategies.ts:175 的 ExplorationTrace 为 `getCurrentRoundActions?(): Array<{ tool: string; params?: Record<string, unknown> }>`；ExplorationTracker.ts:303/656/664 均为 `trace as ActiveTrace | null`。",
+      "failureScenario": "按公开参数类型 ExplorationTrace 实现的非 ActiveContext trace（测试替身或后续宿主 trace）在类型上合法，但不提供 ok/successfulReadPaths，PlanTracker 会把失败读当成功（ok 未定义不跳过）并回退到请求参数路径，R06 修复的“失败读不完成步骤”保护失效；类型检查无法发现。",
+      "suggestedFix": "在 ExplorationStrategies 中只保留一个 trace 端口定义（把 ok、successfulReadPaths 纳入 ExplorationTrace.getCurrentRoundActions 的元素类型），PlanTracker 直接使用它并删除 ActiveTrace 与三处强转。仅类型层变化；ExplorationTrace 若经公开类型可见，属于类型面收紧，需在决定②下评估。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U36-F10",
+      "file": "src/agent/context/exploration/SignalDetector.ts",
+      "line": 4,
+      "severity": "low",
+      "category": "doc-drift",
+      "title": "文件头仍称“V2 工具调用信号检测器”且声称搜索结果为紧凑文本，实际主路径是结构化 matches",
+      "evidence": "L4 `SignalDetector — V2 工具调用信号检测器`、L8 `V2 参数契约`、L16-18 `搜索结果为紧凑文本格式，从中提取文件路径`、L126-127 `V2 搜索结果是紧凑文本`；src/tools/runtime/handlers/code.ts:155-158 注明 code.search 已改为结构化返回 matches，runtimeBridge.projectPipelineToolResult 把 structuredContent 交给观察者；仓库 CLAUDE.md 记录 V1/V2 收敛已完成、V2 标签已去除。参数契约注释也漏掉 code.read 的 filePaths 与 graph.overview。",
+      "failureScenario": "维护者依据注释以为文本解析是主路径而修改 extractFilesFromSearchText，结构化 matches 分支被忽视；“V2”字样与已完成的单源工具契约相矛盾。",
+      "suggestedFix": "去掉 V2 标签；注释改为“code.search 主路径读取结构化 matches[].file，文本格式仅作纯文本结果的回退”；补齐 code.read filePaths、graph.overview。仅注释变化。",
+      "confidence": "high",
+      "scope": "local"
+    }
+  ],
+  "crossFileNotes": [
+    "计划状态所有权分散：ActiveContext 负责计划解析/存储并暴露 getPlanStepsMutable 可变引用，PlanTracker 直接改写步骤 status，NudgeGenerator（L377）与 LLMInputAssembly 读取。R06 已将可变端口登记为有意 seam；若后续修 U36-F1/F2/F4，建议把“动作是否属于可计入计划的探索动作”的判定与 SignalDetector/isEvidenceToolCall 的工具分类共用一处，避免三套口径（SignalDetector 的工具分支、ExplorationTracker.isEvidenceToolCall、PlanTracker 的语义回退）。",
+    "PlanTracker.checkPlanning 的阶段过滤（PRODUCE/RECORD/终结）与 ExplorationTracker.getNudge 的过滤（终结、RECORD）部分重复；VERIFY 阶段仍会发出“更新探索计划”的 replan，与 NudgeGenerator 的 VERIFY 指令冲突，属于阶段策略层面的问题，宜在决定④（阶段策略对象收敛）时统一由策略声明哪些阶段允许 planning。",
+    "toolOutcomes.successfulReadPaths 与 PlanTracker L398-400 都保留 params.filePath 回退；code handler（code.ts:626/913/1109）只读 path/filePaths。对 ActiveContext 产生的动作，PlanTracker 的 params 回退分支不可达（ActiveContext.recordToolCall:385 总是附带 successfulReadPaths），只有非 ActiveContext trace 才会走到，与 U36-F9 的端口不一致相关。",
+    "SignalDetector.#detectListSignal 默认目录键为 '/'，而 code.structure handler 默认 '.'：无参与显式 '.' 的同一调用会被计为两次新信息，影响极小，未单列为问题。",
+    "ExplorationTracker.isSearchAction 调用与 SignalDetector.detect 对 action 的读取口径不同：前者只读顶层 args.action，后者经 readToolObservation 兼容 params.action；当前运行时 action 总在顶层，暂无影响。"
+  ]
+}

@@ -1,0 +1,10 @@
+process.env.ALEMBIC_QUIET='1';
+const {GuardCheckEngine}=await import('__CORE_ROOT__/src/service/guard/GuardCheckEngine.ts');
+const engine=new GuardCheckEngine(null);
+engine.injectExternalRules([{ruleId:'review-invalid-regex',pattern:'[',message:'invalid',languages:['typescript']}]);
+const result=engine.auditFiles([{path:'input.ts',content:'const value = 1;'}]);
+console.log(JSON.stringify({case:'invalid-regex-coverage',uncertain:result.summary.totalUncertain,checkCoverage:result.capabilityReport.checkCoverage,skippedChecks:result.capabilityReport.skippedChecks.length,boundaries:result.capabilityReport.boundaries.length}));
+const e2=new GuardCheckEngine(null);
+e2.injectExternalRules([{ruleId:'review-global-pattern',pattern:/unsafe/g,languages:['typescript']}]);
+const v=e2.checkCode('unsafe\nunsafe\nunsafe','typescript').filter(v=>v.ruleId==='review-global-pattern');
+console.log(JSON.stringify({case:'global-pattern-consecutive-lines',expected:[1,2,3],actual:v.map(v=>v.line)}));

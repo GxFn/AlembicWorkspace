@@ -1,0 +1,569 @@
+{
+  "packages": [
+    {
+      "key": "W1-04",
+      "layer": "L6-agent-context-memory",
+      "id": "P26",
+      "issueIds": [],
+      "title": "① 缓存层删除：SessionStore 工具缓存、Coordinator 代理、kernel cache 契约、observationRecord、清理定时器与 Analyst §9（来源 L6-P26、L5-P47、L3-P08、L3-P09、L4-P15）",
+      "severity": "medium",
+      "category": "global-decision-followup",
+      "behaviorChange": "visible",
+      "files": [
+        "src/agent/memory/SessionStore.ts",
+        "src/agent/memory/MemoryCoordinator.ts",
+        "src/agent/memory/index.ts",
+        "src/tools/kernel/context.ts",
+        "src/tools/kernel/manifest.ts",
+        "src/agent/runtime/toolPipeline/runtimeBridge.ts",
+        "src/agent/runtime/toolPipeline/observations.ts",
+        "src/agent/runtime/toolPipeline/duplicateCache.ts",
+        "src/agent/runtime/ToolExecutionPipeline.ts",
+        "src/agent/runtime/index.ts",
+        "src/agent/runtime/AgentRuntime.ts",
+        "src/tools/runtime/toolsets/Conversation.ts",
+        "src/agent/prompts/insightAnalyst.ts",
+        "src/tools/runtime/handlers/searchCacheGeneration.ts",
+        "src/tools/runtime/handlers/terminal.ts",
+        "config/agent-public-api-signatures.json",
+        "test/contract-surface.test.ts",
+        "test/memory-context.test.ts",
+        "test/memory-session-store-lazy-cleanup.test.ts",
+        "test/memory-coordinator-cache-proxy.test.ts",
+        "test/tool-pipeline-dead-links.test.ts",
+        "test/agent-lifecycle.test.ts",
+        "test/runtime-efficiency.test.ts",
+        "test/runtime-degrade-diagnostics.test.ts",
+        "test/insight-analyst-graph-diagnostics.test.ts",
+        "test/llm-input-correctness.test.ts"
+      ],
+      "deps": [],
+      "decision": {
+        "recommendation": "用户 2026-10-20 对全局事项①–⑥全部按推荐答复（decisions.md 第 4、5 节），总控裁定见规划文档第 7 节。",
+        "agentSidePart": "本包只做规划文档中 W1-04 小节列出的 W1+W2a 工作。",
+        "dependsOn": "W1-03 之后（AgentRuntime.ts 注释）；须先于 W2a-01、W2a-02、W2a-09、W2a-10"
+      },
+      "note": "【接手说明（2026-10-22 暂停）】上一次运行在本包“实施”阶段被用户要求暂停而停止，尚未经过复查与提交。半成品备份：tmp/review-patches/W1-04-wip.patch（已跟踪文件的 diff）、W1-04-wip-new.tar（新文件）、W1-04-wip.newfiles（新文件清单）。开工先看 git status：改动仍在工作树就以它为起点；不在就用 git apply 与 tar -x 从备份恢复。备份未经复查，先对照本包要求逐项自查、补齐 RED 测试，再继续实施。\n本包来自 W1/W2 规划（工作区台账 module-review-2026-10-01/w1-w2-plan-2026-10-21.md），先完整阅读该文档第 1 节通用执行规则、本包所在小节与第 7 节总控裁定。执行方式按本工作区既定做法：在 main 上并行实施，依赖与文件锁已由编排处理；第 1 节第 1 条“单窗口串行”不适用。每个删除或收窄项开工前按第 1 节第 2 条在工作区根重新做四处扫描，结果与文档不符就停止并回报 needs-review，不得按旧结论直接删除。W2a 删除运行时绑定时，同一提交更新 config/agent-public-api-signatures.json 与 test/contract-surface.test.ts，并在 notes 写明签名计数（前→后）供提交说明照抄。类型收窄的 RED 用编译器探针或 AST 断言。工作树里脱敏线的在途改动（src/agent/utils/redaction/*、Redaction.ts、evidence 相关文件与 redaction 测试）不属于本包。\n【总控裁定（第 7 节验收项）】若删除缓存层使 meta.tools 变为可缓存，在 notes 写明并给出理由；能避免就避免。同时把 searchCacheGeneration.ts:16 与 terminal.ts:45 的“待决事项①”注释改为“按①答复（2026-10-20）不引入”。\n【规划文档中的包说明】\n包说明（详见第 2.3 节 W1-04）。开工前复核 getCachedResult、cacheToolResult、recordObservation、observationRecord、ToolResultCacheProvider、cleanupIntervalMs、ttlMs、generateContextForAgent、deterministicDuplicateGuard 四处零引用（宿主只有 MemoryCoordinator.test.ts:7 一处注释）。步骤：①L3-P09：duplicateCache 改读 TOOL_REGISTRY[tool].actions[action]（risk==='read-only'、concurrency!=='exclusive'、cache!=='none'），未知工具或动作失败关闭，保留名称排除、SIDE_EFFECT_ACTIONS 与快照 id 门禁；夹具 runtime-degrade-diagnostics 226-300 去掉注入 manifest，runtime-efficiency:731 改用 graph.query。②原子提交（编译期互锁，标“审阅包 L6-P26（兼 L5-P47、L3-P08 cache 端口）”）：删 SessionStore §8 缓存子系统、MemoryCoordinator 缓存代理与 recordObservation、kernel ToolResultCacheProvider 与 ToolRuntimeCallContext.cache、runtimeBridge 的 cache 投影、observationRecord 实现与 ./runtime 及 ToolExecutionPipeline 再导出，同步各处注释；getStats().cache 过渡期改为固定全零对象并用普通注释写明消费者（宿主 SessionResultConsumer.ts:78）、删除触发条件（派发行 D11）与负责人，不加 @deprecated；保留 SessionStore.dispose 与 implements Disposable。③删显式清理定时器（cleanupIntervalMs、ttlMs、#cleanupTimer、#registerCleanupTimer、timerRegistry 导入）。④删 Analyst §9（代码块、CodeEntityGraphLike、reportCodeEntityGraphRead、系统提示中的 codeEntityGraph /），buildAnalystPrompt 第 6 参数放宽为 unknown、位置保留，prompt-build-aborted 保留。⑤可选：searchCacheGeneration.ts:16 与 terminal.ts:45 注释改为“按①答复不引入”。RED：原型上无被删方法；dead-links 214 改为 'cache' in projected 为 false；runtime index 不导出 observationRecord；旧键 cleanupIntervalMs 下计时器为 0；getStats().cache 为全零且 fromJSON 后成立；graph.query 第二次命中 duplicateShortCircuit，其余工具不合格；图谱端口不被调用。保留 duplicateCache、envelope.cache、SearchCache/DeltaCache、runtimeBridge cacheHit、recordToolCallEnvelope、graph 工具 codeEntityGraph 端口。提交说明须写明：生产行为不变；系统提示少一个不存在的注入源；meta.tools（无 cache 字段）变为可缓存，总控可在验收时否决；宿主请求不再带 cache 键。签名：./runtime 69→68，总数 451→450，出口 15；同提交更新 config/agent-public-api-signatures.json 与 contract-surface。删除后跑 typecheck、lint、lint:public-api-boundary、contract-surface、构建后 smoke:public-signatures、L4-P15 两组回归与全量回归。"
+    },
+    {
+      "key": "W1-05",
+      "layer": "L4-tools-runtime",
+      "id": "P34",
+      "issueIds": [],
+      "title": "graph/knowledge/outline 旧宿主兼容分支删除（③）（来源 L4-P34、L4-P36）",
+      "severity": "medium",
+      "category": "global-decision-followup",
+      "behaviorChange": "visible",
+      "files": [
+        "src/tools/kernel/registry.ts",
+        "src/tools/runtime/handlers/graph.ts",
+        "src/tools/runtime/availability.ts",
+        "src/tools/runtime/registry.ts",
+        "src/agent/runtime/toolPipeline/phaseGates.ts",
+        "src/agent/prompts/insightAnalyst.ts",
+        "src/tools/runtime/handlers/knowledge/authoring.ts",
+        "src/tools/runtime/handlers/knowledge/sessionState.ts",
+        "src/tools/runtime/handlers/knowledge/queries.ts",
+        "src/tools/runtime/handlers/code.ts",
+        "config/implicit-keys.json",
+        "test/tool-runtime-legacy-host-compat.test.ts",
+        "test/tool-system.test.ts",
+        "test/tool-availability.test.ts",
+        "test/tool-availability-prompt.test.ts",
+        "test/insight-analyst-graph-diagnostics.test.ts",
+        "test/recipe-production-profile-adapter.test.ts",
+        "test/code-outline-port.test.ts",
+        "test/tool-runtime-contract.test.ts",
+        "test/active-context-runtime-envelope.test.ts"
+      ],
+      "deps": [
+        "W1-04"
+      ],
+      "decision": {
+        "recommendation": "用户 2026-10-20 对全局事项①–⑥全部按推荐答复（decisions.md 第 4、5 节），总控裁定见规划文档第 7 节。",
+        "agentSidePart": "本包只做规划文档中 W1-05 小节列出的 W1 工作。",
+        "dependsOn": "W1-04 之后（同改 insightAnalyst.ts 与 insight-analyst-graph-diagnostics 测试）"
+      },
+      "note": "本包来自 W1/W2 规划（工作区台账 module-review-2026-10-01/w1-w2-plan-2026-10-21.md），先完整阅读该文档第 1 节通用执行规则、本包所在小节与第 7 节总控裁定。执行方式按本工作区既定做法：在 main 上并行实施，依赖与文件锁已由编排处理；第 1 节第 1 条“单窗口串行”不适用。每个删除或收窄项开工前按第 1 节第 2 条在工作区根重新做四处扫描，结果与文档不符就停止并回报 needs-review，不得按旧结论直接删除。W2a 删除运行时绑定时，同一提交更新 config/agent-public-api-signatures.json 与 test/contract-surface.test.ts，并在 notes 写明签名计数（前→后）供提交说明照抄。类型收窄的 RED 用编译器探针或 AST 断言。工作树里脱敏线的在途改动（src/agent/utils/redaction/*、Redaction.ts、evidence 相关文件与 redaction 测试）不属于本包。\n\n【规划文档中的包说明】\n包说明（详见第 2.3 节 W1-05）。开工前复核 legacy 读取器方法名、overrides/extensions、_submitTitleAttempts、prime 的 knowledgeRepo 回落、astAnalyzer 读取的四处零引用（宿主唯一 astAnalyzer 是 ToolContextFactory.ts:163 的透传；ProjectGraphPorts.test.ts:193-194 为反向断言）。步骤：①一个提交删 GRAPH_QUERY_HOST_READERS 的 legacy 读取器（codeEntityGraph queryEntity/queryCallGraph/search）、legacy 标记、GRAPH_QUERY_LEGACY_READER、readGraph 多读取器回退（GRAPH_QUERY_FALLBACK 与 fallbackUsed=true 路径，ToolResultMeta.fallbackUsed 字段保留），同提交从 GraphQueryType、读取表、registry 枚举与描述、ANALYST_VERIFY_GRAPH_QUERY_TYPES 与文案删除 overrides/extensions；②删 knowledge.submit 顶层 _submitTitleAttempts 别名读写与日志，implicit-keys 只改 purpose；③prime 删 knowledgeRepo.getById 回落、只认 knowledgeRead，availability 同步（detail/manage 回落不动）；④L4-P36 删 code.ts 的 legacy-astAnalyzer 分支、OutlinePortName 收窄、兼容日志与文案，availability 原因统一为 'outlineFile is unavailable'，更正 kernel/registry.ts 193-195/213 注释，夹具改用 outlineFile（直接返回数组）；ToolContext.astAnalyzer 类型成员留到 W2c。RED：每个 type 恰一个读取器；只接旧方法时返回 host method is not available 且旧方法未调用；枚举与读取表同序；type=overrides 返回 Invalid；VERIFY 门阻断；顶层计数不触发止损；只有 knowledgeRepo 时 prime 返回 KNOWLEDGE_READ_PORT_UNAVAILABLE；只绑 astAnalyzer 时 outline 不可用、read 走头尾预览。保住 8be39e6/c64c3de 的 unprintable/abort/throw 行为（改挂非 legacy 读取器）。提交说明须写明：模型可见 graph.query schema 收窄（旧提示或回放中的这两个值会成参数错误）；两个诊断码消失；只注入 astAnalyzer 的宿主降为头尾预览；签名快照不变。prime search-only、noteFinding 字符串回执与 MemoryCoordinatorLike 收窄属 W2b（D2），不在本包。验证：lint:implicit-keys、lint:public-api-boundary、签名 smoke（零差异）、全量。"
+    },
+    {
+      "key": "W1-06",
+      "layer": "L5-agent-execution",
+      "id": "P46",
+      "issueIds": [],
+      "title": "AgentRuntime 状态机改为最小 phase 字段（L5-P46 W1 部分）（来源 L5-P46）",
+      "severity": "low",
+      "category": "global-decision-followup",
+      "behaviorChange": "visible",
+      "files": [
+        "src/agent/runtime/AgentRuntime.ts",
+        "src/agent/runtime/AgentRuntimeTypes.ts",
+        "test/agent-lifecycle.test.ts",
+        "test/agent-state-snapshot-copy.test.ts",
+        "test/agent-message-reply-delivery.test.ts"
+      ],
+      "deps": [
+        "W1-04"
+      ],
+      "decision": {
+        "recommendation": "用户 2026-10-20 对全局事项①–⑥全部按推荐答复（decisions.md 第 4、5 节），总控裁定见规划文档第 7 节。",
+        "agentSidePart": "本包只做规划文档中 W1-06 小节列出的 W1 工作。",
+        "dependsOn": "W1-03、W1-04 之后；须先于 W2a-05（同改 agent-message-reply-delivery 测试）；AgentState/AgentPhase 绑定删除见派发行 D3（W2b）"
+      },
+      "note": "本包来自 W1/W2 规划（工作区台账 module-review-2026-10-01/w1-w2-plan-2026-10-21.md），先完整阅读该文档第 1 节通用执行规则、本包所在小节与第 7 节总控裁定。执行方式按本工作区既定做法：在 main 上并行实施，依赖与文件锁已由编排处理；第 1 节第 1 条“单窗口串行”不适用。每个删除或收窄项开工前按第 1 节第 2 条在工作区根重新做四处扫描，结果与文档不符就停止并回报 needs-review，不得按旧结论直接删除。W2a 删除运行时绑定时，同一提交更新 config/agent-public-api-signatures.json 与 test/contract-surface.test.ts，并在 notes 写明签名计数（前→后）供提交说明照抄。类型收窄的 RED 用编译器探针或 AST 断言。工作树里脱敏线的在途改动（src/agent/utils/redaction/*、Redaction.ts、evidence 相关文件与 redaction 测试）不属于本包。\n\n【规划文档中的包说明】\n包说明（详见第 2.3 节 W1-06）。开工前复核宿主对 runtime.state、result.state、phase 事件的读取为 0（宿主 91 个导入文件）。私有 #phase 替代 AgentState 实例；result.state/partial.state 只含 {phase}；删 #createInitialState、#resetStateForRun 的监听迁移（保留 L5-P24 的 phase 重置）、#safeTransition 的 send/availableEvents/观察者异常分支与只为状态机构造的 stepResult；abort() 从 #phase 记日志；AgentRuntime 不再导入 AgentState/AgentPhase（AgentState.ts 仍导出，W2b 删除）。RED：成功 completed、策略拒绝 idle、抛错 failed、abort aborted、硬超时 failed；Reflect.has(runtime,'state') 为 false；I39（空闲 abort、复用两次、AGENT_ABORTED 只一次）与 I40 回归改读 result.state；删除依赖公开 EventEmitter 的旧用例；agent-message-reply-delivery:68-69 改读 phase。提交说明须写明：result.state 不再含 data/history，runtime 不再暴露 state；签名快照不变。验证：typecheck（d.ts 不再引用 AgentState）、lint:public-api-boundary、签名 smoke（零差异）、全量。"
+    },
+    {
+      "key": "W2a-01",
+      "layer": "L5-agent-execution",
+      "id": "P47",
+      "issueIds": [],
+      "title": "工具管道公开导出收窄：撤回 10 个管道构件导出，删除 engine 隐式 cacheHit（来源 L5-P47、L5-P19）",
+      "severity": "medium",
+      "category": "global-decision-followup",
+      "behaviorChange": "visible",
+      "files": [
+        "src/agent/runtime/index.ts",
+        "src/agent/runtime/ToolExecutionPipeline.ts",
+        "src/agent/runtime/toolPipeline/observations.ts",
+        "src/agent/runtime/toolPipeline/engine.ts",
+        "src/agent/runtime/toolPipeline/contracts.ts",
+        "docs/tool-pipeline.md",
+        "docs/tool-host-integration.md",
+        "config/agent-public-api-signatures.json",
+        "test/contract-surface.test.ts",
+        "test/runtime-efficiency.test.ts"
+      ],
+      "deps": [
+        "W1-04"
+      ],
+      "decision": {
+        "recommendation": "用户 2026-10-20 对全局事项①–⑥全部按推荐答复（decisions.md 第 4、5 节），总控裁定见规划文档第 7 节。",
+        "agentSidePart": "本包只做规划文档中 W2a-01 小节列出的 W1+W2a 工作。",
+        "dependsOn": "W1-04 之后（observationRecord 已删，observations.ts/ToolExecutionPipeline.ts/runtime/index.ts 同文件）"
+      },
+      "note": "本包来自 W1/W2 规划（工作区台账 module-review-2026-10-01/w1-w2-plan-2026-10-21.md），先完整阅读该文档第 1 节通用执行规则、本包所在小节与第 7 节总控裁定。执行方式按本工作区既定做法：在 main 上并行实施，依赖与文件锁已由编排处理；第 1 节第 1 条“单窗口串行”不适用。每个删除或收窄项开工前按第 1 节第 2 条在工作区根重新做四处扫描，结果与文档不符就停止并回报 needs-review，不得按旧结论直接删除。W2a 删除运行时绑定时，同一提交更新 config/agent-public-api-signatures.json 与 test/contract-surface.test.ts，并在 notes 写明签名计数（前→后）供提交说明照抄。类型收窄的 RED 用编译器探针或 AST 断言。工作树里脱敏线的在途改动（src/agent/utils/redaction/*、Redaction.ts、evidence 相关文件与 redaction 测试）不属于本包。\n\n【规划文档中的包说明】\n包说明（详见第 2.4 节 W2a-01）。删除前先对 10 个名字重新做四处零引用扫描（宿主从 ./runtime 只导入 createToolPipeline；Plugin 只有 CHANGELOG 文字），不符即停止。步骤：①删 ToolLoopPort 中无读取者的 'toolCalls' Pick；②删 progressEmitter/eventBusPublisher 实现与导出，删 docs/tool-pipeline.md:33 与 docs/tool-host-integration.md:69 描述并订正 tool-pipeline.md:27 的顺序；③从 ./runtime 撤回 8 个中间件再导出（实现保留，createToolPipeline 在用），删 runtime/index.ts:151-156 与 ToolExecutionPipeline.ts:6-11 登记注释，runtime-efficiency.test.ts:19 改从 ToolExecutionPipeline.js 导入；④L5-P19 删 engine.ts 非 blocked 短路中隐式 metadata.cacheHit=true，BeforeVerdict JSDoc 写明由短路中间件自行声明命中，删 tool-pipeline.md:29，改写 runtime-efficiency 483-484。RED：contract-surface 断言 runtime index 名字集合等于新快照（58）且不含 10 个名字；四种非 blocked 短路 cacheHit 为 false、efficiency.cacheHits 为 0；新增自行声明 cacheHit 用例；I44 用例改为直接断言 engine 包装 blocked 结果；DEFAULT_PIPELINE_ORDER 不变；duplicate guard 与 blocked 归一用例保持通过。保留 createToolPipeline、ToolExecutionPipeline 类（公开消费者夹具在用）、recordToolCallEnvelope、ToolMetadata.cacheHit 字段。提交说明须写明：手工组装管道的外部调用方会编译失败；自定义非 blocked 短路不再自动计为命中（生产只有 duplicate guard 短路且自行声明，统计不变）。签名：./runtime 68→58，总数 450→440，出口 15；同提交更新 config/agent-public-api-signatures.json（exportCount、entries、signatureHash）与 contract-surface 计数。删除后跑 typecheck、lint、lint:public-api-boundary、smoke:public-signatures、smoke:strict-consumer、全量回归；宿主窗口重建 dist 后跑构建与单测。"
+    },
+    {
+      "key": "W2a-02",
+      "layer": "L3-tools-contract",
+      "id": "P09",
+      "issueIds": [],
+      "title": "工具目录、内核契约与 handler 层退役（getRouter 兜底、definition/lazy 层、handler.ts、routing.ts、ToolRuntimeCallContext 死字段）（来源 L3-P09、L3-P08、L3-P10、L3-P13、L5-P47）",
+      "severity": "high",
+      "category": "global-decision-followup",
+      "behaviorChange": "visible",
+      "files": [
+        "src/agent/runtime/AgentRuntime.ts",
+        "src/agent/runtime/AgentRuntimeTypes.ts",
+        "src/agent/service/AgentRuntimeBuilder.ts",
+        "src/agent/runtime/toolPipeline/contracts.ts",
+        "src/agent/runtime/toolPipeline/runtimeBridge.ts",
+        "src/agent/runtime/toolPipeline/duplicateCache.ts",
+        "src/agent/runtime/DiagnosticsCollector.ts",
+        "src/tools/catalog/UnifiedToolCatalog.ts",
+        "src/tools/catalog/CapabilityCatalog.ts",
+        "src/tools/kernel/handler.ts",
+        "src/tools/kernel/routing.ts",
+        "src/tools/kernel/context.ts",
+        "src/tools/kernel/request.ts",
+        "src/tools/kernel/decision.ts",
+        "src/tools/kernel/registry.ts",
+        "src/tools/kernel/manifest.ts",
+        "src/tools/kernel/index.ts",
+        "src/tools/index.ts",
+        "config/implicit-keys.json",
+        "config/agent-public-api-signatures.json",
+        "docs/tool-host-integration.md",
+        "test/contract-surface.test.ts",
+        "test/tool-system.test.ts",
+        "test/tool-schema-projection.test.ts",
+        "test/tool-contract-comments.test.ts",
+        "test/tool-pipeline-dead-links.test.ts",
+        "test/tool-runtime-comment-audit.test.ts",
+        "test/agent-lifecycle.test.ts",
+        "test/conversation-capability.test.ts",
+        "test/capability-registry-system-interaction.test.ts",
+        "test/mining-e2e-pipeline.test.ts",
+        "test/agent-surface-floor.test.ts",
+        "test/module-mining-agent-run.test.ts",
+        "test/plan-agent-run.test.ts",
+        "test/conversation-soul-resolution.test.ts"
+      ],
+      "deps": [
+        "W1-04",
+        "W1-05",
+        "W2a-01"
+      ],
+      "decision": {
+        "recommendation": "用户 2026-10-20 对全局事项①–⑥全部按推荐答复（decisions.md 第 4、5 节），总控裁定见规划文档第 7 节。",
+        "agentSidePart": "本包只做规划文档中 W2a-02 小节列出的 W2a 工作。",
+        "dependsOn": "W1-04（duplicateCache 已不读 getManifest）；W1-05（kernel/registry.ts）；W2a-01（签名快照串行）；包内顺序：getRouter→definition/lazy→handler.ts→context 字段→L3-P10→L3-P13→toolRegistry 收窄"
+      },
+      "note": "本包来自 W1/W2 规划（工作区台账 module-review-2026-10-01/w1-w2-plan-2026-10-21.md），先完整阅读该文档第 1 节通用执行规则、本包所在小节与第 7 节总控裁定。执行方式按本工作区既定做法：在 main 上并行实施，依赖与文件锁已由编排处理；第 1 节第 1 条“单窗口串行”不适用。每个删除或收窄项开工前按第 1 节第 2 条在工作区根重新做四处扫描，结果与文档不符就停止并回报 needs-review，不得按旧结论直接删除。W2a 删除运行时绑定时，同一提交更新 config/agent-public-api-signatures.json 与 test/contract-surface.test.ts，并在 notes 写明签名计数（前→后）供提交说明照抄。类型收窄的 RED 用编译器探针或 AST 断言。工作树里脱敏线的在途改动（src/agent/utils/redaction/*、Redaction.ts、evidence 相关文件与 redaction 测试）不属于本包。\n【总控裁定（第 7 节验收项）】删除 policyValidator 后成为孤立的 ToolPolicyValidator/ToolPolicyDecision 不在批准清单内，不删，在 notes 记为观察。\n【规划文档中的包说明】\n包说明（详见第 2.4 节 W2a-02）。每个删除项开工前复核四处零引用（宿主测试 33 处 getRouter 是 Express 辅助；Plugin 的 ToolDefinition 自有；Core 边界测试只是名称清单；宿主只用 new UnifiedToolCatalog()、register 与类型，并显式传 toolRouter）。步骤：①删 AgentRuntime 与 AgentRuntimeBuilder 的 getRouter?.() 兜底、ToolRegistryLike.getRouter 与注释，同提交删 UnifiedToolCatalog setRouter/getRouter/#router，9 处夹具改用 toolRouter 选项，tool-contract-comments:50-57 改为断言无此成员；②删 definition/handler 层与 lazy API，保留显式 constructor(){super([])}，更新 CapabilityCatalog/AgentRuntime 注释与 docs:27，改写 tool-system 1331-1382 与 tool-schema-projection 用例；③删整个 handler.ts（contextFromToolCall、InternalTool*）与两处再导出、implements，删 implicit-keys 中 owner 为 handler.ts 的 10 行，删 tool-system 1453-1531 与 dead-links 旧 describe，扩展 kernel contract 守护；④删 ToolRuntimeCallContext 的 diagnostics 端口（保留 recordToolCallEnvelope）、policyValidator/sessionToolCalls/currentRound、validator、fileCache/dataRoot/logger 与 runtimeBridge 写入（safetyPolicy、memoryCoordinator、顶层 dataRoot 保留）；⑤L3-P10：删 ToolExecutionAdapter、ToolExecutionPreviewRequest、governance；serviceContracts 类型与整个 routing.ts 同提交删除；删 allow/deny 与 docs:59；保留 ToolExecutionRequest（宿主生产 9 处）、ToolExecutionPreview、ToolRouterAdapter 的 explain/executeChildCall，文件头保留“当前唯一实现是 ToolRouterAdapter”；⑥删 ToolResultMeta.compression；⑦RuntimeConfig.toolRegistry 收窄为最小端口（不改可选、不删）。RED：只给 registry router 时构造抛 'AgentRuntime requires ToolRouter'；原型无被删成员；根出口无 5 个名字；handler.ts/routing.ts 不存在；投影 runtime 无被删键；编译器探针锁定多余属性与 no exported member；两种目录实例都能赋给 RuntimeConfig['toolRegistry']。回归：runtime-tool-call-diagnostics、tool-system list 过滤、contract-surface 331-354、tool-resource-scope、runtime-bridge-*、lint:implicit-keys、smoke:public-imports。ToolPolicyValidator/ToolPolicyDecision 是否随之删除需总控确认，本包不删。提交说明须写明：只在 registry 挂 router 的调用方构造期失败；ToolDefinition 工具的按模型 schema 覆盖移除（生产不受影响）；宿主请求少了若干不读的键；根出口 d.ts 变化。签名：'.' 157→152，总数 440→435，出口 15；每个删运行时绑定的提交同步更新 config/agent-public-api-signatures.json 与 contract-surface。删除后跑 typecheck、lint、lint:public-api-boundary、smoke:public-signatures、全量；宿主重建 dist 后构建与单测。"
+    },
+    {
+      "key": "W2a-03",
+      "layer": "L4-tools-runtime",
+      "id": "P33",
+      "issueIds": [],
+      "title": "工具集与搜索缓存收窄（System、ScanAnalyze 导出，getSchemas、makeKey、has、CapabilityRegistry 内部状态）（来源 L4-P33）",
+      "severity": "low",
+      "category": "global-decision-followup",
+      "behaviorChange": "visible",
+      "files": [
+        "src/tools/runtime/toolsets/System.ts",
+        "src/tools/runtime/toolsets/index.ts",
+        "src/tools/runtime/index.ts",
+        "src/tools/runtime/toolsets/CapabilityRegistry.ts",
+        "src/tools/runtime/router.ts",
+        "src/tools/runtime/cache/SearchCache.ts",
+        "config/implicit-keys.json",
+        "config/agent-public-api-signatures.json",
+        "docs/tool-host-integration.md",
+        "test/capability-registry-system-interaction.test.ts",
+        "test/tool-runtime-contract.test.ts",
+        "test/contract-surface.test.ts"
+      ],
+      "deps": [
+        "W2a-02"
+      ],
+      "decision": {
+        "recommendation": "用户 2026-10-20 对全局事项①–⑥全部按推荐答复（decisions.md 第 4、5 节），总控裁定见规划文档第 7 节。",
+        "agentSidePart": "本包只做规划文档中 W2a-03 小节列出的 W2a 工作。",
+        "dependsOn": "W2a-02 之后（签名快照串行）；executeParallel 删除属 W2b（D2）"
+      },
+      "note": "本包来自 W1/W2 规划（工作区台账 module-review-2026-10-01/w1-w2-plan-2026-10-21.md），先完整阅读该文档第 1 节通用执行规则、本包所在小节与第 7 节总控裁定。执行方式按本工作区既定做法：在 main 上并行实施，依赖与文件锁已由编排处理；第 1 节第 1 条“单窗口串行”不适用。每个删除或收窄项开工前按第 1 节第 2 条在工作区根重新做四处扫描，结果与文档不符就停止并回报 needs-review，不得按旧结论直接删除。W2a 删除运行时绑定时，同一提交更新 config/agent-public-api-signatures.json 与 test/contract-surface.test.ts，并在 notes 写明签名计数（前→后）供提交说明照抄。类型收窄的 RED 用编译器探针或 AST 断言。工作树里脱敏线的在途改动（src/agent/utils/redaction/*、Redaction.ts、evidence 相关文件与 redaction 测试）不属于本包。\n\n【规划文档中的包说明】\n包说明（详见第 2.4 节 W2a-03）。删除前复核 System/ScanAnalyze（含命名空间与动态访问）、getSchemas、makeKey、has、_registry、register 四处零引用（Core 的 _registry 是 DiscovererRegistry，无关；宿主只用 SearchCache 构造与 clear）。步骤：①删 System.ts 与两处导出、ScanAnalyze 两处导出（类与 scan_analyze 注册保留），改写 CapabilityRegistry 13-21/37 注释（保留 RETIRED_CAPABILITY_REASONS）与守护测试文件头，更新快照；②删 ToolRouter#getSchemas，tool-runtime-contract:598 改走 RuntimeCapabilityCatalog.querySchemas；③删 SearchCache.makeKey，docs:110 同步，928 改用不透明键、删 956-964，必要时经 router.execute 补“分隔符不串键”用例；④删 has 与 createdAt；⑤CapabilityRegistry 的 Map 改模块常量、删 register、create/names 不依赖 this，删 implicit-keys 的 _registry 行。RED：两入口不含 System/ScanAnalyze；names 仍含 scan_analyze（tool-availability-prompt:182 绿）；create('system_interaction') 仍抛撤下原因；原型或静态上无被删成员；解构 create 可用。回归：LRU 与 0 容量用例、stage-builders-relations-explore-readonly、lint:implicit-keys。保留 8 个 parse*Output 与 cleanOutput/truncateOutput。提交说明须写明：运行时行为不变，公开类型面缩小。签名：'.' 152→150、./tools/runtime 31→29，总数 435→431，出口 15；同提交更新签名快照与 contract-surface。删除后跑 typecheck、lint、lint:public-api-boundary、smoke:public-signatures、全量；宿主重建 dist 后验收。"
+    },
+    {
+      "key": "W2a-04",
+      "layer": "L5-agent-execution",
+      "id": "P41",
+      "issueIds": [],
+      "title": "事件总线与钩子收窄（agent:exit 桥接、5 个未发出 HookEvent、8 个无发布方常量、subscribe/request）（来源 L5-P41）",
+      "severity": "low",
+      "category": "global-decision-followup",
+      "behaviorChange": "visible",
+      "files": [
+        "src/agent/runtime/HookSystem.ts",
+        "src/agent/runtime/AgentEventBus.ts",
+        "test/hook-system.test.ts",
+        "test/hook-system-event-constants.test.ts",
+        "test/agent-event-bus-subscription-cleanup.test.ts",
+        "docs/execution-lifecycle.md",
+        "docs/side-effect-doctrine-census.md",
+        "config/side-effect-doctrine.json",
+        "config/agent-public-api-signatures.json",
+        "test/contract-surface.test.ts"
+      ],
+      "deps": [
+        "W2a-03"
+      ],
+      "decision": {
+        "recommendation": "用户 2026-10-20 对全局事项①–⑥全部按推荐答复（decisions.md 第 4、5 节），总控裁定见规划文档第 7 节。",
+        "agentSidePart": "本包只做规划文档中 W2a-04 小节列出的 W1+W2a 工作。",
+        "dependsOn": "无文件前置，按总表顺序；与 W2a-11 都改 doctrine 配置与 census，串行"
+      },
+      "note": "本包来自 W1/W2 规划（工作区台账 module-review-2026-10-01/w1-w2-plan-2026-10-21.md），先完整阅读该文档第 1 节通用执行规则、本包所在小节与第 7 节总控裁定。执行方式按本工作区既定做法：在 main 上并行实施，依赖与文件锁已由编排处理；第 1 节第 1 条“单窗口串行”不适用。每个删除或收窄项开工前按第 1 节第 2 条在工作区根重新做四处扫描，结果与文档不符就停止并回报 needs-review，不得按旧结论直接删除。W2a 删除运行时绑定时，同一提交更新 config/agent-public-api-signatures.json 与 test/contract-surface.test.ts，并在 notes 写明签名计数（前→后）供提交说明照抄。类型收窄的 RED 用编译器探针或 AST 断言。工作树里脱敏线的在途改动（src/agent/utils/redaction/*、Redaction.ts、evidence 相关文件与 redaction 测试）不属于本包。\n\n【规划文档中的包说明】\n包说明（详见第 2.4 节 W2a-04）。删除前复核 AgentEventBus、AgentEvents、HookSystem、registerDefaultHooks、HookEvent、HookPayloadMap、hookSystem、runtime.bus 与全部相关事件字面量四处零引用（宿主 subscribe/getStats 属 Core SignalBus/EventBus，扫描须锚定导入）。顺序：①（W1）删 registerDefaultHooks 中 agent:exit→STEP_COMPLETED 桥接并改 census“3 × hookSystem.on”；②删 agent:exit、context:compact:before/after、exploration:phase_transition、exploration:budget_warning 与相关注释；③删 STEP_COMPLETED、HANDOFF_REQUEST/ACCEPT/RESULT、THINKING、STREAM_DELTA、USER_INPUT、SCAN_REQUEST；④删 subscribe/request 及 PendingReply、#subscriptions、#pendingReplies、handlers 分发、correlationId 应答分支、resetInstance 挂起取消循环、runOperation 导入，getStats 只留 totalEvents；同步 execution-lifecycle:26、census 与 doctrine json（accessor 仍在）。保留 publish 信封 target/correlationId 与 AgentRuntime.ts:1909 顺序说明。RED：hookCount()===2 且无 step:completed；源码守护 5 个事件字面量不存在；8 个键不在 AgentEvents 且仍冻结、12 个已发出键仍在；原型无 subscribe/request、getStats 键为 ['totalEvents']；订阅用例改用 bus.on/'*' 并保留隔离、快照、once、reset 覆盖。提交说明须写明：publish 只分发给监听器（宿主无订阅，顺序不变）；getStats 结构收窄；签名快照不变。删除后跑 typecheck、lint、lint:doctrine、lint:public-api-boundary、smoke:public-signatures（零差异）、全量。"
+    },
+    {
+      "key": "W2a-05",
+      "layer": "L5-agent-execution",
+      "id": "P42",
+      "issueIds": [],
+      "title": "AgentMessage transport 工厂与 replyFn 回写退役（L5-P42）（来源 L5-P42）",
+      "severity": "medium",
+      "category": "global-decision-followup",
+      "behaviorChange": "visible",
+      "files": [
+        "src/agent/runtime/AgentMessage.ts",
+        "src/agent/runtime/AgentRuntime.ts",
+        "test/agent-message-reply-delivery.test.ts",
+        "config/agent-public-api-signatures.json",
+        "test/contract-surface.test.ts"
+      ],
+      "deps": [
+        "W1-06",
+        "W2a-04"
+      ],
+      "decision": {
+        "recommendation": "用户 2026-10-20 对全局事项①–⑥全部按推荐答复（decisions.md 第 4、5 节），总控裁定见规划文档第 7 节。",
+        "agentSidePart": "本包只做规划文档中 W2a-05 小节列出的 W2a 工作。",
+        "dependsOn": "W1-06 之后（同改 agent-message-reply-delivery 测试）；须先于 W2a-06（AgentMessage.ts 注释、AgentRuntime.ts）"
+      },
+      "note": "本包来自 W1/W2 规划（工作区台账 module-review-2026-10-01/w1-w2-plan-2026-10-21.md），先完整阅读该文档第 1 节通用执行规则、本包所在小节与第 7 节总控裁定。执行方式按本工作区既定做法：在 main 上并行实施，依赖与文件锁已由编排处理；第 1 节第 1 条“单窗口串行”不适用。每个删除或收窄项开工前按第 1 节第 2 条在工作区根重新做四处扫描，结果与文档不符就停止并回报 needs-review，不得按旧结论直接删除。W2a 删除运行时绑定时，同一提交更新 config/agent-public-api-signatures.json 与 test/contract-surface.test.ts，并在 notes 写明签名计数（前→后）供提交说明照抄。类型收窄的 RED 用编译器探针或 AST 断言。工作树里脱敏线的在途改动（src/agent/utils/redaction/*、Redaction.ts、evidence 相关文件与 redaction 测试）不属于本包。\n\n【规划文档中的包说明】\n包说明（详见第 2.4 节 W2a-05）。删除前复核 fromHttp、fromCli、fromMcp、replyFn、ReplyFn、reply()、#deliverReply、reply_delivery_failed 四处零引用（宿主测试只有 new AgentMessage({content}) 与类型引用）。一个提交：删三个工厂与只供其使用的 HttpRequestBody/HttpRequest/CliOptions/McpRequest；删 replyFn 回写公开面；删 AgentRuntime 510-518 的回写分支、#deliverReply 与诊断码；改写模块头注释。保留 AgentMessage.internal 与 Channel 键集合（删除 fromCli 后 Channel.CLI 无生产者，但收窄未授权）。RED：name in AgentMessage 为 false 与源码守护（参照 feishu-remote-removal 测试）；Object.values(Channel) 不变；'replyFn' 不在实例、'reply' 不在原型；完成与取消结论不变、result.reply 仍返回、AGENT_COMPLETED/ABORTED 各一次；源码无 #deliverReply/reply_delivery_failed。提交说明须写明：JS 调用工厂得 TypeError；传入的 replyFn 被静默忽略（宿主从不设置）；签名快照零差异（静态成员不在快照内，靠新守护锁定）。删除后跑 typecheck、lint、lint:public-api-boundary、contract-surface、smoke:public-signatures、全量；宿主重建 dist 后跑构建与 PipelineStrategy/AgentService 单测。"
+    },
+    {
+      "key": "W2a-06",
+      "layer": "L8-agent-entry-and-root",
+      "id": "P01",
+      "issueIds": [],
+      "title": "profile 编译与策略声明收口（id 写成 preset 名回落、FanOutStrategy、策略死字段、AgentProfile、./evaluation 重复绑定、memoryConfig 空传递、abortPolicy）（来源 L8-P01、L5-P39、L8-P17、L5-P37）",
+      "severity": "medium",
+      "category": "global-decision-followup",
+      "behaviorChange": "visible",
+      "files": [
+        "src/agent/profiles/AgentProfileCompiler.ts",
+        "src/agent/strategies/FanOutStrategy.ts",
+        "src/agent/strategies/index.ts",
+        "src/agent/strategies/Strategy.ts",
+        "src/agent/index.ts",
+        "src/agent/profiles/presets/index.ts",
+        "src/agent/profiles/presets/types.ts",
+        "src/agent/service/AgentRunContracts.ts",
+        "src/agent/coordination/AgentRunCoordinator.ts",
+        "src/agent/profiles/definitions/generate.profile.ts",
+        "src/agent/profiles/definitions/module-mining/ScopedModuleMiningProfile.ts",
+        "src/agent/service/SystemRunContextFactory.ts",
+        "src/evaluation.ts",
+        "src/agent/runtime/AgentRuntime.ts",
+        "src/agent/runtime/AgentRuntimeTypes.ts",
+        "src/agent/runtime/SystemPromptBuilder.ts",
+        "src/agent/service/AgentRuntimeBuilder.ts",
+        "src/agent/runtime/AgentMessage.ts",
+        "docs/execution-lifecycle.md",
+        "config/agent-public-api-signatures.json",
+        "config/agent-public-api-boundary.json",
+        "scripts/smoke-agent-public-imports.mjs",
+        "test/agent-surface-floor.test.ts",
+        "test/capability-registry-system-interaction.test.ts",
+        "test/agent-lifecycle.test.ts",
+        "test/agent-runtime-internal-cleanup.test.ts",
+        "test/agent-run-coordinator-abort-policy.test.ts",
+        "test/module-mining-agent-run.test.ts",
+        "test/agent-entry-comment-type-drift.test.ts",
+        "test/durable-semantic-review-runtime.test.ts",
+        "test/contract-surface.test.ts",
+        "test/fixtures/public-strict-consumer/strict-facades.ts"
+      ],
+      "deps": [
+        "W2a-05",
+        "W2a-02"
+      ],
+      "decision": {
+        "recommendation": "用户 2026-10-20 对全局事项①–⑥全部按推荐答复（decisions.md 第 4、5 节），总控裁定见规划文档第 7 节。",
+        "agentSidePart": "本包只做规划文档中 W2a-06 小节列出的 W1+W2a 工作。",
+        "dependsOn": "W2a-02（AgentRuntimeTypes/AgentRuntimeBuilder）与 W2a-05（AgentMessage.ts、AgentRuntime.ts）之后；须先于 W2a-07（AgentProfileCompiler.ts）；前置：总控裁定 abortPolicy 终态（默认按 L8-P17 删除，L5-P37 收窄标为被覆盖）；宿主随后：派发行 D6（memory 块、signal-analysis）、D9（responseShape）、D14（PcvStageNodeMap warn）"
+      },
+      "note": "本包来自 W1/W2 规划（工作区台账 module-review-2026-10-01/w1-w2-plan-2026-10-21.md），先完整阅读该文档第 1 节通用执行规则、本包所在小节与第 7 节总控裁定。执行方式按本工作区既定做法：在 main 上并行实施，依赖与文件锁已由编排处理；第 1 节第 1 条“单窗口串行”不适用。每个删除或收窄项开工前按第 1 节第 2 条在工作区根重新做四处扫描，结果与文档不符就停止并回报 needs-review，不得按旧结论直接删除。W2a 删除运行时绑定时，同一提交更新 config/agent-public-api-signatures.json 与 test/contract-surface.test.ts，并在 notes 写明签名计数（前→后）供提交说明照抄。类型收窄的 RED 用编译器探针或 AST 断言。工作树里脱敏线的在途改动（src/agent/utils/redaction/*、Redaction.ts、evidence 相关文件与 redaction 测试）不属于本包。\n【总控裁定（第 7 节第 3 项）】abortPolicy 按 L8-P17 删除字段（删除前复核四处零引用）；L5-P37 的收窄在提交说明中注明“被 L8-P17 覆盖”。\n【规划文档中的包说明】\n包说明（详见第 2.4 节 W2a-06）。每项删除前复核四处零引用（FanOutStrategy、fan_out、itemStrategy、AgentProfile、project()、./evaluation durable 名字、abortPolicy、memoryConfig/memoryMode 在宿主与三仓为 0；id 写成 preset 名的调用方为 0）。步骤：①L8-P01：删 #compileRef 的 id-as-preset 回落与 profile_id_preset_fallback warn、只为它存在的 PRESETS 导入、50-59 过时 JSDoc；agent-surface-floor 3929-3946 改为三种 id 都抛 Unknown agent profile，capability-registry-system-interaction:112 改 {preset:'chat'}；②L5-P39：删 FanOutStrategy.ts、两处导出与内部 barrel、resolveStrategy 'fan_out' 分支、itemStrategy/tiers/merge 与 StrategyMergeResult、FanOutItem/ItemResult、注释与 docs:100；删 agent-lifecycle FanOut 用例前逐条确认 Pipeline 行为另有直接覆盖，缺的移植；不得误删声明层模板 'fanout'；③L8-P17：删 StrategyConfig single/pipeline/fanOut；fanout 模板收窄为 {type:'fanout'}，assertFanoutConcurrencyPlan 改为计划必须声明三字段，缺失抛错并带 profile id 与字段名（不得退化为静默回退）；删 AgentProfile、SystemRunContextFactory.project()；./evaluation 删 11 个重复绑定（durable 测试改从 production 导入，boundary json 文案同步）；删 memoryConfig→memoryMode 空传递，memoryCoordinator 必须保留；④abortPolicy 按裁定：删除则一并删 logUnimplementedAbortPolicy/describeDeclaredAbortPolicy 与相关诊断用例并保留 stop-new 语义用例；收窄则只做类型收窄、ts 探针与 as unknown as 测试改写、保留诊断。RED：compile({id:'chat'}) 抛错且无 warn，{preset:'chat'}、{id:'scan-extract'} 正常；resolveStrategy({type:'fan_out'}) 抛 Unknown strategy type；入口无 FanOutStrategy；编译器探针锁定被删类型字段；fanout 计划缺字段抛错；project 为 undefined；STRICT_FACADES ./evaluation 为 3 项并加 @ts-expect-error；buildContext 入参无 memoryMode；三个 preset 系统提示快照逐字节不变。提交说明须写明：{id:'chat'} 类调用改为编译期错误（宿主 PcvStageNodeMap 的 catch {} 会吞掉，补 warn 见 D14）；{type:'fan_out'} 改为构建时抛错；fanout 计划缺字段抛错；./evaluation 不再提供 durable 运行时；abortPolicy 按裁定。签名：'.' 150→149、./agent 51→50、./evaluation 5→3，总数 431→427，出口 15；同提交更新签名快照、contract-surface 与 smoke-agent-public-imports 清单。删除后跑 typecheck、lint、lint:public-api-boundary、lint:layer-contract、smoke:public-signatures、smoke:public-imports、smoke:strict-consumer、全量；宿主重建 dist 后跑 AgentProfileCompiler.test 等单测。"
+    },
+    {
+      "key": "W2a-07",
+      "layer": "L5-agent-execution",
+      "id": "P44",
+      "issueIds": [],
+      "title": "策略、预算与退出控制收窄（applyToConfig/toGateConfig、SafetyPolicy 静态表、maxSessionTokens、needsSummary、enableL4LLM、MODEL_CONTEXT_WINDOWS）（来源 L5-P44、L5-P45、L5-P08、L5-P09、L6-P15）",
+      "severity": "medium",
+      "category": "global-decision-followup",
+      "behaviorChange": "visible",
+      "files": [
+        "src/agent/policies/Policy.ts",
+        "src/agent/policies/BudgetPolicy.ts",
+        "src/agent/policies/SafetyPolicy.ts",
+        "src/agent/policies/PolicyEngine.ts",
+        "src/agent/policies/QualityGatePolicy.ts",
+        "src/agent/runtime/ExitController.ts",
+        "src/agent/profiles/AgentProfileCompiler.ts",
+        "src/agent/runtime/BudgetController.ts",
+        "src/agent/runtime/AgentRuntime.ts",
+        "src/agent/runtime/LoopContext.ts",
+        "src/agent/prompts/insightAnalyst.ts",
+        "src/agent/profiles/presets/insightPreset.ts",
+        "src/agent/strategies/PipelineStrategy.ts",
+        "src/agent/profiles/AgentStageFactoryRegistry.ts",
+        "src/agent/context/ContextWindow.ts",
+        "src/ai/registry/ModelRegistry.ts",
+        "docs/execution-lifecycle.md",
+        "test/agent-surface-floor.test.ts",
+        "test/exit-controller.test.ts",
+        "test/exit-controller-unwired-methods.test.ts",
+        "test/exit-controller-runtime-timeout.test.ts",
+        "test/agent-profile-compiler-session-fields.test.ts",
+        "test/insight-analyst-budget-baseline.test.ts",
+        "test/generate-analyze-budget.test.ts",
+        "test/llm-input-layering.test.ts",
+        "test/BudgetController.test.ts",
+        "test/budget-controller-l4-switch.test.ts",
+        "test/runtime-degrade-diagnostics.test.ts",
+        "test/ContextWindow.test.ts",
+        "test/mining-e2e-pipeline.test.ts",
+        "test/context-window-registry-budget.test.ts",
+        "test/agent-runtime-quality-check-skip.test.ts",
+        "config/agent-public-api-signatures.json",
+        "test/contract-surface.test.ts"
+      ],
+      "deps": [
+        "W2a-06"
+      ],
+      "decision": {
+        "recommendation": "用户 2026-10-20 对全局事项①–⑥全部按推荐答复（decisions.md 第 4、5 节），总控裁定见规划文档第 7 节。",
+        "agentSidePart": "本包只做规划文档中 W2a-07 小节列出的 W2a 工作。",
+        "dependsOn": "W1-03（insightPreset/PipelineStrategy/AgentStageFactoryRegistry）与 W2a-06（AgentProfileCompiler.ts、AgentRuntime.ts）之后；前置：总控确认 L5-P08 的 tracker/forcedSummarize 是否归入；未确认则跳过该项；宿主随后：派发行 D1"
+      },
+      "note": "本包来自 W1/W2 规划（工作区台账 module-review-2026-10-01/w1-w2-plan-2026-10-21.md），先完整阅读该文档第 1 节通用执行规则、本包所在小节与第 7 节总控裁定。执行方式按本工作区既定做法：在 main 上并行实施，依赖与文件锁已由编排处理；第 1 节第 1 条“单窗口串行”不适用。每个删除或收窄项开工前按第 1 节第 2 条在工作区根重新做四处扫描，结果与文档不符就停止并回报 needs-review，不得按旧结论直接删除。W2a 删除运行时绑定时，同一提交更新 config/agent-public-api-signatures.json 与 test/contract-surface.test.ts，并在 notes 写明签名计数（前→后）供提交说明照抄。类型收窄的 RED 用编译器探针或 AST 断言。工作树里脱敏线的在途改动（src/agent/utils/redaction/*、Redaction.ts、evidence 相关文件与 redaction 测试）不属于本包。\n【总控裁定（第 7 节第 2 项）】L5-P08 的 tracker/forcedSummarize 不归入本包，只删 maxSessionTokens 等答复点名的项。\n【规划文档中的包说明】\n包说明（详见第 2.4 节 W2a-07）。每项删除前复核四处零引用（宿主只用 BudgetPolicy 做 instanceof 与读 maxIterations；computeAnalystBudget 结果被宿主不透明透传）。步骤：①L5-P44：删 applyToConfig 整条链与 toGateConfig，同步 QualityGatePolicy.ts:14-16 注释（②已答复，类保留供显式注入）与 docs:82；agent-surface-floor 460-469 去掉 toGateConfig 断言，1443-1466 改用纯 GateConfig 并补 pass:false 用例；②L5-P45：删 SAFE_COMMANDS；删 DANGEROUS_COMMANDS 与构造器 104 行合并语句及相关注释（不设废弃期）；③L5-P08 一个提交：删策略层 maxSessionTokens（含 BUDGET_POLICY_CODES.sessionTokens 与 TOKEN_BUDGET_CODES 中 budget_session_tokens），warnPolicySessionFields 改为“已删除、被忽略”；删阶段级 maxSessionTokens（BudgetControllerConfig、AgentRuntime 透传、LoopContext、ANALYST_BUDGET 与 compute*、analystSessionTokenCaps 总比例、insightPreset 兜底、PipelineStrategy 两微阶段、AgentStageFactoryRegistry 合并键）；条件项 tracker/forcedSummarize；策略层 maxSessionInputTokens 与屏蔽包装保留，并改正 fc89ac1 注释与告警中“同样待②删除”的说法；④L5-P09：删 ExitSignal.needsSummary 与 10 处产生点及 checkAfterAiError:432（方法本身留 W2b）；⑤L6-P15：删 enableL4LLM（初始 L4 关闭，只由 syncL4CompactionSwitch 设置），MODEL_CONTEXT_WINDOWS 改模块私有常量且表内容与顺序逐字节不变，13 个 L4_ON 用例改构造后 sync。RED：原型链无 applyToConfig/toGateConfig；SafetyPolicy 无两个静态属性，'ls 2>/dev/null'、'rg -n sudo src' 为 safe，rm 变体、curl|sh、sudo、自定义黑名单仍拦截；BudgetPolicy 累计 1400 时仍 ok、'maxSessionTokens' in 实例为 false、编译告警一次；ANALYST_BUDGET/compute* 不含该键且 maxSessionInputTokens 数值不变；信号无 needsSummary；'MODEL_CONTEXT_WINDOWS' in ContextWindow 为 false，C06 四路径与 registry 预算用例不变。exit-controller 中 budget_session_tokens 夹具改 budget_session_input_tokens。测试不受类型检查，L4_ON 等夹具必须全部迁移，否则静默丢覆盖。提交说明须写明：策略层 maxSessionTokens 不再停止运行；自建 SafetyPolicy 不再拦 chmod 777 与重定向 /dev/，也不再误拦 ls 2>/dev/null 类命令（生产无构造方）；ANALYST_BUDGET 键集合少一项；enableL4LLM 被忽略；签名快照不变。删除后跑 typecheck、lint、lint:public-api-boundary、contract-surface、smoke:public-signatures（零差异）、全量；宿主重建 dist 后跑 tsc 与 AgentProfileCompiler、computeAnalystBudget、GenerateDimensionRuntimeBuilder、AgentPublicSurfaceSmoke 单测。"
+    },
+    {
+      "key": "W2a-08",
+      "layer": "L7-agent-evidence-production",
+      "id": "P27",
+      "issueIds": [],
+      "title": "门评估器与 scan 阶段构造收窄（decayedRecipes 别名、submitToolNames、buildScanPipelineStages opts 必填）（来源 L7-P27）",
+      "severity": "low",
+      "category": "global-decision-followup",
+      "behaviorChange": "visible",
+      "files": [
+        "src/agent/evaluation/gateEvaluators.ts",
+        "src/agent/evaluation/stageBuilders.ts",
+        "test/gate-evaluators-decayed-recipes-alias-diagnostic.test.ts",
+        "test/agent-surface-floor.test.ts",
+        "config/agent-public-api-signatures.json",
+        "test/contract-surface.test.ts"
+      ],
+      "deps": [
+        "W2a-07"
+      ],
+      "decision": {
+        "recommendation": "用户 2026-10-20 对全局事项①–⑥全部按推荐答复（decisions.md 第 4、5 节），总控裁定见规划文档第 7 节。",
+        "agentSidePart": "本包只做规划文档中 W2a-08 小节列出的 W1+W2a 工作。",
+        "dependsOn": "W1-03 之后（stageBuilders.ts 的 summaryMode 声明）；W2a-07 之后（agent-surface-floor.test.ts 串行）"
+      },
+      "note": "本包来自 W1/W2 规划（工作区台账 module-review-2026-10-01/w1-w2-plan-2026-10-21.md），先完整阅读该文档第 1 节通用执行规则、本包所在小节与第 7 节总控裁定。执行方式按本工作区既定做法：在 main 上并行实施，依赖与文件锁已由编排处理；第 1 节第 1 条“单窗口串行”不适用。每个删除或收窄项开工前按第 1 节第 2 条在工作区根重新做四处扫描，结果与文档不符就停止并回报 needs-review，不得按旧结论直接删除。W2a 删除运行时绑定时，同一提交更新 config/agent-public-api-signatures.json 与 test/contract-surface.test.ts，并在 notes 写明签名计数（前→后）供提交说明照抄。类型收窄的 RED 用编译器探针或 AST 断言。工作树里脱敏线的在途改动（src/agent/utils/redaction/*、Redaction.ts、evidence 相关文件与 redaction 测试）不属于本包。\n\n【规划文档中的包说明】\n包说明（详见第 2.4 节 W2a-08）。删除前复核 decayedRecipes、submitToolNames、producerRejectionGateEvaluator、buildScanPipelineStages 四处零引用（Plugin CHANGELOG 只有文字）。C49（W1）：删 resolveEvolutionRecipes 的 decayedRecipes 回退、诊断、类型字段与 397 行注释，收为 existingRecipes ?? []；C50：删 submitToolNames 选项、默认值读取、countSubmissions 的 names 参数与 stageBuilders 221-223 覆盖写法，固定统计 knowledge.submit；C51：opts 改必填，保留 assertScanPipelineOpts 运行期校验。RED：传 decayedRecipes 时 totalRecipes=0、pendingIds=[] 且无别名日志；传 submitToolNames:['other_submit_tool'] 时只统计 knowledge（现状 retry，删除后 pass）；编译器探针锁定 opts 必填，1510 的无参调用改为 cast 且仍抛 /opts\\.task/；删除 717-727 legacy 用例，1391 not.toHaveProperty 保留。回归：generate-evolution-handoff、agent-lifecycle 2256-2300、pipeline-preset-fast-retry-prompt、insight-gate-analyze-retry-prompt、pipeline-strategy-analysis-gate-handoff、analysis-quality-gates。提交说明须写明：仍传 decayedRecipes 的 JS 调用方得到空期望集合（门直接 pass）；submitToolNames 不再生效；签名快照不变。删除后跑 typecheck、lint、lint:public-api-boundary、smoke:public-signatures（零差异）、全量。"
+    },
+    {
+      "key": "W2a-09",
+      "layer": "L6-agent-context-memory",
+      "id": "P25",
+      "issueIds": [],
+      "title": "上下文、提示与对话存储公开面收窄（L6-P25 第一组）（来源 L6-P25、L6-P16）",
+      "severity": "medium",
+      "category": "global-decision-followup",
+      "behaviorChange": "visible",
+      "files": [
+        "src/agent/context/exploration/SignalDetector.ts",
+        "src/agent/context/index.ts",
+        "src/agent/context/exploration/ExplorationStrategies.ts",
+        "src/agent/memory/MemoryFlushContract.ts",
+        "src/agent/memory/index.ts",
+        "src/agent/prompts/insightAnalyst.ts",
+        "src/agent/prompts/insightProducer.ts",
+        "src/agent/prompts/index.ts",
+        "src/agent/context/ConversationStore.ts",
+        "src/agent/context/exploration/PlanTracker.ts",
+        "src/agent/context/ExplorationTracker.ts",
+        "src/agent/memory/ActiveContext.ts",
+        "config/agent-public-api-signatures.json",
+        "test/contract-surface.test.ts",
+        "test/memory-context.test.ts",
+        "test/conversation-store-summarize-budget.test.ts",
+        "test/agent-context-memory-doc-drift.test.ts",
+        "test/ExplorationStrategies.test.ts"
+      ],
+      "deps": [
+        "W1-04",
+        "W2a-07",
+        "W2a-08"
+      ],
+      "decision": {
+        "recommendation": "用户 2026-10-20 对全局事项①–⑥全部按推荐答复（decisions.md 第 4、5 节），总控裁定见规划文档第 7 节。",
+        "agentSidePart": "本包只做规划文档中 W2a-09 小节列出的 W2a 工作。",
+        "dependsOn": "W1-04（insightAnalyst §9 与 memory 文件）与 W2a-07（ANALYST_BUDGET）之后；须先于 W2a-10；EVOLVER_TOOLS、buildProducerPrompt v1、conversationLog 端口属 W2b（D5）"
+      },
+      "note": "本包来自 W1/W2 规划（工作区台账 module-review-2026-10-01/w1-w2-plan-2026-10-21.md），先完整阅读该文档第 1 节通用执行规则、本包所在小节与第 7 节总控裁定。执行方式按本工作区既定做法：在 main 上并行实施，依赖与文件锁已由编排处理；第 1 节第 1 条“单窗口串行”不适用。每个删除或收窄项开工前按第 1 节第 2 条在工作区根重新做四处扫描，结果与文档不符就停止并回报 needs-review，不得按旧结论直接删除。W2a 删除运行时绑定时，同一提交更新 config/agent-public-api-signatures.json 与 test/contract-surface.test.ts，并在 notes 写明签名计数（前→后）供提交说明照抄。类型收窄的 RED 用编译器探针或 AST 断言。工作树里脱敏线的在途改动（src/agent/utils/redaction/*、Redaction.ts、evidence 相关文件与 redaction 测试）不属于本包。\n\n【规划文档中的包说明】\n包说明（详见第 2.4 节 W2a-09）。每项删除前复核四处零引用（宿主只用 ConversationStore 的 new/load/append/create；宿主 signalBus 是自有 SignalBus；宿主只经 ExplorationTracker.resolve 使用追踪器）。步骤：①删 SEARCH_TOOLS（isSearchAction 保留）；context/index.ts 对 ExplorationStrategies 的 export * 改显式名单，保留 DEFAULT_REFLECTION_INTERVAL、DEFAULT_REPLAN_INTERVAL、STRATEGY_ANALYST、STRATEGY_PRODUCER、effectiveMemoryFindingCount、targetMemoryFindingCount、targetProducerSubmitCount 与全部类型（或把 createGenerateStrategy 移到内部模块），函数本体保留给 ExplorationTracker.resolve；②删 extractHighPriorityFindings 与 DimensionFlushManifest（DistilledContext 保留）；③删 ANALYST_TOOLS、PRODUCER_TOOLS 并修正 prompts/index.ts:20-21、insightProducer.ts:6 注释；④删 ConversationStore list/delete/cleanup/estimateTokens 与 summarize 及摘要窗口辅助，保留 #deleteConversationFile、isSummaryMessage、hasSummary 与 load 的旧摘要保留逻辑；若删 summarize 后 MemoryCoordinator 的 ConversationStoreLike 端口导致 typecheck 失败，停止回报，不得把 W2b 的端口删除提前；⑤删两个 getQualityMetrics，修正 ActiveContext.ts:1435 注释，ExplorationStrategies 1255-1258/1299 断言改由 deviationScore 锁定；⑥删 BudgetInput.signalBus、#signalBus、两处 send 分支与 SignalBus 类型导入。每步同提交移除 deprecatedPendingNarrowing 登记并更新快照。RED：各子路径模块键不含被删名字；DimensionFlushManifest 导入报错；./context 其余名字与类型不变（快照与类型探针）；编译器探针锁定被删成员；L6-P19 LRU 与索引用例改读索引 JSON 或经 create/append/load 观察，路径穿越覆盖改到 load/append；新增旧摘要在 load 超预算时仍保留的回归；signalBus 报多余属性。提交说明须写明：无运行时行为变化（旧摘要仍可读）；公开名字减少。签名：'.' 149→146、./context 21→19、./memory 14→13、./prompts 30→28，总数 427→419，出口 15；同提交更新签名快照、登记与 contract-surface。删除后跑 typecheck、lint、lint:public-api-boundary、smoke:public-signatures、全量；宿主重建 dist 后验收。"
+    },
+    {
+      "key": "W2a-10",
+      "layer": "L6-agent-context-memory",
+      "id": "P25",
+      "issueIds": [],
+      "title": "记忆层废弃成员删除（L6-P25 第二组：ActiveContext 旧入口与计划方法、fromJSON、lightweight、检查点链、无调用读写方法、migrateFromLegacy）（来源 L6-P25、L6-P16）",
+      "severity": "medium",
+      "category": "global-decision-followup",
+      "behaviorChange": "visible",
+      "files": [
+        "src/agent/memory/ActiveContext.ts",
+        "src/agent/memory/MemoryCoordinator.ts",
+        "src/agent/memory/SessionStore.ts",
+        "src/agent/memory/SessionStoreSchema.ts",
+        "src/agent/memory/PersistentMemory.ts",
+        "src/agent/memory/MemoryConsolidator.ts",
+        "src/agent/memory/MemoryFlushContract.ts",
+        "src/agent/context/exploration/ExplorationStrategies.ts",
+        "docs/memory-runtime.md",
+        "config/agent-public-api-signatures.json",
+        "test/contract-surface.test.ts",
+        "test/ActiveContext.test.ts",
+        "test/ExplorationStrategies.test.ts",
+        "test/agent-lifecycle.test.ts",
+        "test/memory-context.test.ts",
+        "test/agent-context-memory-doc-drift.test.ts"
+      ],
+      "deps": [
+        "W1-04",
+        "W2a-09"
+      ],
+      "decision": {
+        "recommendation": "用户 2026-10-20 对全局事项①–⑥全部按推荐答复（decisions.md 第 4、5 节），总控裁定见规划文档第 7 节。",
+        "agentSidePart": "本包只做规划文档中 W2a-10 小节列出的 W2a 工作。",
+        "dependsOn": "W1-01（fromJSON 严格分支已删）、W1-04（SessionStore/MemoryCoordinator 缓存已删）、W2a-09 之后；MemoryCoordinator.dispose 不在本包（派发行 D15 裁定后处理）"
+      },
+      "note": "本包来自 W1/W2 规划（工作区台账 module-review-2026-10-01/w1-w2-plan-2026-10-21.md），先完整阅读该文档第 1 节通用执行规则、本包所在小节与第 7 节总控裁定。执行方式按本工作区既定做法：在 main 上并行实施，依赖与文件锁已由编排处理；第 1 节第 1 条“单窗口串行”不适用。每个删除或收窄项开工前按第 1 节第 2 条在工作区根重新做四处扫描，结果与文档不符就停止并回报 needs-review，不得按旧结论直接删除。W2a 删除运行时绑定时，同一提交更新 config/agent-public-api-signatures.json 与 test/contract-surface.test.ts，并在 notes 写明签名计数（前→后）供提交说明照抄。类型收窄的 RED 用编译器探针或 AST 断言。工作树里脱敏线的在途改动（src/agent/utils/redaction/*、Redaction.ts、evidence 相关文件与 redaction 测试）不属于本包。\n【总控裁定（第 7 节第 5 项）】MemoryCoordinator.dispose 维持废弃状态，四处零引用时随本包删除；有任何引用则不删并在 notes 记录。\n【规划文档中的包说明】\n包说明（详见第 2.4 节 W2a-10）。每项删除前复核四处零引用（宿主 fromJSON 命中是 SessionStore/AgentState；Plugin saveCheckpoint 自有；宿主冒烟只用 startRound/setThought/endRound/toJSON().rounds）。步骤：①删 addAction/addObservation/observe，ActiveContext.test:930 改用 recordToolCall 构造无回执动作以保留 ok 缺席覆盖，修正 ExplorationStrategies.ts:212 注释；②先加测试 helper seedPlan（expectPlan+extractAndSetPlan）并用 RED 证明新旧种法 getPlan() 深相等，再替换全部 setPlan/updatePlan（ExplorationStrategies 58 处、ActiveContext 6 处）并逐块核对 stepStatuses，agent-lifecycle 的 getCurrentIteration 断言改为观测 toJSON().rounds，然后删 6 个方法；③删 ActiveContext.fromJSON 与 ActiveContext.test:845；④删 lightweight 选项与 5 处死分支，doc-drift 148-160 改为断言不再出现；⑤删 MemoryCoordinator 四个生命周期方法与检查点链（含 SessionStore saveCheckpoint/loadCheckpoint），检查点 schema 校验用例迁到 fromJSON 与 validateSessionStoreShape 并保留 L6-P08 拒绝覆盖（含 dimId 与键不一致时拒绝），同步 docs/memory-runtime.md:25,27 与头注释；⑥删 SessionStore 四个无生产调用读写方法，evidence 恢复用例改用 searchEvidence 或 toJSON；⑦删两个 migrateFromLegacy 与 #mapLegacyType。每步同提交从 deprecatedPendingNarrowing.members 移除对应项。RED：每个被删成员用编译器探针或原型断言锁定；memory-consolidation、memory-context、ActiveContext、ExplorationStrategies、agent-lifecycle 全绿；contract-surface 登记双向一致。提交说明须写明：无运行时行为变化（lightweight 生产恒 false；宿主断点续跑用 SessionStore toJSON/fromJSON；migrateFromLegacy 从未调用）；签名快照不变，登记缩小。删除后跑 typecheck、lint、lint:public-api-boundary、smoke:public-signatures（零差异）、全量；宿主重建 dist 后验收。"
+    },
+    {
+      "key": "W2a-11",
+      "layer": "L2-ai",
+      "id": "P21",
+      "issueIds": [],
+      "title": "AI provider 与 transport 收窄（fallback 尊重 probe、chatWithTools 默认抛错、Gateway 单例与第二套 fallback、embed 槽、Transport 级 chat）（来源 L2-P21、L2-P22）",
+      "severity": "medium",
+      "category": "global-decision-followup",
+      "behaviorChange": "visible",
+      "files": [
+        "src/ai/AiFactory.ts",
+        "src/ai/AiProvider.ts",
+        "src/ai/providers/ClaudeProvider.ts",
+        "src/ai/providers/DeepSeekProvider.ts",
+        "src/ai/providers/GoogleGeminiProvider.ts",
+        "src/ai/providers/OllamaProvider.ts",
+        "src/ai/providers/OpenAiProvider.ts",
+        "src/ai/contracts.ts",
+        "src/agent/runtime/AgentRuntimeResponsibility.ts",
+        "src/ai/gateway/LLMGateway.ts",
+        "src/ai/gateway/index.ts",
+        "src/ai/management/contracts.ts",
+        "src/ai/AiProviderManager.ts",
+        "src/ai/transport/LLMTransport.ts",
+        "src/ai/transport/ClaudeTransport.ts",
+        "src/ai/transport/DeepSeekTransport.ts",
+        "src/ai/transport/GoogleTransport.ts",
+        "src/ai/transport/OpenAiTransport.ts",
+        "config/agent-public-api-signatures.json",
+        "config/side-effect-doctrine.json",
+        "config/implicit-keys.json",
+        "docs/side-effect-doctrine-census.md",
+        "docs/llm-adapters.md",
+        "test/AiFactory.test.ts",
+        "test/provider-facades.test.ts",
+        "test/agent-dcr-retirements.test.ts",
+        "test/contract-surface.test.ts",
+        "test/LLMGateway.test.ts",
+        "test/ai-provider-manager.test.ts",
+        "test/structured-output-validation.test.ts",
+        "test/transport-protocols.test.ts",
+        "test/transport-proxy.test.ts",
+        "test/ai-configuration.test.ts",
+        "test/native-provider-sdk.test.ts",
+        "test/openai-sdk.test.ts"
+      ],
+      "deps": [
+        "W2a-04",
+        "W2a-10"
+      ],
+      "decision": {
+        "recommendation": "用户 2026-10-20 对全局事项①–⑥全部按推荐答复（decisions.md 第 4、5 节），总控裁定见规划文档第 7 节。",
+        "agentSidePart": "本包只做规划文档中 W2a-11 小节列出的 W1+W2a 工作。",
+        "dependsOn": "最后一个包；L2-P22 在 L2-P21 之后（同改 LLMGateway.test、ai-configuration.test、docs/llm-adapters.md）；W2a-04 之后（doctrine 配置与 census 串行）；isMock 删除属 W2c（派发行 D10）"
+      },
+      "note": "本包来自 W1/W2 规划（工作区台账 module-review-2026-10-01/w1-w2-plan-2026-10-21.md），先完整阅读该文档第 1 节通用执行规则、本包所在小节与第 7 节总控裁定。执行方式按本工作区既定做法：在 main 上并行实施，依赖与文件锁已由编排处理；第 1 节第 1 条“单窗口串行”不适用。每个删除或收窄项开工前按第 1 节第 2 条在工作区根重新做四处扫描，结果与文档不符就停止并回报 needs-review，不得按旧结论直接删除。W2a 删除运行时绑定时，同一提交更新 config/agent-public-api-signatures.json 与 test/contract-surface.test.ts，并在 notes 写明签名计数（前→后）供提交说明照抄。类型收窄的 RED 用编译器探针或 AST 断言。工作树里脱敏线的在途改动（src/agent/utils/redaction/*、Redaction.ts、evidence 相关文件与 redaction 测试）不属于本包。\n\n【规划文档中的包说明】\n包说明（详见第 2.4 节 W2a-11）。每项删除前复核四处零引用（全部为 0，唯一例外 _bindDiSync：宿主 AiModule.ts:114 回调只用一个参数，收窄后兼容，宿主不需先改）。步骤：①W1：getProviderWithFallback 尊重 probe() 返回值，false 进入已配置 fallback 链并记诊断，删 LLMGateway.ts:331 对照注释；②chatWithTools 默认实现改抛 Error('<name> must override chatWithTools')，删纯文本降级与 chatWithTools_text_degrade，确认 AgentRuntime 将其归为不可重试、不计熔断；③删 6 个 supportsNativeToolCalling、summarize 与 summarizeMaxTokens、_detectLanguageProfile 与 FileContentEntry/LanguageProfile（core-import-boundary 上限不收紧）、ApiResponse 并同步 AgentRuntimeResponsibility 说明与 contract-surface:203（清单结构不改）；④删 LLMGateway.probe/resolveWithFallback（AiProvider.probe 保留）与 getModelDef（改写 3 处用例时保留 #resolveModel 路由覆盖）；⑤删 getLLMGateway/resetLLMGateway 与单例，同提交更新签名快照、side-effect-doctrine.json blessedSingletons 与 census（须一起改）、docs/llm-adapters.md:36；⑥删 _fallbackFrom 与 implicit-keys 登记行（同提交）、ManagedAiProvider.apiKey、embedding 兼容槽与 _bindDiSync 单参数（同提交，保留切换、补偿、重入拒绝、异步 hook、监听器隔离与计量覆盖）；⑦L2-P22 一个提交删 Transport chatStructured 与 chat（含 4 个实现与无用导入），22 处 transport.chat 改为 (await transport.chatWithTools(req)).text 并保留协议、代理、取消、错误投影、Retry-After 断言，transport-protocols:221 保留原生 json_schema wire 断言、本地校验改由 Gateway.chatStructured 覆盖，订正 docs:42（直接构造 Gateway 时 Google 默认并发 2）与 :132。RED：未覆写子类以 must override chatWithTools 拒绝且不调 chat；probe=false 选中 fallback 并记诊断；agent-dcr-retirements 断言被删成员不在原型、入口不导出单例。保留 isMock、DeepSeek supportsEmbedding、ModelRegistry 查询 API、ParameterGuard 字段、AiProvider.probe、LLMGateway.chatStructured、chatWithStructuredOutput。提交说明须写明：只实现 chat() 的子类从静默丢工具调用变为显式抛错；probe 返回 false 时改用 fallback；Gateway 单例不存在；Transport 级 chat 删除（生产经 Gateway）。签名：'.' 146→144、./ai 28→26，总数 419→415，出口 15；同提交更新签名快照与 contract-surface。删除后跑 typecheck、lint、lint:public-api-boundary、lint:doctrine、lint:implicit-keys、lint:core-import-boundary、smoke:public-signatures、verify:validation-floor、全量；宿主重建 dist 后跑 AiModule、EmbeddingIsolation、AgentPublicSurfaceSmoke、LlmRegistryAndGuard 单测。"
+    }
+  ],
+  "maxRunning": 3
+}

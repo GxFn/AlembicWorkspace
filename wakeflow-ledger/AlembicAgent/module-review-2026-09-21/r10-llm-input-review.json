@@ -1,0 +1,274 @@
+{
+  "region": "R10",
+  "scope": "read-only-LLM-input-preparation-boundary",
+  "head": "6178e0bd53dee546a581f3ca9cb1e6430654d30c",
+  "reviewedAt": "2026-09-26T22:58:43.451557+00:00",
+  "noCommitReason": "Root owns all source/formal-test/ledger edits and commits. Reviewer wrote only ignored probes/report; no build, commit, neighbor edit, key/provider API call or subagent spawn.",
+  "sourceSnapshot": [
+    {
+      "path": "src/agent/runtime/AgentRuntime.ts",
+      "sha256": "7cb59729a292a7d43cb596d61ccf5b2a5335dd0a3af8582414f96dda1354595c",
+      "coverage": "input-preparation and actual consumer seams"
+    },
+    {
+      "path": "src/agent/runtime/LLMInputAssembly.ts",
+      "sha256": "ffa955ad14c43a13117c29bd8fea9cf18fbeb0512417b5cf52dd41397e5e8944",
+      "coverage": "full"
+    },
+    {
+      "path": "src/agent/runtime/LLMInputMeasurement.ts",
+      "sha256": "2a1f465133b24a341b93c99acc509f07153d9f28256ef14311a023166072e324",
+      "coverage": "full"
+    },
+    {
+      "path": "src/agent/runtime/ProviderToolChoicePolicy.ts",
+      "sha256": "e578a232ba850db704ec33d780de1a1863e89b38024e0dc56c35364bef67ba4c",
+      "coverage": "full"
+    },
+    {
+      "path": "src/agent/runtime/MessageAdapter.ts",
+      "sha256": "5b4da00e2d8f9075871e647f8567187c93d2fc9db711fc83f088ce98cc0529c3",
+      "coverage": "input-preparation and actual consumer seams"
+    },
+    {
+      "path": "src/agent/runtime/LoopContext.ts",
+      "sha256": "15cbc0b97bc19b7344af19be186762ff91cea2e1558228889a78f77a2aad55b6",
+      "coverage": "input-preparation and actual consumer seams"
+    },
+    {
+      "path": "src/agent/runtime/HookSystem.ts",
+      "sha256": "9f3201376ee749e6199577eaadc7987f55a62947f42b282fb708b56a65cab985",
+      "coverage": "input-preparation and actual consumer seams"
+    },
+    {
+      "path": "src/agent/runtime/PcvNodeEvidenceRecorder.ts",
+      "sha256": "f9d61685a4af402c87f220f1e50768f29003b4119463d3fded874b4426867009",
+      "coverage": "input-preparation and actual consumer seams"
+    },
+    {
+      "path": "src/ai/AiProvider.ts",
+      "sha256": "3a79571dc87f4dce7e32edfefae34636e16ca63b1a0571c7d1c1f3165f856f21",
+      "coverage": "input-preparation and actual consumer seams"
+    },
+    {
+      "path": "src/ai/gateway/LLMGateway.ts",
+      "sha256": "e91b0b19c38682e14c98afabc49bfa51960b6fd1a6f83382b7639640f8c524be",
+      "coverage": "input-preparation and actual consumer seams"
+    },
+    {
+      "path": "src/ai/shared/reliability.ts",
+      "sha256": "cb5975d55b9a907bab204298e176b14721969688ade93716bb149bc34a17b73b",
+      "coverage": "input-preparation and actual consumer seams"
+    }
+  ],
+  "preferredExtraction": {
+    "module": "One internal src/agent/runtime/llmInput.ts input-policy module; do not re-export it from public runtime/root barrels.",
+    "responsibility": "Choose the model-visible tool surface/choice compatibility and define the two input-policy bounds (history projection and final payload admission). It does not build another loop, transport, callback pipeline or second assembly representation.",
+    "functions": [
+      {
+        "role": "Tool input selection",
+        "inputs": [
+          "Narrow ProviderToolChoiceContext: tracker phase/pipelineType/getMetrics plus context.pipelinePhase",
+          "modelRef",
+          "requested toolChoice",
+          "schema array"
+        ],
+        "returns": [
+          "same selected schema references or undefined",
+          "effectiveToolChoice",
+          "provider decision mode used by call-start logging",
+          "observed tool-choice mode used by PCV and post-response suppression"
+        ],
+        "implementation": "Relocate the existing ModelQuirks + ProviderToolChoicePolicy expressions without changing their truth table."
+      },
+      {
+        "role": "Provider history projection budget",
+        "inputs": [
+          "LLMInputStageProfile"
+        ],
+        "returns": "Existing stage limits or null; record40messages/14000tokens, produce20/12000, analyze+summarize44/16000, generic null.",
+        "implementation": "Keep these limits separate from session pressure and final provider input limit."
+      },
+      {
+        "role": "Measured input admission",
+        "inputs": [
+          "budget record only",
+          "existing measurement.estimatedTokens"
+        ],
+        "returns": "Existing ok:true or LLM_INPUT_TOO_LARGE payload with estimated/max/message.",
+        "implementation": "Retain maxProviderInputTokens ?? maxInputTokens ?? contextWindowTokens, then the same Number/finite/positive/floor semantics and128000default. Do not use output maxTokens or search for a different valid fallback key."
+      }
+    ],
+    "keptInRuntime": [
+      "Pending asynchronousL4 and its usage/hard-stop/cancel outcomes",
+      "Existing buildLlmInputAssembly and measureLlmInputAssembly callsites",
+      "PCV write between assembly and measurement, including rejected input attempts",
+      "Diagnostic and lastReply mutations on rejected input",
+      "All Hook/progress/call logs and actual aiProvider.chatWithTools invocation",
+      "Errors, usage accounting, late response cancellation, telemetry, output events, empty-response retries and tool-call suppression"
+    ],
+    "whyCohesive": "These helpers own input policy rather than moving the entire large call method or merely forwarding arguments. The stateful orchestration remains visible at the existing Runtime seam, avoiding a broad LoopContext dependency or hidden observer writes in a new preparation service.",
+    "publicContract": "Existing public LLMInputAssembly/Measurement functions/types and15exports/451bindings remain unchanged; ProviderToolChoicePolicy is not publicly re-exported and can accept a structurally narrower context without changing its function bodies."
+  },
+  "currentOrder": [
+    "Before call: iteration/trace start and iteration-before hook; exit policy/tracker; capability.onBeforeStep; thinking/nudge; regular/session compaction; tool choice/schema selection; dynamic phase/memory text.",
+    "callLLM entry: pendingL4 may await provider summary; preserve paid usage even if result later cancelled; hard-stop/aborted ends without main call.",
+    "Capture trace/start time and reject already-aborted signal.",
+    "Inside the existing try: choose visible schemas/effective choice and both provider modes.",
+    "Resolve stage profile; apply provider history projection budget to MessageAdapter; get projected history.",
+    "Build public LLMInputAssembly; write recordPcvInputAssembly; measure exact Runtime→provider payload once; validate final input bound.",
+    "On oversized input: warn/diagnostics, optional user lastReply, return null; no llm-before hook or provider call and no provider-error retry.",
+    "On valid input: build developer-safe input event; emitSync(llm:call:before) including default bus bridge; emit input progress; call-start log; invoke chatWithTools with original prompt, providerMessages, tool schemas/choice, system prompt, temperature/maxTokens and signal.",
+    "After provider success: reset consecutiveAiErrors; record paid usage at BudgetController/LoopContext/diagnostics before checking late cancellation.",
+    "For noncancelled response: record PCV output; emit telemetry; llm-after hook/progress/complete log; then classify empty response/retry and requested-none suppression using the local observed mode."
+  ],
+  "stateOwnership": [
+    {
+      "state": "MessageAdapter/ContextWindow",
+      "read": "projected history and read view",
+      "write": "compactForProviderInputBudget can mutate historical projection/read-view state; L4 can replace history. Keep writes in existing Runtime/BudgetController order."
+    },
+    {
+      "state": "LoopContext budget/config/trace/tracker/context/sharedState",
+      "read": "phase, capability action map, history, task/evidence hints, metrics and configured limits",
+      "write": "No intended writes in the new policy helper; tracker.getMetrics remains receiver-bound."
+    },
+    {
+      "state": "PCV evidence",
+      "read": "process metadata later references the assembled input state",
+      "write": "recordPcvInputAssembly updates stage identity, correlation, inputAssembly and grounding ledger before measurement. It remains observe-only."
+    },
+    {
+      "state": "Loop/run accounting",
+      "write": "lastReply, error/empty counters, token usage and diagnostics remain Runtime/BudgetController responsibilities."
+    },
+    {
+      "state": "Hooks/progress/loggers",
+      "meaning": "Observers may synchronously request cancellation. llm-before is not a boolean authorization hook; only tool-before treats false as a veto."
+    }
+  ],
+  "hiddenOrderRisks": [
+    "Preserve both different tool-choice mode values. resolveProviderToolChoice.mode serves start diagnostics; observeForcedToolChoiceMode serves PCV and the later forced-none exception. Merging them changes later-round behavior.",
+    "Pass the actual tracker object in the narrow context. Extracting getMetrics into an unbound function loses its receiver/private fields and the existing safeCall can silently turn that into zero metrics.",
+    "Keep helper execution within current try/catch. Moving it outside changes the current classification of preparation exceptions; throwing on preflight rejection would wrongly turn a deterministic stop into provider retry.",
+    "Do not move PCV recording after successful validation: rejected input attempts currently retain observation evidence. Do not move it after measurement either if measurement throws.",
+    "Do not change provider option omissions: when no schemas remain, Runtime passes undefined toolChoice even though the internal effective choice is none. Gateway then owns its existing defaults/protocol normalization.",
+    "Do not clone, freeze, stringify, filter or reorder message/tool/continuation objects as a side effect of this extraction. Existing Assembly/SDK owns those transformations.",
+    "Do not replace measurement.estimatedTokens with a sum of sectionMeasurements (double-counts represented sections) or with history-only estimates (omits system/tools).",
+    "Do not fold provider projection compaction into the prior compactResult telemetry accumulator; existing inputProjection metadata is a separate observation.",
+    "Retain the pre-dispatch and post-response cancellation roles: before dispatch prevents new work; after response still records actual paid usage before discarding late output.",
+    "The Runtime timeout path also uses readPositiveBudgetNumber. Input-validator extraction must not accidentally change timeout parsing or move timeout policy into an input-only helper."
+  ],
+  "confirmedFindings": [
+    {
+      "id": "R10-INPUT-1",
+      "priority": "P2",
+      "file": "src/agent/runtime/AgentRuntime.ts",
+      "boundary": "llm-before Hook/input progress→provider dispatch",
+      "observed": "Both a synchronous llm:call:before hook and llm.input progress callback can abort the signal, yet chatWithTools is still invoked once with already-aborted signal.",
+      "red": "Two actual reactLoop controlled-provider probes fail the zero-invocation expectation.",
+      "scope": "Add an AbortSignal fence after the final caller-controlled observation point and immediately before dispatch. Preserve Hook order and boolean return semantics. Built-in Gateway later checks cancellation; no real network billing or transmission is claimed, but an injectable provider port has already been entered.",
+      "testOwner": "test/agent-lifecycle.test.ts or existing Hook/runtime integration owner; retain direct provider-call count and cancellation diagnostic assertions."
+    },
+    {
+      "id": "R10-INPUT-2",
+      "priority": "P2",
+      "file": "src/agent/runtime/LLMInputAssembly.ts",
+      "boundary": "Scan Produce stage policy versus tool contract in the same provider input",
+      "observed": "The actual scan stage/capability permits code.read and stagePolicy advertises limited reading, while the subsequent toolContract still says code.read is out of scope for every Producer.",
+      "red": "Real stage factory+ScanProduce contract+LoopContext+Assembly emits both contradictory instructions.",
+      "scope": "Derive both descriptions from the same existing scan/read admission predicate. Do not add tools or relax the cold-start Producer no-read policy.",
+      "testOwner": "test/llm-input-layering.test.ts; inspect complete inputLayerMessage/provider-visible sections rather than only stagePolicy."
+    }
+  ],
+  "testPlan": [
+    {
+      "owner": "test/llm-input-layering.test.ts",
+      "retain": [
+        "provider and developer sections agree while developer secrets/hidden reasoning are redacted",
+        "history and ephemeral layer are not accidentally duplicated or written back",
+        "Producer submit pairing, malformed IDs and full evidence text preservation",
+        "RECORD note-finding surface, produce-specific policy and scan read boundary",
+        "measurement counts full provider payload exactly once"
+      ],
+      "gap": "Add whole input-layer consistency for scan and parity coverage through Runtime for the extracted tool policy."
+    },
+    {
+      "owner": "test/AgentRuntime.test.ts",
+      "retain": [
+        "oversized input stops before provider with LLM_INPUT_TOO_LARGE",
+        "provider requested-none/quirk behavior and suppression",
+        "input process metadata and PCV stage identity",
+        "L4 hard stop and paid usage behavior"
+      ],
+      "gap": "Assert preflight rejection emits no llm-before/input-dispatch callbacks while retaining PCV input observation."
+    },
+    {
+      "owner": "test/hook-system.test.ts / test/agent-lifecycle.test.ts",
+      "retain": [
+        "before/after ordering and isolated hook exceptions",
+        "late response usage and cancellation",
+        "pre-cancelled run and uncooperative-provider behavior"
+      ],
+      "gap": "Add the two confirmed cancellation-before-dispatch cases; returning false from llm-before remains nonblocking."
+    },
+    {
+      "owner": "test/llm-input-correctness.test.ts",
+      "retain": [
+        "actual transport/SDK wire fidelity with mocked fetch",
+        "complete tool transcript and reasoning/continuation boundaries",
+        "batch result and injected evidence correctness"
+      ],
+      "gap": "No new permanent test file is needed for a pure input-policy extraction; keep downstream transport coverage unchanged."
+    },
+    {
+      "owner": "test/pcv-observe-only-baseline.characterization.test.ts and test/pcv-observe-only-five-scenario.acceptance.test.ts",
+      "retain": [
+        "observe-only classification and no new production gates"
+      ],
+      "gap": "Run appropriate targeted cases if moving any PCV-facing call, although preferred design retains it in Runtime."
+    }
+  ],
+  "validation": [
+    {
+      "command": "PATH=\"$PWD/tmp/npm-cache/_npx/52027bd8fc0022aa/node_modules/.bin:$PATH\" node node_modules/vitest/vitest.mjs run --config tmp/agent-runtime-boundaries-2026-09-26/llm-input-probe.config.ts",
+      "log": "tmp/agent-runtime-boundaries-2026-09-26/llm-input-probe-red.log",
+      "exitCode": 1,
+      "tests": 3,
+      "failed": 3,
+      "snapshot": "tmp/agent-runtime-boundaries-2026-09-26/llm-input-probe-source-snapshot.json"
+    },
+    {
+      "command": "PATH=\"$PWD/tmp/npm-cache/_npx/52027bd8fc0022aa/node_modules/.bin:$PATH\" node node_modules/vitest/vitest.mjs run test/llm-input-layering.test.ts test/llm-input-correctness.test.ts",
+      "log": "tmp/agent-runtime-boundaries-2026-09-26/llm-input-existing-owners.log",
+      "exitCode": 0,
+      "files": 2,
+      "tests": 63,
+      "passed": 63
+    }
+  ],
+  "limits": "This is a bounded architecture proposal plus two proven existing boundary defects. It does not authorize new budgets, provider policies, SDK changes, context/continuation formats, gates, public exports, whole-loop relocation or adjacent repository work.",
+  "nextStep": "Root extracts only the narrow input-policy seam, fixes the two existing input-boundary defects with same-entry GREEN, then independently verifies behavior parity and performs root-owned final checks.",
+  "evidenceHashes": [
+    {
+      "path": "tmp/agent-runtime-boundaries-2026-09-26/llm-input-probe.test.ts",
+      "sha256": "8ad69719038284c3ecf5a2da1753d3e49a976bb9b269d4fd3b4a0d0fe80b8262"
+    },
+    {
+      "path": "tmp/agent-runtime-boundaries-2026-09-26/llm-input-probe.config.ts",
+      "sha256": "61618355381a3acf2be2baae968e40393ced646681abbfe2909be39448dae0ca"
+    },
+    {
+      "path": "tmp/agent-runtime-boundaries-2026-09-26/llm-input-probe-source-snapshot.json",
+      "sha256": "306664a3b216f8187df6dc89b37c0ffbcb29945b42f4647dd198991bf0d79dfa"
+    },
+    {
+      "path": "tmp/agent-runtime-boundaries-2026-09-26/llm-input-probe-red.log",
+      "sha256": "9dae3a7935b714d1fa1b8673436673ff786e270e311753f4d3ce3af791ad76c4"
+    },
+    {
+      "path": "tmp/agent-runtime-boundaries-2026-09-26/llm-input-existing-owners.log",
+      "sha256": "4b1d7ce17628626344f9e394f1dfffa6e5f2149fcdbf4847fe4d8175032e14bd"
+    }
+  ]
+}

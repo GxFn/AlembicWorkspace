@@ -1,0 +1,126 @@
+{
+  "region": "R10",
+  "scope": "Static independent review of cleanup-only lifecycle test clock harness patch",
+  "reviewedAt": "2026-09-26T23:17:28.598555+00:00",
+  "baselineHead": "6178e0bd53dee546a581f3ca9cb1e6430654d30c",
+  "verdict": "PASS: test clock control is isolated to a non-timing cleanup invariant; no assertion or configured deadline is weakened.",
+  "noCommitReason": "Root owns formal edits, verification and commits. Reviewer only read source/diff/existing logs and wrote this ignored JSON; no tests, dynamic imports, build, neighbor or Wakeflow changes.",
+  "observedFailure": {
+    "source": "root-executed full-check.log",
+    "result": "1982 passed / 1 failed among 1983 tests in 68 files",
+    "diagnostic": "ExitController: stage_timeout — 100ms exceeded (elapsed: 268ms)",
+    "assertionDifference": "Expected success + done; actual timeout + stage_timeout suppression reply. The actual result still contained toolCalls[0].result.observed=true.",
+    "interpretation": "The real 100 ms fixture deadline won before the immediate-promise scenario reached its normal completion. This is a clock coupling in a cleanup semantic test, not evidence that confirmed receipts were lost.",
+    "isolatedOriginal": "Same original test passed without product/test changes: 1 passed / 67 skipped, as recorded in cleanup-isolated-original.log. This supports the clock coupling diagnosis, but is not by itself final full-suite acceptance."
+  },
+  "patch": {
+    "file": "test/agent-lifecycle.test.ts",
+    "start": 152,
+    "addedLines": 3,
+    "removedLines": 0,
+    "changes": [
+      "Comment identifies cleanup semantic scope and the unchanged 100 ms budget",
+      "vi.useFakeTimers() before deterministic fixture construction",
+      "vi.useRealTimers() inside the existing finally after warn.mockRestore()"
+    ],
+    "testBlockEqualsBaselineExceptClock": true,
+    "wholeFileEqualsBaselineAfterRemovingOnlyPatch": true,
+    "unchanged": [
+      "BudgetPolicy timeoutMs:100 and maxIterations fixture",
+      "toolReply and resolved done provider sequence",
+      "real AgentRuntime/SingleStrategy/AgentService invocation",
+      "toolRouter releaseScope async throw cleanup failed",
+      "runtime logger warn throw diagnostic failed",
+      "status success assertion",
+      "reply done assertion",
+      "observed true tool receipt assertion",
+      "execute called once assertion",
+      "releaseScope called assertion"
+    ]
+  },
+  "whyFakeClockMatchesThisTest": {
+    "work": "Mock provider/tool paths use immediately settled promises. The releaseScope fixture rejects immediately; its logger observer throws synchronously. No intentional timer delay, timeout or cancellation is part of this test target.",
+    "effect": "Virtual Date/timers prevent unrelated wall-clock scheduling load from consuming the original finite budget. No timer is advanced; no timeout policy is disabled or changed in product code.",
+    "assertionStrength": "The test still requires normal successful completion with the confirmed receipt despite both cleanup and diagnostic failure. Simply accepting timeout, skipping cleanup, or replaying the tool would still fail existing assertions.",
+    "timerRestoration": "The local finally restores the spy and real timers. The existing top-level afterEach also restores all mocks and real timers, including setup exceptions before the local try.",
+    "limit": "This test does not and should not prove deadline behavior under actual elapsed wall time. Dedicated controlled timeout tests retain that responsibility."
+  },
+  "nearbyIndependentControls": [
+    {
+      "test": "keeps confirmed tool receipts when cancellation interrupts a later model request",
+      "line": 89,
+      "control": "Fake timers isolate the cancellation trigger; a deferred second provider call is explicitly aborted with runtime.abort.",
+      "assertions": "status aborted, exact confirmed receipt with envelope ok, execute once. Late promise resolved and tasks flushed before restoring timers.",
+      "patchStatus": "byte-identical to baseline"
+    },
+    {
+      "test": "keeps confirmed tool receipts and usage when a later model request reaches the hard timeout",
+      "line": 120,
+      "control": "Deferred second provider call; explicit execution timeoutMs=1000 and advanceTimersByTimeAsync(1000).",
+      "assertions": "status timeout, confirmed receipt, prior paid input/output usage, execute once.",
+      "patchStatus": "byte-identical to baseline"
+    },
+    {
+      "test": "keeps a hard timeout authoritative when strategy resolves synchronously on abort",
+      "line": 281,
+      "control": "Explicit timeoutMs=10 and advanceTimersByTimeAsync(10); strategy resolves synchronously from the abort handler.",
+      "assertions": "status remains timeout and pending timer count is zero.",
+      "patchStatus": "byte-identical to baseline"
+    }
+  ],
+  "productBoundaryReadback": {
+    "AgentRuntime": "#withToolResourceRun releases in finally; #releaseToolScope catches cleanup rejection and uses observeSafely for its failing logger callback, preserving the confirmed result.",
+    "operation": "runOperation still computes deadlineAt from Date.now, schedules finite timeout and clears it in finally. No deadline code is changed by the harness diff.",
+    "dependencyDrift": "Parent reports adjacent Core work and will freeze the new dependency snapshot for the repeated full check. This static review does not validate the neighboring diff or treat the earlier failed full check as a new-snapshot pass."
+  },
+  "rootOwnedValidationRead": [
+    {
+      "log": "tmp/agent-runtime-boundaries-2026-09-26/cleanup-isolated-original.log",
+      "tests": 68,
+      "passed": 1,
+      "skipped": 67,
+      "formalPatchApplied": false
+    },
+    {
+      "log": "tmp/agent-runtime-boundaries-2026-09-26/cleanup-clock-green.log",
+      "tests": 68,
+      "passed": 68,
+      "failed": 0,
+      "formalPatchApplied": true
+    }
+  ],
+  "reviewerDynamicRuns": 0,
+  "hashes": [
+    {
+      "path": "test/agent-lifecycle.test.ts",
+      "sha256": "f6b27e22e9e388f559489b1d918f7362cb08617d7f268896c4c51efdb40ca97f",
+      "baselineSha256": "e622146f964bcd8c793235ca0cd67e0ef6042b057ebc78f4666a4fc7b52d45ed"
+    },
+    {
+      "path": "tmp/agent-runtime-boundaries-2026-09-26/full-check.log",
+      "sha256": "ea0656154c36c610a11ac2df65e90ef59e69050b70b5c07ad45926fd95348416"
+    },
+    {
+      "path": "tmp/agent-runtime-boundaries-2026-09-26/cleanup-isolated-original.log",
+      "sha256": "1e60c148aeb8ccfed91850cceda686a92ba5ccd66c36bf3143c947c95cf587c3"
+    },
+    {
+      "path": "tmp/agent-runtime-boundaries-2026-09-26/cleanup-clock-green.log",
+      "sha256": "71877b6a1a48939271232dc7ad49928ae268660407f5c9e07ab7abe67d7158ef"
+    },
+    {
+      "path": "src/agent/runtime/AgentRuntime.ts",
+      "sha256": "3dee1e05ee71fd0bd7e7d3682cc05bb7818d0e92a5df69bbfb13d86c8d0e0636"
+    },
+    {
+      "path": "src/shared/operation.ts",
+      "sha256": "f471476dcade4e9e5bff091bf91cc4bbaedbef0e69eb01be6ae40ce215c2ff34"
+    },
+    {
+      "path": "src/agent/policies/BudgetPolicy.ts",
+      "sha256": "eaafd4cf8d8c23960db2945ed5f0bfb8c3118f979154b5af155aed7419655b45"
+    }
+  ],
+  "residualFindings": [],
+  "nextStep": "Root may finish its repeated full check against the newly frozen dependency snapshot. No additional reviewer dynamic operation is pending."
+}

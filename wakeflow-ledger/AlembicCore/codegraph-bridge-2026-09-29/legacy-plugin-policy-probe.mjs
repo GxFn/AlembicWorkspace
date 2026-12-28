@@ -1,0 +1,100 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const ledger = path.dirname(fileURLToPath(import.meta.url));
+const plugin = path.resolve(ledger, '../../../AlembicPlugin');
+const requirePlugin = createRequire(path.join(plugin, 'package.json'));
+const sourceRuntime = path.join(plugin, 'lib/project-facts/PluginCertifiedProjectFactsRuntime.ts');
+const oldProducerPath = path.join(plugin, 'dist/lib/project-facts/PluginCertifiedProjectFactsProducer.js');
+const oldRuntimePath = path.join(plugin, 'dist/lib/project-facts/PluginCertifiedProjectFactsRuntime.js');
+const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'legacy-plugin-policy-'));
+const root = await fs.realpath(scratch);
+process.env.ALEMBIC_HOME = root;
+process.env.NODE_ENV = 'test';
+let server;
+let restoreRevision;
+const report = { node: process.version, assertions: [], outcome: 'running' };
+try {
+  const oldProducer = await import(pathToFileURL(oldProducerPath));
+  const oldRuntime = await import(pathToFileURL(oldRuntimePath));
+  const coreRoot = await fs.realpath(path.join(plugin,'node_modules/@alembic/core'));
+  const corePackage = JSON.parse(await fs.readFile(path.join(coreRoot,'package.json'),'utf8'));
+  const coreImport = (subpath) => import(pathToFileURL(path.join(coreRoot,corePackage.exports[`./${subpath}`].import)));
+  const shared = await coreImport('shared');
+  const foundation = await coreImport('project-context-foundation');
+  report.oldProducerSha256 = createHash('sha256').update(await fs.readFile(oldProducerPath)).digest('hex');
+  report.sourceRuntimeSha256 = createHash('sha256').update(await fs.readFile(sourceRuntime)).digest('hex');
+  assert.equal(oldProducer.PLUGIN_CORE_ALIGNED_SOURCE_POLICY.version, 'pcf-production-source-v1');
+  assert.equal(oldRuntime.PLUGIN_PRIVATE_INPUT_POLICY_VERSION, undefined);
+  console.log('OLD_MODULES_LOADED');
+  const sourceRoot = path.join(root, 'source');
+  const dataRoot = path.join(sourceRoot, 'data');
+  await fs.mkdir(path.join(sourceRoot, 'src'), {recursive:true});
+  await fs.mkdir(path.join(dataRoot, 'context/certified-project-facts/v2'), {recursive:true});
+  await fs.writeFile(path.join(sourceRoot, 'package.json'), JSON.stringify({name:'@fixture/legacy-plugin-policy',type:'module'}));
+  await fs.writeFile(path.join(sourceRoot, 'src/index.ts'), 'export const loaded = true;\n');
+  await fs.writeFile(path.join(sourceRoot, '.gitignore'), 'data/.asd/\n');
+  const git = (...args) => execFileSync('git', args, {cwd:sourceRoot, encoding:'utf8'});
+  git('init','-q'); git('add','.');
+  git('-c','user.name=Legacy Policy Probe','-c','user.email=legacy-probe@example.invalid','commit','-qm','fixture','--no-gpg-sign');
+  assert.equal(git('status','--porcelain=v1'), '');
+  const descriptor = shared.createProjectDescriptor({
+    controlRoot:root, dataRoot, displayName:'Legacy Plugin Policy',
+    folders:[{displayName:'source',id:'folder-source',path:sourceRoot,repositoryId:'source',role:'primary-source'}],
+    projectId:'legacy-plugin-policy',projectScopeId:'scope-legacy-plugin-policy',
+  });
+  await fs.mkdir(path.join(root,'.asd'),{recursive:true});
+  await fs.writeFile(path.join(root,'.asd',shared.PROJECT_SCOPE_REGISTRY_FILENAME),JSON.stringify(shared.createProjectScopeRegistryDocument([descriptor])));
+  const {carrier}=await oldProducer.capturePluginCertifiedProjectFacts({projectRoot:root,dataRoot});
+  const {artifact}=await oldRuntime.openPluginCertifiedFacts({carrier,dataRoot});
+  const artifactHash = foundation.hashCanonicalJson(artifact);
+  assert.equal(artifact.facts.inventory.includeExcludePolicy.version,'pcf-production-source-v1');
+  assert.equal(artifact.manifest.sourceRevisionVector.entries[0].revision.kind,'git-clean');
+  report.assertions.push('Native old producer created and persisted an unmodified old-policy artifact with git-clean revision');
+  report.artifactId=artifact.artifactId;
+  report.artifactHash=artifactHash;
+  report.oldPolicy=artifact.facts.inventory.includeExcludePolicy;
+  await fs.writeFile(path.join(ledger,'legacy-plugin-policy-artifact.json'),JSON.stringify({artifact,carrier},null,2)+'\n');
+  console.log('OLD_ARTIFACT_READY');
+  const {createServer}=await import(pathToFileURL(requirePlugin.resolve('vite')));
+  server=await createServer({configFile:false,root:plugin,appType:'custom',logLevel:'error',server:{middlewareMode:true,watch:null},optimizeDeps:{noDiscovery:true,include:[]},ssr:{external:['@alembic/core','@alembic/core/logging','@alembic/core/project-context-foundation']}});
+  const current=await server.ssrLoadModule('/lib/project-facts/PluginCertifiedProjectFactsRuntime.ts');
+  assert.equal(current.PLUGIN_PRIVATE_INPUT_POLICY_VERSION,'pcf-plugin-private-input-v1');
+  const portsClass = foundation.NodeProjectContextFoundationHostPorts;
+  const original=portsClass.prototype.observeRevision;
+  const observed=[];
+  portsClass.prototype.observeRevision=async function(input) { const value=await original.call(this,input); observed.push(value); return value; };
+  restoreRevision=()=>{portsClass.prototype.observeRevision=original;};
+  const actual=await current.observePluginCertifiedLiveProbe({artifact,carrier,controlRoot:root,dataRoot});
+  assert.equal(observed.length,1,'current Vite module must share the native Core class used by the probe observer');
+  assert.equal(observed[0].kind,'git'); assert.equal(observed[0].dirty,true);
+  assert.equal(actual.comparisonStatus,'mismatched');
+  assert.ok(actual.blockingReasons.includes('repository-drift:source'));
+  report.assertions.push('Current TS live probe observed actual unfiltered Git dirty and reported repository-drift for the old policy');
+  restoreRevision(); restoreRevision=undefined;
+  const repository={...artifact.manifest.projectScopeManifest.repositories[0],sourceRoot};
+  const filtered=await new portsClass(undefined,{privateDirectories:current.pluginCertifiedPrivateDirectories(dataRoot)}).observeRevision({repository});
+  assert.equal(filtered.kind,'git'); assert.equal(filtered.dirty,false);
+  report.assertions.push('Control observation with new private-directory policy is Git clean, proving the old-policy gate changes the exercised branch');
+  assert.equal(foundation.hashCanonicalJson(artifact),artifactHash);
+  report.assertions.push('Artifact content/hash/signature inputs were not rewritten or re-signed');
+  report.rawGitStatus=git('status','--porcelain=v1','--untracked-files=all').split('\n').filter(Boolean);
+  report.legacyObservation=observed[0];
+  report.newPolicyControl=filtered;
+  report.liveProbe=actual;
+  report.outcome='passed';
+} catch (error) {
+  report.outcome='failed'; report.error={name:error?.name,message:error?.message,stack:error?.stack};
+  process.exitCode=1;
+} finally {
+  restoreRevision?.(); await server?.close(); await fs.rm(scratch,{recursive:true,force:true});
+  report.cleanup=true;
+  await fs.writeFile(path.join(ledger,'legacy-plugin-policy-probe.json'),JSON.stringify(report,null,2)+'\n');
+  console.log(JSON.stringify(report,null,2));
+}

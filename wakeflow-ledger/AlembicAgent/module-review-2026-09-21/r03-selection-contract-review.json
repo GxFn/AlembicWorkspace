@@ -1,0 +1,243 @@
+{
+  "review": "R03 tool selection, availability and legacy kernel contracts",
+  "baseline": "d1646f0",
+  "mode": "Agent-only; main; bounded implementation after real-entrypoint RED; no build or commit",
+  "files": [
+    {
+      "path": "src/tools/kernel/toolSelection.ts",
+      "reviewed": "full",
+      "role": "工具选择、完整动作授权集验证/求交、注册动作归一化；本轮增加声明快照",
+      "functions": [
+        "isToolStringList",
+        "isToolActionAllowlist",
+        "snapshotToolSelection",
+        "selectToolActions",
+        "normalizeToolActions",
+        "isToolActionAllowed",
+        "intersectToolActions"
+      ],
+      "consumers": [
+        "src/tools/runtime/router.ts:81",
+        "src/tools/runtime/selection.ts:122",
+        "src/tools/catalog/schemaQuery.ts:106",
+        "src/agent/runtime/AgentRuntime.ts:#collectToolContract"
+      ],
+      "conclusion": "fixed",
+      "findings": [
+        "SEL-01"
+      ],
+      "retained": "selection顶层null/undefined不限制；完整allowlist必须是map；own动作null/undefined通配、[]禁止；未知注册项不授予权限。新增helpers仅直接模块导出，不新增package/kernel barrel值出口。"
+    },
+    {
+      "path": "src/tools/kernel/availability.ts",
+      "reviewed": "full (28 lines)",
+      "role": "宿主能力的纯类型合同；actions为稀疏附加约束，parameters为tool/action/参数三级字符串枚举",
+      "consumers": [
+        "src/tools/runtime/availability.ts:27",
+        "src/tools/runtime/selection.ts:18",
+        "src/tools/runtime/router.ts:104",
+        "src/tools/runtime/adapter/RuntimeCapabilityCatalog.ts:42"
+      ],
+      "conclusion": "retained-with-reason",
+      "findings": [
+        "SEL-02"
+      ],
+      "retained": "不是业务权限或Core规则；校验在实际查询/执行消费边界共用，未把探测服务或副作用移入kernel。缺参数未限制，空enum禁整个action。"
+    },
+    {
+      "path": "src/tools/kernel/decision.ts",
+      "reviewed": "full (39 lines)",
+      "role": "准入决策、确认/预览合同及allow/deny构造辅助",
+      "consumers": [
+        "src/tools/runtime/router.ts:64",
+        "src/tools/runtime/admission.ts:5",
+        "src/tools/kernel/request.ts:ToolRouterContract"
+      ],
+      "conclusion": "retained-with-reason",
+      "findings": [
+        "SEL-04"
+      ],
+      "retained": "生产路由直接返回typed decision对象；allow/deny辅助尚无本仓生产消费，本轮不修改受保护兼容出口。"
+    },
+    {
+      "path": "src/tools/kernel/handler.ts",
+      "reviewed": "full (130 lines)",
+      "role": "legacy InternalToolHandler/Store及ToolCallContext到旧handler上下文投影",
+      "consumers": [
+        "src/tools/kernel/index.ts:handler export"
+      ],
+      "conclusion": "retained-with-reason",
+      "findings": [],
+      "retained": "contextFromToolCall无本仓生产调用。完整ToolCallContext、serviceContracts、abortSignal、共享Set/数组/ledger资源保持引用；容器缺失通过显式get失败，无隐藏全局DI。类logger的方法允许在prototype上，不能机械改为own-only。runtime.validator与policyValidator不同合同，不猜测合并。"
+    },
+    {
+      "path": "src/tools/kernel/routing.ts",
+      "reviewed": "full (34 lines)",
+      "role": "serviceContracts.toolRouting的wrap/resolve及ToolRouterContract结构检查",
+      "consumers": [
+        "src/tools/kernel/index.ts:routing export"
+      ],
+      "conclusion": "retained-with-reason",
+      "findings": [],
+      "retained": "无本仓生产helper调用；resolve仅读显式service contract，不回落locator。execute/explain/executeChildCall要求prototype方法兼容class实例。与native ParsedToolCall→ToolResult有不同边界，不能并为同一接口。executeChildCall委托execute且未发现生产调用；保留，明确deferred，不声称已迁移或补全child trace。"
+    }
+  ],
+  "findings": [
+    {
+      "id": "SEL-01",
+      "severity": "P2",
+      "status": "fixed",
+      "path": "src/tools/kernel/toolSelection.ts",
+      "line": 91,
+      "issue": "外部非法动作合同可授予写权限：字符串save拥有includes方法，混合/稀疏数组也被当作有效action列表。查询还可能把字符串拆为字符，与执行不一致。",
+      "realEntry": "ToolRouterAdapter.execute → ToolRouter.explain/execute → memory.save → in-memory sessionStore.save",
+      "red": "capability/runtime/availability三个来源，string和mixed-array均allowed=true、writes=1；测试补充sparse和null完整合同。",
+      "fix": "同一isToolStringList验证稀疏holes，isToolActionAllowed非法返回false，selection/snapshot/intersect拒绝非法输入；router schema查询保留完整合同校验，不把显式null当selection默认。",
+      "tests": [
+        "rejects malformed $source $kind before host allocation or writes",
+        "preserves wildcard, empty, and own-key semantics for valid %s contracts"
+      ]
+    },
+    {
+      "id": "SEL-02",
+      "severity": "P2",
+      "status": "fixed",
+      "path": "src/tools/runtime/selection.ts",
+      "line": 18,
+      "issue": "宿主参数枚举误为字符串时，schema投影不展示manage，但router字符串includes(update)通过并调用真实写port。",
+      "realEntry": "RuntimeCapabilityCatalog.querySchemas 与 ToolRouterAdapter.execute → knowledge.manage → knowledgeManagement.update",
+      "red": "parameters.knowledge.manage.operation='update'：schemas=0但updates=1且ok=true；混合数组/holes亦放行，null只能异常error。",
+      "fix": "toolAvailabilityError统一验证action-map与参数各级record/string enums；query投影明确抛错，execute返回blocked/not-started的现有准入回执。",
+      "tests": [
+        "rejects a malformed host parameter $kind in both query and execution"
+      ]
+    },
+    {
+      "id": "SEL-03",
+      "severity": "P2",
+      "status": "fixed",
+      "path": "src/tools/runtime/router.ts",
+      "line": 228,
+      "issue": "获得slot后调用宿主availability同步回调可取消signal，旧router未再检查便调用memory.save。",
+      "realEntry": "ToolRouterAdapter.execute → getAvailability(first) → create → ToolRouter slot → getAvailability(second) → memory.save",
+      "red": "第二次availability回调abort后afterAbortWrites=1、status=success；补充首次回调abort的create计数实际1预期0。",
+      "fix": "router在handler副作用入口前重查signal；adapter首次回调后拒绝已取消请求由knowledge_pipeline同伴实现。我未编辑adapter。",
+      "tests": [
+        "does not proceed after cancellation inside $phase",
+        "rechecks changed %s action permissions when a queued writer gains its slot",
+        "refreshes host availability after a queued call gains its execution slot"
+      ],
+      "limitations": "不声称已启动的外部副作用可回滚；不新增异步availability合同、不把观测诊断当授权。"
+    },
+    {
+      "id": "SEL-04",
+      "severity": "P3",
+      "status": "deferred",
+      "path": "src/tools/kernel/decision.ts",
+      "line": 38,
+      "issue": "allow/deny helper把extras放最后，能覆写allowed/stage/reason。",
+      "red": "直接helper内存probe可把deny覆写为allowed:true。",
+      "consumerEvidence": "rg本仓src/test仅定义与barrel，无生产helper调用；当前router不使用这些构造函数，未证实生产权限绕过。",
+      "recommendation": "未来有具体消费者/迁移授权时考虑限制extras字段与返回顺序，本轮保留兼容API。"
+    }
+  ],
+  "supportingFiles": [
+    {
+      "path": "src/tools/runtime/router.ts",
+      "reviewed": "explain/selection/execute/scheduler/parse/schema paths; full source",
+      "conclusion": "更新后的权限和可用性在排队后再次验证，release仍在finally；取消新检查位于handler之前。"
+    },
+    {
+      "path": "src/tools/runtime/selection.ts",
+      "reviewed": "full",
+      "conclusion": "JSON schema只克隆投影副本，handler身份不克隆/冻结；已统一可用性声明校验。"
+    },
+    {
+      "path": "src/tools/runtime/admission.ts",
+      "reviewed": "full",
+      "conclusion": "blocked回执沿用code/status及writeState:not-started/requiresReadback:false；没有进入handler的诊断准确。"
+    },
+    {
+      "path": "src/tools/runtime/availability.ts",
+      "reviewed": "full",
+      "conclusion": "方法事实检查不执行服务；现行graph/knowledge分支枚举来自registry；本轮未改生产者和业务门槛。"
+    },
+    {
+      "path": "src/tools/runtime/adapter/ToolRouterAdapter.ts",
+      "reviewed": "execute/explain/context allocation and cancellation",
+      "conclusion": "owner knowledge_pipeline完成首次回调取消守卫；我方真实入口回归验证。"
+    },
+    {
+      "path": "src/tools/runtime/adapter/RuntimeCapabilityCatalog.ts",
+      "reviewed": "full",
+      "conclusion": "querySchemas/to* wrappers共享registry view；此次malformed参数投影直接消费统一validator。"
+    }
+  ],
+  "preservedSemantics": [
+    "合法selection null/undefined/all与显式[]/{}禁用语义。",
+    "完整allowlist缺tool键拒绝；稀疏availability缺tool键不增加限制。",
+    "own null/undefined动作值通配，[]禁用；继承tool键不授予完整授权。",
+    "既有排队撤权与availability刷新、scheduler锁释放。",
+    "无V1/V2兼容合同删除，无Core/Main/Wakeflow写入，无业务gate调整。"
+  ],
+  "verification": {
+    "command": "tmp/npm-cache/_npx/52027bd8fc0022aa/node_modules/.bin/node node_modules/vitest/vitest.mjs run test/tool-availability.test.ts",
+    "baseline": {
+      "passed": 11,
+      "failed": 0,
+      "log": "tmp/agent-tools-contract-review-2026-09-21/selection-baseline.log"
+    },
+    "redMalformed": {
+      "passed": 11,
+      "failed": 12,
+      "log": "tmp/agent-tools-contract-review-2026-09-21/selection-malformed-red.log"
+    },
+    "redParametersAndCancellation": {
+      "passed": 23,
+      "failed": 7,
+      "log": "tmp/agent-tools-contract-review-2026-09-21/availability-cancel-red.log"
+    },
+    "green": {
+      "passed": 35,
+      "failed": 0,
+      "log": "tmp/agent-tools-contract-review-2026-09-21/selection-green.log"
+    },
+    "lint": {
+      "command": "node_modules/.bin/biome check src/tools/kernel/toolSelection.ts src/tools/runtime/selection.ts src/tools/runtime/router.ts test/tool-availability.test.ts",
+      "exitCode": 0,
+      "log": "tmp/agent-tools-contract-review-2026-09-21/selection-lint.log"
+    },
+    "diffCheck": {
+      "command": "git diff --check -- src/tools/kernel/toolSelection.ts src/tools/runtime/selection.ts src/tools/runtime/router.ts test/tool-availability.test.ts",
+      "exitCode": 0
+    },
+    "probeBefore": "tmp/agent-tools-contract-review-2026-09-21/selection-probe-before.json",
+    "typecheckAndFullCheck": "由root统一负责，本agent未build或重复广域检查",
+    "noCommitReason": "父任务明确禁止子agent提交，冻结后交root独立审查/全检。"
+  },
+  "selfReview": {
+    "spec": "三个已确认边界均保留真实adapter/native handler入口RED→GREEN；追加首次取消/no-create由对应文件owner实现。只修改授权4文件。",
+    "quality": "字符串枚举规则单源、快照不借用外部数组、无新公共barrel值出口；错误使用既有诊断/状态；循环与锁释放未改。",
+    "remaining": [
+      "SEL-04和无生产消费兼容helpers明确deferred，不计入已修缺陷。"
+    ]
+  },
+  "frozenFiles": [
+    {
+      "path": "src/tools/kernel/toolSelection.ts",
+      "sha256": "e0489b397d5e717c9061404baeb439b642fe2e5e64315f6388304c1713f7bb85"
+    },
+    {
+      "path": "src/tools/runtime/selection.ts",
+      "sha256": "ebb59da5b35b1962b3c477b07c2a23a7ee582d356c6611d8c23d15a07bc212ec"
+    },
+    {
+      "path": "src/tools/runtime/router.ts",
+      "sha256": "8e2a7dcc73e8bd2048fb67781dae707d30d2d751909136543a4626a3c10ecb0d"
+    },
+    {
+      "path": "test/tool-availability.test.ts",
+      "sha256": "5de3e6d5394252f47859662de79a520514f59fb2b2b01c205e5d52fd0ec3914b"
+    }
+  ]
+}

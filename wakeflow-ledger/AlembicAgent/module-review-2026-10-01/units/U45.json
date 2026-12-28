@@ -1,0 +1,364 @@
+{
+  "unitId": "U45",
+  "moduleSummary": "U45 覆盖 src/agent/evaluation 下四个文件：analysisArtifact.ts 是 legacy insight 链（insightGateEvaluator → quality gate → Producer）的生产主路径工件装配器；MiningJudge.ts 与 StrictProductionFixtureEvaluation.ts 是离线评估面（scripts/eval-mining.mjs、eval-judge-calibration.mjs、eval-strict-production.mjs 经 dist 消费），不在宿主生产链上；InvestigatedEmptyReviewer.ts 是宿主 StrictFinalizationRuntime 使用的 Core createInvestigatedEmptyDecisionV1 兼容壳。当前代码最重要的问题在 analysisArtifact：sanitizeAnalysisText 的多行 nudge 块正则因 m 标志下的 `$` 只删首行（探针确认），以及 deriveFindingsFromAnalysisText 的 knownFiles 过滤实际为空操作，使未读文件的文本提及派生成带证据的 findings，把 evidenceScore 从 0 抬到 90（探针确认）。评估面的问题是校准晋级门没有覆盖率下限（探针：70 条中 40 条负例无效裁决仍 promotionEligible=true）、judge 切片拒收生产允许的 `file:N` 单行来源、冻结 fixture runtime 不拒绝真实 provider 导致负例 fixture 空洞通过。其余为可观测性/仓库规则、死代码和重复实现。四个文件相关测试（mining-eval-harness、analysis-quality-gates、evidence-collector-fidelity，共 85 条）当前全部通过。",
+  "files": [
+    {
+      "path": "src/agent/evaluation/InvestigatedEmptyReviewer.ts",
+      "readCompletely": true,
+      "lines": 44,
+      "responsibility": "给 investigated-empty 终态裁决保留一个 class 入口：把完整输入原样交给 Core 的 createInvestigatedEmptyDecisionV1，并再导出 Core 的决定类型。它不负责任何裁决逻辑、身份记录或持久化；构造参数 identity 只做形状校验，不参与 authority。",
+      "interface": [
+        {
+          "name": "InvestigatedEmptyReviewInputV1",
+          "kind": "interface",
+          "contract": "字段与 Core createInvestigatedEmptyDecisionV1 的入参一一对应：sourceRevisionVectorHash、finalExpandedScheduleHash、currentAnalysisFixpointHash、expectedObligationIds、executionReceipts（FactQueryExecutionReceiptV1[]）、dispositionReview（KnowledgeDispositionReviewV1）、evidenceEntryIds。本地复制一份结构，没有直接引用 Core 的参数类型。"
+        },
+        {
+          "name": "InvestigatedEmptyDecisionV1",
+          "kind": "type",
+          "contract": "Core InvestigatedEmptyDecisionV1 的别名（verdict 为 pass 或 unknown，带 reasonCode 和 decisionHash）。"
+        },
+        {
+          "name": "InvestigatedEmptyReviewer",
+          "kind": "class",
+          "contract": "constructor(options?: { identity?: ReviewerIdentityV1 })：identity 中任何值不是非空字符串时抛 Error('STRICT_EMPTY_REVIEW_COMPATIBILITY_IDENTITY_INVALID')，除此之外丢弃 identity。review(input) 同步调用 Core：哈希非法或 receipt/review 被篡改时 Core 抛 Error；分母不完整时返回 verdict='unknown' 的 receipt。没有取消、超时或部分结果语义。"
+        }
+      ],
+      "consumers": [
+        "../Alembic/lib/recipe-pipeline/generate/strict/StrictFinalizationRuntime.ts（buildStrictCandidateCoverage 每次运行构造一个 reviewer，传入 reviewerIdentity，用它给每个 cell 做 investigated-empty 裁决）",
+        "src/evaluation.ts（公开 facade 再导出 class 与两个类型）",
+        "src/agent/evaluation/index.ts（内部 barrel 再导出）",
+        "scripts/eval-strict-production.mjs（通过 dist 构造并调用 review）",
+        "scripts/fixtures/strict-public-connected-probe.mjs、test/fixtures/public-strict-consumer/strict-facades.ts（公开面探针）"
+      ],
+      "dependencies": [
+        "@alembic/core/production（createInvestigatedEmptyDecisionV1 及类型）",
+        "./IndependentValueReviewer.js（ReviewerIdentityV1 类型）"
+      ],
+      "failureHandling": "全部委托 Core：输入篡改直接抛错，分母不完整返回带 reasonCode 的 unknown receipt；本文件只在构造时对 identity 形状抛错。没有日志，也不需要（纯函数转发）。",
+      "testCoverage": "test/strict-production-chain.test.ts 约第 1040-1087 行覆盖完整分母 pass 与空分母 EMPTY_DENOMINATOR_REQUIRED；test/contract-surface.test.ts 断言公开 class 形状。缺口：identity 校验抛错分支没有测试；不完整分母的其它 reasonCode（INCOMPLETE、NONTERMINAL、REVIEW_INVALID）只在 Core 侧测试。",
+      "layerFit": "放在 agent/evaluation 合适，作为公开 facade 的兼容入口；但它实质是 Core 函数的一层转发，宿主本可直接引用 @alembic/core/production。去留取决于待决事项②（公开面收窄）和⑤（严格契约库归属）。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/evaluation/MiningJudge.ts",
+      "readCompletely": true,
+      "lines": 422,
+      "responsibility": "离线 mining 评估用的独立 judge：按候选声明的 reasoning.sources 从项目里重新切源码片段、构建反驳优先的四轴提示、严格解析模型裁决、机械校验引用是否落在切片内、计算 judge 与人工标注的校准统计（一致率、kappa、负例召回、过度泛化自偏），并生成和校验冻结的 judge 模型装载回执。它不调用模型（chat 由调用方注入），也不在宿主生产链上。",
+      "interface": [
+        {
+          "name": "MiningJudgeEvidenceSliceV1 / MiningJudgeVerdictV1 / JudgeCalibrationRecordV1 / FrozenJudgeModelLoadReceiptInputV1 / FrozenJudgeModelLoadReceiptV1",
+          "kind": "interface",
+          "contract": "切片（file、start、end、带行号前缀的 body）、四轴裁决（可带 invalidCitation: true）、校准记录（humanDecision、judgeVerdict 或 null、overgeneralized）、装载回执的输入与冻结输出（带 sha256: 前缀的 receiptHash）。"
+        },
+        {
+          "name": "sliceEvidenceForJudge",
+          "kind": "function",
+          "contract": "(candidate: unknown, projectRoot, {maxSlices=6, maxLines=60}) → MiningJudgeEvidenceSliceV1[]。只接受 `file:start-end` 形式的相对路径，经 resolveProjectPath 限定在根内读取；格式不符、越界、读取失败（Error）都静默跳过；非 Error 的抛出物会转成 Error('MINING_JUDGE_EVIDENCE_READ_FAILED')。参数非法时返回 []。同步读盘，没有取消。"
+        },
+        {
+          "name": "buildJudgePrompt",
+          "kind": "function",
+          "contract": "(candidate, slices) → string。确定性提示；正文截断到 2400 字符；没有切片时写明“证据不足”。"
+        },
+        {
+          "name": "parseJudgeVerdict",
+          "kind": "function",
+          "contract": "(text: unknown) → MiningJudgeVerdictV1 | null。贪婪提取第一个 `{` 到最后一个 `}` 之间的 JSON；字段缺失或类型不对、uphold 与四轴矛盾、JSON 解析失败都返回 null，不抛错。"
+        },
+        {
+          "name": "verifyJudgeCitations",
+          "kind": "function",
+          "contract": "(verdict, slices) → boolean。每条 citedLines（`file:N` 或 `file:a-b`）都必须完整落在某个同名切片区间内；没有引用时返回 false。"
+        },
+        {
+          "name": "judgeCandidate",
+          "kind": "async function",
+          "contract": "({candidate, projectRoot, chat}) → Promise<MiningJudgeVerdictV1 | null>。切片 → 提示 → chat → 解析；解析失败返回 null；引用不通过时返回冻结的 {…, invalidCitation: true}。chat 抛出的错误原样向上抛；没有超时或 AbortSignal。"
+        },
+        {
+          "name": "computeJudgeCalibration",
+          "kind": "function",
+          "contract": "(records, {promotionFloor=0.8, kappaFloor=0.6, negativeRecallFloor=0.6, minNegatives=5}) → 冻结统计对象。null 和 invalidCitation 记录不计入任何分母；promotionEligible 要求 judged≥30、一致率、kappa、负例数与负例召回都达标且没有自偏信号。humanDecision 不做运行时校验。"
+        },
+        {
+          "name": "createFrozenJudgeModelLoadReceiptV1",
+          "kind": "function",
+          "contract": "校验 provider/model 非空、temperature 有限、maxTokens 为正整数、实现哈希为 64 位小写 hex；explicit 模式要求请求与解析成对且一致；producer-reuse/fixture 模式要求请求与解析一致；auto-detected 不做一致性检查。返回带 receiptHash 的冻结回执，违规时抛 Error(code)。"
+        },
+        {
+          "name": "assertFrozenJudgeModelLoadReceiptV1",
+          "kind": "function",
+          "contract": "重建回执比对 receiptHash，再比对当前解析出的 provider/model；不一致时抛 JUDGE_MODEL_RECEIPT_* 或 JUDGE_MODEL_SELECTION_DRIFT。"
+        }
+      ],
+      "consumers": [
+        "scripts/eval-mining.mjs（通过 dist：judgeCandidate 给每个候选打裁决，create/assertFrozenJudgeModelLoadReceiptV1 冻结 judge 身份）",
+        "scripts/eval-judge-calibration.mjs（通过 dist：judgeCandidate 加 computeJudgeCalibration 判断能否晋级）",
+        "src/agent/evaluation/IndependentValueReviewer.ts（再导出 computeJudgeCalibration 与 JudgeCalibrationRecordV1）",
+        "scripts/eval-strict-production.mjs（经 IndependentValueReviewer 用 computeJudgeCalibration 处理合成校准样本）",
+        "宿主 ../Alembic/lib 与 ../Alembic/bin：无引用（config/agent-public-api-boundary.json 把该子路径列为禁止的消费者路径）"
+      ],
+      "dependencies": [
+        "node:crypto、node:fs、node:path",
+        "src/shared/projectPath.ts（resolveProjectPath，根内与 symlink 限定）"
+      ],
+      "failureHandling": "选择失败关闭：切片读不到就不给切片，judge 因此倾向 reject；解析不了返回 null；引用越界标记 invalidCitation；回执违规抛编码错误。但切片跳过和解析失败都没有日志或诊断原因，调用方只能看到 judge=n/a 或 reject，无法区分“证据确实不支持”与“来源格式/路径读不到”。没有取消或超时，交给注入的 chat 处理。",
+      "testCoverage": "test/mining-eval-harness.test.ts 约第 186-453 行：切片、不完整/矛盾裁决、parse、引用区间校验、invalidCitation、校准三个场景（自偏、类别不均衡、全正样本退化）、装载回执 explicit 不匹配、脚本走 dist 模块；test/strict-production-chain.test.ts 约第 1089 行覆盖校准晋级。缺口：`file:N` 单行来源、切片越界/读取失败、校准里大量 null/invalidCitation 的覆盖率场景、非法 humanDecision 标签、producer-reuse/fixture 不匹配分支、assert 的 hash 篡改与漂移分支都没有测试。",
+      "layerFit": "代码只依赖 shared，分层合法；但它是纯离线评估工具，不属于 Agent 运行时。它放在 src/agent/evaluation 并随包构建，只因为脚本从 dist 导入。更合适的位置是评估子目录或 scripts 侧库，取决于待决事项②（公开面/包内容收窄）。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/evaluation/StrictProductionFixtureEvaluation.ts",
+      "readCompletely": true,
+      "lines": 382,
+      "responsibility": "离线严格生产评估的冻结 fixture 运行时：读取 golden 中声明的源文件并核对 sha256，按源码标记判定预期处置（single-file-value 或 three-file-generic），构造严格分析上下文/epoch/expansion port 和一个冻结 StrictProductionRuntimePortV1（analyst/producer 门只接受冻结 provider 的回复），并提供不联网的 FrozenStrictProductionEvaluationProviderV1（同时扮演 analyst、producer 和 judge）。它不调用真实模型，不写持久化。",
+      "interface": [
+        {
+          "name": "StrictProductionSourceFixtureFileV1 / StrictProductionSourceFixtureV1 / LoadedStrictProductionSourceV1 / StrictProductionEvaluationCandidateV1",
+          "kind": "interface",
+          "contract": "golden 中 fixture 的声明形状（源文件 path、originRelativePath、sha256、预期处置）、加载后的源文件（带 lineCount 和 content）、冻结候选的形状。"
+        },
+        {
+          "name": "FrozenStrictProductionEvaluationProviderV1",
+          "kind": "class",
+          "contract": "name='frozen-fixture'，model='strict-production-fixture-v1'；networkRequestCount 和 apiKeyReadCount 恒为 0；requestCount 计数。chatWithTools(prompt) 按提示里的文本标记分流：judge 提示返回四轴 JSON（提示里没有切片头时抛 FROZEN_JUDGE_SOURCE_SLICE_REQUIRED），其它提示返回 FrozenStrictStageReplyV1 JSON。忽略第二个参数（options）。"
+        },
+        {
+          "name": "createStrictProductionSourceFixtureRuntimeV1",
+          "kind": "function",
+          "contract": "({fixture, projectRoot, provider: FrozenStrictProductionEvaluationProviderV1}) → 冻结的 {runtimePort, loadedSources, sourceRevisionVectorHash, providerIdentity, capturedCandidates（可变数组）, expectedCandidateCount}。哈希不符、文件数与处置不符、标记推断出的处置与预期不符时同步抛编码错误；文件缺失时抛 fs 的 ENOENT。runtimePort 的 validateAnalystResult/reviewProducerResult 遇到非冻结回复会抛错（JSON.parse 的 SyntaxError 没有编码）。"
+        }
+      ],
+      "consumers": [
+        "scripts/eval-mining.mjs（通过 dist：fixture 带 expectedDisposition 时构造 runtime，把 runtimePort 注入 strategyContext.strictProduction，并把 capturedCandidates 计入候选；--provider/--judge-provider frozen-fixture 时实例化冻结 provider）",
+        "scripts/eval-judge-calibration.mjs（--judge-provider frozen-fixture 时用冻结 provider 当 judge）",
+        "宿主 ../Alembic/lib 与 ../Alembic/bin：无引用（boundary 配置把该子路径列为禁止的消费者路径）"
+      ],
+      "dependencies": [
+        "node:crypto、node:fs、node:path",
+        "../production/StrictProductionPipeline.js（createStrictAnalysisContextProjectionV1、EpochSnapshot、ExpansionPort、GateOutcome）",
+        "../production/StrictProductionStages.js（StrictProductionRuntimePortV1 类型）",
+        "../runtime/AgentRuntimeTypes.js（LLMResult 类型）"
+      ],
+      "failureHandling": "构造阶段对哈希、文件数、处置标记失败关闭并抛编码错误；运行时门在回复不是冻结格式时抛错，再由 StrictProductionStages.invokeStrictAnalysisGate 的 catch 转成 action='reject'。没有日志；没有取消/超时（全同步）。capturedCandidates 每次 reviewProducerResult 通过都会追加，没有去重。",
+      "testCoverage": "test/mining-eval-harness.test.ts 约第 455-510 行：冻结 provider 走完 analyst/producer、捕获 1 个候选、哈希篡改抛 STRICT_FIXTURE_SOURCE_HASH_MISMATCH。缺口：three-file-generic 路径、处置/文件数不匹配、非冻结回复、judge 回复分支、经 PipelineStrategy/invokeStrictAnalysisGate 的连通路径（scripts/eval-strict-production.mjs 自己有一份加载实现，不调用本文件）都没有直接测试。",
+      "layerFit": "通过类型依赖 production 与 runtime 层，属于 agent 内部，分层合法；但它是测试/评估用的 fixture harness，打包进运行时 dist 只为了让脚本导入。归属取决于待决事项②。而且 scripts/eval-strict-production.mjs 第 885 行起另有一份 loadSourceFixture 加载/哈希实现，与本文件重复。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/evaluation/analysisArtifact.ts",
+      "readCompletely": true,
+      "lines": 459,
+      "responsibility": "legacy insight 链的分析工件装配器：清理 Analyst 回复里泄漏的系统 nudge 文本，从工具调用中归纳 referencedFiles（含文本提及）、groundedFiles（只算真实读到的片段）、searchQueries 和 classesExplored，构建 V1 AnalysisReport 或 V2 AnalysisArtifact（evidenceMap、explorationLog、negativeSignals、graphEvidence、findings、qualityReport）；有 projectRoot 时从磁盘按根内限定补读 findings 锚点片段。严格冷启动分支只转交 Core 的 strictAnalysisContext 投影。它不负责门的阈值判断（qualityGates）、证据采集细节（EvidenceCollector）或 Producer 渲染。",
+      "interface": [
+        {
+          "name": "AnalystResult / ProjectGraphLike / ActiveContextLike",
+          "kind": "interface",
+          "contract": "Analyst 返回值（reply、toolCalls、tokenUsage、reasoningQuality）；最小图谱接口（getClassInfo/getProtocolInfo）；最小 ActiveContext（distill() 返回 keyFindings、toolCallSummary 和可选的 strictAnalysisContext）。"
+        },
+        {
+          "name": "sanitizeAnalysisText",
+          "kind": "function",
+          "contract": "(text: string) → string。用约 30 条正则顺序删除 nudge/轮次/计划/反思等系统提示残留，把 3 个以上的连续换行压成 2 个后 trim；空输入返回 ''。不抛错。"
+        },
+        {
+          "name": "buildAnalysisReport",
+          "kind": "function",
+          "contract": "(analystResult, dimensionId, projectGraph=null) → V1 报告 {analysisText, referencedFiles, groundedFiles, searchQueries, classesExplored, dimensionId, metadata}。只把 ok 的工具观察计入；不读盘。"
+        },
+        {
+          "name": "buildAnalysisArtifact",
+          "kind": "function",
+          "contract": "(analystResult, dimensionId, projectGraph=null, activeContext=null, {projectRoot?, strictColdStart?}) → V2 工件。strictColdStart=true 时忽略 reply/toolCalls/记忆 findings，缺少 strictAnalysisContext 就抛 Error('STRICT_ANALYSIS_CONTEXT_REQUIRED')。legacy 路径在记忆 findings 为空时从 markdown 小节派生最多 5 条 findings；有 projectRoot 时同步读盘补齐锚点（读失败静默返回 null）。没有取消/超时。"
+        }
+      ],
+      "consumers": [
+        "src/agent/evaluation/gateEvaluators.ts（insightGateEvaluator：有 activeContext 时走 buildAnalysisArtifact 并传 projectRoot，否则走 buildAnalysisReport；结果进入 analysisQualityGate、applyDepthRetryGate、applyModuleCoverageGate，以及 sharedState._analystGraphEvidence/_analystGroundedRanges）",
+        "src/agent/evaluation/stageBuilders.ts 与 src/agent/profiles/presets/insightPreset.ts（经 insightGateEvaluator 作为 quality_gate 的 evaluator）",
+        "src/agent/prompts/index.ts（公开 prompts facade 再导出 buildAnalysisArtifact、buildAnalysisReport、sanitizeAnalysisText 及类型）",
+        "src/agent/evaluation/index.ts（内部 barrel）",
+        "宿主 ../Alembic/lib 与 ../Alembic/bin：不直接引用（经 Agent 内部 pipeline 间接触达）"
+      ],
+      "dependencies": [
+        "@alembic/core/logging（Logger）",
+        "#shared/observers.js（observeSafely）、#shared/projectPath.js（resolveProjectPath）",
+        "../evidence/EvidenceCollector.js（采集、groundFindingRefs、SnippetRangeReader）",
+        "../production/StrictProductionPipeline.js（StrictAnalysisContextProjectionV1 类型）",
+        "../utils/toolOutcomes.js（readToolObservation、successfulReadPaths）",
+        "./qualityGates.js（buildQualityScores、NormalizedFinding）"
+      ],
+      "failureHandling": "工具失败、outline 和截断结果不会变成接地事实；锚点补读对越界、绝对路径、缺失文件和任何异常都返回 null，静默跳过（catch 没有 err 参数，也不记录原因），只有一条汇总计数日志。严格分支缺少 context 时抛错。没有取消/超时。",
+      "testCoverage": "test/analysis-quality-gates.test.ts（提及与接地分离、批量读取只接地成功成员、模块覆盖门不吃提及路径、outline/失败读不接地）；test/evidence-collector-fidelity.test.ts（根外 symlink 不接地、projectRoot 补齐窗口外锚点的端到端）；test/strict-production-chain.test.ts 约第 289-309 行（strictColdStart 不派生、不读盘）；test/evidence-recording-phase-chain.test.ts。缺口：sanitizeAnalysisText 没有任何测试（多行 nudge 块只删首行的缺陷因此没被发现）；deriveFindingsFromAnalysisText 的过滤语义和它对 evidenceScore 的影响没有测试；graph 分支 referencedFiles 与 searchQueries 没有断言。",
+      "layerFit": "放在 agent/evaluation 合适（只依赖 agent 内部和 shared）。但 sanitizeAnalysisText 与 NudgeGenerator/PlanTracker 生成的文本强耦合，规则散落在两处；严格冷启动分支在生产中没有调用方（只有测试会传 strictColdStart），属于 legacy 与 strict 两条链的交界，归属取决于待决事项④。",
+      "verdict": "needs-fix"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U45-F1",
+      "file": "src/agent/evaluation/analysisArtifact.ts",
+      "line": 86,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "sanitizeAnalysisText 的多行 nudge 块正则在 m 标志下只删除首行，结尾的计划小节完全不删",
+      "evidence": "第 86 行 `/📊\\s*中期反思\\s*\\([^)]*\\):?\\s*\\n(?:[\\s\\S]*?(?=\\n#{1,3}\\s(?!探索计划|第\\s*\\d)|\\n(?=📊)|$))/gm`，第 87、88、90 行同样以 `|$))/gm` 结尾。在 m 标志下 `$` 匹配任意行尾，惰性的 `[\\s\\S]*?` 在第一个行尾就停下，所以只吃掉块的第一行。第 80 行 `/^#{1,3}\\s*(?:计划偏差分析|最终总结阶段|执行计划|下一步计划|分析计划)\\s*\\n[\\s\\S]*?(?=\\n#{1,3}\\s|\\n\\n(?=[^#\\s-]))/gm` 没有文本结尾的分支，位于结尾的小节不会被删除。",
+      "failureScenario": "NudgeGenerator.ts:359/364 产生“📊 中期反思 (第 N/M 轮…):”和“你最近的思考方向:\\n 1. …”这类多行块，Analyst 在最终回复里回显后：探针输入 '📊 中期反思 (第 8 轮):\\n反思行1\\n反思行2\\n反思行3' 清理后剩下 '反思行2\\n反思行3'；'你最近的思考方向:\\n- 方向1\\n- 方向2\\n- 方向3' 剩下 '- 方向2\\n- 方向3'；'### 探索计划\\n1. 步骤1\\n2. 步骤2\\n3. 步骤3' 剩下 '2. 步骤2\\n3. 步骤3'；结尾的 '## 执行计划\\n- 读 x\\n- 读 y' 原样保留。这些残留进入 artifact.analysisText，被交给 Producer（文件头注释说明的正是要防止这种干扰），参与 coherence 评分；计划行里出现的文件名还会被 extractFileRefs 计入 referencedFiles，并可能被派生成 findings（见 F2）。",
+      "suggestedFix": "把这几条块正则的终止条件从 `$`（m 模式）改成真正的文本结尾 `(?![\\s\\S])`（或去掉这几条的 m 标志，并用 `(?:^|\\n)` 锚定块头），第 80 行补上 `|(?![\\s\\S])` 分支；同时为 sanitizeAnalysisText 增加以 NudgeGenerator/PlanTracker 实际输出为样本的测试。会改变 analysisText 的内容（宿主可见的 artifact 文本更干净），但不改变公开导出的名称或签名。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U45-F2",
+      "file": "src/agent/evaluation/analysisArtifact.ts",
+      "line": 154,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "派生 findings 的 knownFiles 过滤是空操作，未读文件的文本提及被当成带证据的发现，抬高 evidenceScore",
+      "evidence": "第 154-156 行 `extractFileRefs(section.body).filter((ref) => knownFiles.size === 0 || knownFiles.has(ref))`，其中 knownFiles 来自第 379-381 行的 `baseReport.referencedFiles`，而第 258-261 行已经把 `extractFileRefs(text)`（同一段 analysisText）全部加进 referencedFiles，所以小节正文中出现的任何文件名都必然“已知”。第 378 行注释称“evidenceMap keys 在此场景与其同源”，但 groundedFiles 和 evidenceMap 都没有参与过滤。",
+      "failureScenario": "legacy insight 维度里 ActiveContext 没有记下 keyFindings（Analyst 没调用 note_finding），且回复是 markdown 小节加文件名、实际一次都没读：探针 reply='## 认证流程\\n逻辑在 src/ghost/auth.ts…## 缓存策略\\n见 src/ghost/cache.ts\\n## 路由\\nsrc/ghost/router.ts'，toolCalls=[] → 派生出 3 条 findings，evidence 就是这些从未读过的路径，groundedFiles=[]，evidenceScore=90（同样的文字去掉标题后为 0），totalScore 从 2 升到 37。只要再有少量真实读取，analysis 类维度（阈值 45）就可能因为虚构文件提及而通过质量门；这与 R07 已建立的“提及不等于接地”原则相矛盾。",
+      "suggestedFix": "派生时用接地集合过滤：把 `[...new Set(baseReport.groundedFiles)]`（或合并 collector.build().evidenceMap 中有片段的 key）传给 deriveFindingsFromAnalysisText，并删掉 `knownFiles.size === 0` 时全部放行的分支（没有接地文件就不派生）；同时修正第 378 行注释，并补一条“只有提及、没有读取时不得派生 findings”的测试。会改变 legacy 质量门的打分（宿主可见的门结果可能从 pass 变成 retry/degrade），不改变公开导出签名。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U45-F3",
+      "file": "src/agent/evaluation/MiningJudge.ts",
+      "line": 256,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "judge 校准的晋级门不看覆盖率：无效或无法解析的裁决被整体剔除，选择性失败的 judge 也能晋级",
+      "evidence": "第 256-260 行 `const judged = records.filter((record) => record.judgeVerdict?.verdict && !record.judgeVerdict.invalidCitation)`，之后所有分母（agreementRate、kappa、negativeSubset）都只基于 judged；第 291-301 行 promotionEligible 只要求 `judged.length >= 30` 和各比例达标，没有 judged/total 的下限，也没有要求 invalid/null 在负例中的比例。",
+      "failureScenario": "scripts/eval-judge-calibration.mjs 第 138 行对全部样本调用 computeJudgeCalibration。探针：25 条 uphold/uphold、5 条 reject/reject，再加 30 条人工 reject 但 judge 返回 null（解析失败），以及 10 条人工 reject 但 judge 引用越界（invalidCitation）。结果 total=70、judged=30、negativeSubset={total:5, caught:5, recall:1}、promotionEligible=true。也就是说，一个在 40 个负例中有 40 个给不出有效裁决的 judge 被判定为“可晋级”，脚本会打印 ✅ PROMOTION ELIGIBLE。",
+      "suggestedFix": "在 computeJudgeCalibration 中增加覆盖率字段与门限，例如 `coverage = judged/total`、`negativeCoverage = 有效负例/人工负例总数`，并让 promotionEligible 额外要求 coverage ≥ 0.9 且 negativeCoverage ≥ 0.9（可通过 options 配置）；把 invalid/null 的数量写进输出，方便报告展示。只影响离线评估脚本与 IndependentValueReviewer 的再导出（返回对象新增字段，promotionEligible 更严格），不涉及宿主生产代码。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U45-F4",
+      "file": "src/agent/evaluation/MiningJudge.ts",
+      "line": 80,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "judge 切片只接受 file:start-end，生产允许的 file:N 单行来源被静默丢弃",
+      "evidence": "第 80 行 `const match = /^(.+?):(\\d+)-(\\d+)$/u.exec(source.trim());`，不匹配就 `continue`。生产侧解析同一字段时允许范围缺省：src/tools/runtime/handlers/knowledge/sources.ts:32 `/^(.+?):(\\d+)(?:-(\\d+))?$/`，recipeProductionAdapter.ts:83 同样；sources.ts:91 的 normalizeRef 对已带 `:\\d+` 的单行引用原样保留。本文件第 212 行的 verifyJudgeCitations 也接受 `file:N`。",
+      "failureScenario": "eval:mining 里真实管线提交的候选 reasoning.sources=['src/a.ts:42']（生产校验允许）→ sliceEvidenceForJudge 返回空 → 提示中写“(no readable slices — treat as insufficient evidence)” → judge 依规则判 reject 或 not_entailed → precision(judge) 被系统性压低；在 eval-judge-calibration 中，人工 uphold 的样本会被记成 judge 的错误判断，降低一致率/kappa，导致校准结论错误。探针：sources ['package.json:3','package.json:1-2'] 只切出 package.json 1-2 一个片段。",
+      "suggestedFix": "把正则改成 `/^(.+?):(\\d+)(?:-(\\d+))?$/u`，缺少 end 时取 start（与生产解析和 verifyJudgeCitations 保持一致）；补一条单行来源的测试。只影响离线评估结果，不改变导出签名，也不影响宿主。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U45-F5",
+      "file": "src/agent/evaluation/StrictProductionFixtureEvaluation.ts",
+      "line": 89,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "冻结 fixture runtime 不拒绝真实 provider：真实模型运行严格 golden 时门以未编码的 SyntaxError 拒绝，负例 fixture 空洞通过",
+      "evidence": "第 89-93 行签名把 provider 声明为 `FrozenStrictProductionEvaluationProviderV1`，但运行时不检查；scripts/eval-mining.mjs 第 253-259 行对任何 provider（包括 createProvider/autoDetectProvider 得到的真实 provider）都会调用本函数。第 318-332 行 assertFrozenStageReply 直接 `JSON.parse(reply) as {...}`，没有 try/catch，也没有错误码。",
+      "failureScenario": "`npm run eval:mining -- --golden test/fixtures/strict-production/golden.json --provider deepseek`：runtimePort 被注入 strictProduction，真实 Analyst 回复不是 FrozenStrictStageReplyV1 JSON → JSON.parse 抛 SyntaxError → invokeStrictAnalysisGate（StrictProductionStages.ts:224-229）把它转成 action='reject'，reason 为“Unexpected token …” → 没有 Producer、没有候选。结果单文件正例 fixture 失败；三文件负例 fixture 的 candidateCount=0，在 report.evaluationReceipts.negativeResults 中记为 passed:true，而 providerIdentity 显示的是 deepseek，看起来像真实模型通过了负例。",
+      "suggestedFix": "在 createStrictProductionSourceFixtureRuntimeV1 开头断言 `input.provider instanceof FrozenStrictProductionEvaluationProviderV1`，否则抛 Error('STRICT_FIXTURE_PROVIDER_NOT_FROZEN')，同时在 eval-mining.mjs 中对带 expectedDisposition 的 fixture 要求 --provider frozen-fixture（脚本属于本仓库，可一并修改）；assertFrozenStageReply 中的 JSON.parse 包进 try/catch (err: unknown)，转成 `STRICT_FIXTURE_${PHASE}_REPLY_INVALID`。只影响离线评估入口，不改变公开导出名称（该子路径已列为禁止消费路径）。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U45-F6",
+      "file": "src/agent/evaluation/analysisArtifact.ts",
+      "line": 307,
+      "severity": "low",
+      "category": "observability",
+      "title": "锚点补读的读盘端口用无参 catch 静默吞掉所有异常，包括根外访问拒绝",
+      "evidence": "第 307-310 行 `} catch {\\n      // 只读补齐失败静默跳过：证据缺失优于错误证据。\\n      return null;\\n    }`。resolveProjectPath（src/shared/projectPath.ts）在 symlink 逃逸时抛 'Access denied: path is outside project root'，文件缺失时抛 ENOENT（allowMissing=false），因此第 297 行的 existsSync 检查基本到不了，所有失败都走这个 catch。第 398-404 行只记录补齐前后的片段数量，没有失败原因。",
+      "failureScenario": "Analyst 的 finding 锚点指向 symlink 逃逸路径、拼错的路径或超出行数的行号时，补齐失败都没有原因记录；第 396-397 行注释所说的“anchored>0 且 grounded=0 → 锚点路径解析失败”无法进一步定位是越界、缺失还是 symlink 被拒，安全拒绝也不留痕迹。同时违反仓库规则“catch 用 catch (err: unknown) + 类型守卫，跳过/降级必须有日志或诊断”。",
+      "suggestedFix": "改为 `catch (err: unknown)`，按类型守卫区分 ENOENT 与 Access denied/其它错误，按原因累计计数（例如 rejectedOutsideRoot、missing、outOfRange），并把这些计数并入第 398-404 行已有的 `[AnalysisArtifact] anchor grounding` 日志，或在 artifact.metadata 中增加计数字段。返回值语义保持 null，不改变公开签名；如果新增 metadata 字段，属于宿主可见的增量。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U45-F7",
+      "file": "src/agent/evaluation/MiningJudge.ts",
+      "line": 110,
+      "severity": "low",
+      "category": "observability",
+      "title": "judge 切片跳过和裁决解析失败没有任何诊断，空 catch 违反仓库规则",
+      "evidence": "第 76-96 行格式不符或越界的来源直接 `continue`；第 110-115 行 `catch (err: unknown) { if (!(err instanceof Error)) { throw new Error('MINING_JUDGE_EVIDENCE_READ_FAILED'); } }`，Error 被静默吞掉，非 Error 被转换时丢失原始 cause；第 199-201 行 `} catch {\\n    return null;\\n  }` 没有参数，也没有原因。",
+      "failureScenario": "离线评估中某个候选的来源全部读不到（路径改名、symlink 被拒、行号越界、单行格式），judge 收到“no readable slices”后给出 reject；报告中这条记录与“证据确实不支持”的 reject 无法区分。parse 失败时脚本只打印 judge=n/a，看不到是 JSON 截断、字段缺失还是 uphold 与四轴矛盾，校准结论难以复核。",
+      "suggestedFix": "让 sliceEvidenceForJudge 额外返回（或通过可选 onSkip 回调上报）每个跳过来源的原因码（FORMAT、ABSOLUTE、OUT_OF_RANGE、READ_DENIED、READ_FAILED）；judgeCandidate 把 skippedSources 附加到返回值（null 时通过 onDiagnostic 回调）；parseJudgeVerdict 改为 `catch (err: unknown)`，并通过可选诊断返回失败原因。新增可选字段或回调，不破坏现有调用方；只影响离线评估。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U45-F8",
+      "file": "src/agent/evaluation/MiningJudge.ts",
+      "line": 261,
+      "severity": "low",
+      "category": "correctness",
+      "title": "computeJudgeCalibration 不校验 humanDecision 标签，拼错或缺失的标签被静默当成负例",
+      "evidence": "第 261 行 `const humanKeep = (record: JudgeCalibrationRecordV1) => record.humanDecision === 'uphold';`，没有对 'uphold'|'narrow'|'trivial'|'reject' 做运行时校验；scripts/eval-judge-calibration.mjs 第 125 行传入 `String(sample.humanDecision ?? '')`，缺失时为空字符串。",
+      "failureScenario": "人工标注导出文件里有 5 条写成 'upheld'（或字段缺失）的样本，judge 都判 uphold：探针显示这 5 条被计为负例且全部漏判，negativeSubset={total:5, caught:0, recall:0}，kappa=0，一致率 0.83。一个合格的 judge 因为标注脏数据被判为不可晋级，反过来也可能把正例错计成负例而虚增负例数量以满足 minNegatives。",
+      "suggestedFix": "在 computeJudgeCalibration 开头校验每条 humanDecision 是否属于四个合法值，不合法时抛 Error('JUDGE_CALIBRATION_HUMAN_DECISION_INVALID')，或单独计入 invalidLabels 并让 promotionEligible=false。只影响离线校准脚本与 IndependentValueReviewer 的再导出。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U45-F9",
+      "file": "src/agent/evaluation/analysisArtifact.ts",
+      "line": 343,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "buildAnalysisArtifact 的 strictColdStart 分支和 strictAnalysisContext 透传没有生产调用方",
+      "evidence": "第 343 行 `opts: { projectRoot?: string; strictColdStart?: boolean } = {}`，第 346、350、358-363、377、388 行都按 strictColdStart 分支；第 453 行 `...(strictAnalysisContext ? { strictAnalysisContext } : {})`。唯一调用方 gateEvaluators.ts 第 133-136 行只传 projectRoot；ActiveContext.bindStrictAnalysisContext 在 src 和 ../Alembic/lib 中没有生产调用者（只有 fromJSON 恢复和测试 strict-production-chain.test.ts:291-302）；严格链经 StrictProductionStages.invokeStrictAnalysisGate 走自己的门，不经过 insightGateEvaluator。",
+      "failureScenario": "目前没有错误结果，但这个分支给人一种“严格冷启动会通过 legacy 工件装配”的错觉。将来有人把严格 context 绑到 ActiveContext 却忘了传 strictColdStart 时，第 453 行会把严格投影和 legacy 派生 findings、补读片段混进同一个工件，形成两套证据并存的状态，与文件头“legacy 工具记录不生成第二份严格证据”的承诺相反。",
+      "suggestedFix": "取决于待决事项④（legacy insight 链与 strict 链收敛）：如果严格链确定不再经过 legacy 工件，就删除 strictColdStart 选项和 strictAnalysisContext 透传，并把 strict-production-chain.test.ts 中对应用例改为断言严格链不调用 buildAnalysisArtifact；如果保留，就把“存在 strictAnalysisContext 但未传 strictColdStart”改为抛错。删除选项会改变公开函数 buildAnalysisArtifact 的参数类型（prompts facade），属于 public-api 变更。",
+      "confidence": "medium",
+      "scope": "public-api"
+    },
+    {
+      "id": "U45-F10",
+      "file": "src/agent/evaluation/InvestigatedEmptyReviewer.ts",
+      "line": 30,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "InvestigatedEmptyReviewer 校验后丢弃 identity，宿主传入的 reviewerIdentity 不会进入裁决或回执",
+      "evidence": "第 30-39 行构造函数只在 identity 形状非法时抛错，之后不保存；第 41-43 行 `review(input) { return createInvestigatedEmptyDecisionV1(input); }`。宿主 ../Alembic/lib/recipe-pipeline/generate/strict/StrictFinalizationRuntime.ts:1804 `new InvestigatedEmptyReviewer({ identity: input.reviewerIdentity })`。",
+      "failureScenario": "宿主维护者看到 reviewerIdentity 被传给 reviewer，会以为 investigated-empty 决定记录了评审身份；实际上 Core 决定（decisionHash）不含该 identity。如果运行间 reviewerIdentity 改变（换 reviewer 模型），决定哈希不变，审计时无法从这份回执看出是谁评审的。注释（第 25-28 行）已说明 authority 来自 Core receipt 内的 actor identity，所以这是名称和参数带来的误导，而不是安全漏洞。",
+      "suggestedFix": "取决于待决事项②（公开面收窄）与⑤（严格契约库归属）：在决定之前，至少给 constructor 参数加 @deprecated JSDoc，说明它不参与 authority；收窄时让宿主直接调用 @alembic/core/production 的 createInvestigatedEmptyDecisionV1，并移除这个 class（public-api 变更，需要宿主同步修改 StrictFinalizationRuntime.ts，属于 cross-repo）。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U45-F11",
+      "file": "src/agent/evaluation/StrictProductionFixtureEvaluation.ts",
+      "line": 361,
+      "severity": "low",
+      "category": "duplication",
+      "title": "规范哈希 hashCanonical/sortCanonical 在本单元两个文件里各实现一份，前缀与 undefined 处理不一致",
+      "evidence": "StrictProductionFixtureEvaluation.ts 第 361-382 行 `hashCanonical` 返回 `sha256:<hex>`，sortCanonical 不过滤 undefined；MiningJudge.ts 第 392-412 行 `hashCanonical` 返回裸 hex（由调用处第 348 行拼前缀），sortCanonical 用 `.filter(([, child]) => child !== undefined)`。两处都用 `localeCompare(right, 'en')`，并且都在 test/strict-canonical-locale.test.ts:80-81 的登记清单中。",
+      "failureScenario": "目前输出等价（JSON.stringify 本来就会丢弃对象中的 undefined），但待决事项⑥（仓内规范哈希改为码元序）执行迁移时，需要在多个复制品中同步修改；漏改一处就会让 fixture 哈希与 judge 回执哈希采用不同排序，冻结回执在 assertFrozenJudgeModelLoadReceiptV1 中被误判为篡改，或者 golden 报告哈希漂移。",
+      "suggestedFix": "取决于待决事项⑥：迁移时统一抽到一个 agent 内部的规范哈希工具（例如 src/shared 下现有或新建的 canonical 模块），两个文件改为导入；在迁移决定之前不改动排序规则。不涉及公开面。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U45-F12",
+      "file": "src/agent/evaluation/analysisArtifact.ts",
+      "line": 67,
+      "severity": "low",
+      "category": "test-gap",
+      "title": "sanitizeAnalysisText 和 deriveFindingsFromAnalysisText 在生产主路径上，却没有任何直接测试",
+      "evidence": "rg 'sanitizeAnalysisText' test 无结果；第 67-111 行约 30 条正则和第 141-173 行的派生逻辑只被间接触达。现有测试 analysis-quality-gates.test.ts 关注接地分离，没有断言 analysisText 的清理结果或派生 findings 的来源约束。",
+      "failureScenario": "F1（多行块只删首行）和 F2（派生过滤为空操作）都能在一次简单探针中复现，但现有 85 条相关测试全部通过；NudgeGenerator/PlanTracker 改文案后，清理规则会悄悄失配，没有回归信号。",
+      "suggestedFix": "新增测试：以 NudgeGenerator.ts:359/364 与 PlanTracker.ts:213/354/374 的真实输出模板为样本，断言整块被删除、正常内容保留；断言派生 findings 只来自 groundedFiles，无接地时不派生。只增加测试，不改变行为。",
+      "confidence": "high",
+      "scope": "local"
+    }
+  ],
+  "crossFileNotes": [
+    "MiningJudge.ts 与 StrictProductionFixtureEvaluation.ts 是纯离线评估工具，只被 scripts/*.mjs 通过 dist 导入，config/agent-public-api-boundary.json 也把这两个子路径列为禁止的消费路径；它们仍然随运行时包构建，并通过 IndependentValueReviewer 再导出 computeJudgeCalibration 进入公开 evaluation facade。是否移出运行时包取决于待决事项②。",
+    "StrictProductionFixtureEvaluation 的冻结 provider 按提示文本中的字符串识别角色（'independent evidence auditor' 来自 MiningJudge.buildJudgePrompt 第 131 行，'strict cold-start Producer' 来自严格阶段提示）。这是跨文件的隐式文本契约，任何一侧改文案都会让冻结评估悄悄走错分支；建议把这些标记提成共享常量。",
+    "scripts/eval-strict-production.mjs 第 885 行起另有一份 loadSourceFixture（读文件、核对 sha256），与 createStrictProductionSourceFixtureRuntimeV1 第 98-112 行重复；两个评估入口对同一份 golden 的加载语义可能漂移。",
+    "来源引用格式在三处的解析不一致：生产侧 knowledge/sources.ts:32 与 recipeProductionAdapter.ts:83 允许 `file:N`，MiningJudge.sliceEvidenceForJudge 只接受 `file:a-b`（F4），EvidenceCollector 的 FINDING_REF_RE 要求带扩展名。建议在 shared 层提供单一的 sourceRef 解析函数。",
+    "analysisArtifact 已经区分 referencedFiles（提及）与 groundedFiles（接地），gateEvaluators.applyModuleCoverageGate 与 qualityGates V1 也都改用 groundedFiles；但 deriveFindingsFromAnalysisText（F2）和 buildQualityScores 的 findings evidenceScore 仍按提及口径计算，接地原则在评分环节没有贯彻到底。",
+    "sanitizeAnalysisText 的规则与 src/agent/context/exploration/NudgeGenerator.ts、PlanTracker.ts 生成的文案强耦合，但分处两个目录且没有共享常量或测试样本；更稳的方式是由 nudge 生成方给注入块加机器可识别的定界符，清理方按定界符整块删除。",
+    "InvestigatedEmptyReviewer（本单元）与 IndependentValueReviewer 共用 ReviewerIdentityV1，但前者完全不使用 identity；两者在公开 facade 中并列，容易让宿主以为二者都会记录评审身份。"
+  ]
+}

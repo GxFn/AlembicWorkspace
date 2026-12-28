@@ -1,0 +1,23 @@
+import { show } from './lib.ts';
+show([
+  'Authorization: Bearer SYNTHETICtoken123',
+  'Authorization: Basic U1lOVEhFVElDOnBhc3M=',
+  'authorization=Bearer SYNTHETICtoken123',
+  'AUTHORIZATION=Basic SYNTHETICcred123',
+  'HTTP_AUTHORIZATION=Basic SYNTHETICcred123',
+  'Authorization:Bearer SYNTHETICtoken123',
+  'Authorization: Bearer\n  SYNTHETICtoken123',
+  'Proxy-Authorization: Basic SYNTHETICcred123',
+  'authorization = Basic SYNTHETICcred123',
+  'X-Authorization: Bearer SYNTHETICtoken123',
+  'Authorization: Bearer [redacted-token]',
+  '{"Authorization": "Bearer SYNTHETICtoken123"}',
+  "headers: { Authorization: `Bearer ${token}` }",
+  "headers: { 'Authorization': 'Bearer ' + token }",
+  'Authorization: Bearer ${TOKEN}',
+  'Authorization: Basic $CREDS',
+  'Authorization: Bearer <token>',
+  'curl -H "Authorization: Bearer SYNTHETICtoken123" https://x',
+  'Authorization: Bearer abc',
+  'Authorization: Bearer ab.c',
+]);

@@ -1,0 +1,252 @@
+{
+  "schemaVersion": 1,
+  "baseline": "b2221132ee5289d9218f5d5f6619f00c17f908dd",
+  "readOnlyPhaseCompleted": true,
+  "scope": {
+    "repo": "AlembicAgent",
+    "branch": "main",
+    "sourceFiles": 6,
+    "sourceLinesAtBaseline": 2563,
+    "noBuild": true,
+    "noCommit": true,
+    "noProductEdits": true,
+    "noExternalServices": true,
+    "noWakeflowState": true,
+    "mainReadOnlyHead": "dada6e60360728ac60c3984defdff89e28043ff8",
+    "coreReadOnlyHead": "f27749a9e193eb238d5b8e96e54de675b8d2ff5d"
+  },
+  "files": [
+    {
+      "path": "src/agent/memory/ActiveContext.ts",
+      "role": "单次Agent运行的关键发现、ReAct轮次、规划状态和旧观察压缩；给探索器、动态prompt、维度报告提供投影。",
+      "consumers": [
+        "MemoryCoordinator.createDimensionScope/buildDynamicMemoryPrompt/noteFinding",
+        "runtime/toolPipeline/observations.ts traceRecord",
+        "context/exploration/PlanTracker.ts getPlan/getPlanStepsMutable/getCurrentRoundActions",
+        "evaluation/analysisArtifact.ts buildAnalysisReport",
+        "Alembic/lib/recipe-pipeline/generate/execution/consumers/DimensionResultConsumer.ts writeBootstrapDimensionReport"
+      ],
+      "findings": [
+        "WM06-1",
+        "WM06-2",
+        "WM06-3",
+        "WM06-4"
+      ],
+      "conclusion": "保留有状态owner；修复预算、最终观察蒸馏、快照所有权及日志回执。plan可变入口getPlanStepsMutable由PlanTracker真实消费，不能全量冻住；其余snapshot端口应克隆。",
+      "reviewed": true,
+      "reviewDepth": "全文+定向真实消费者/现有测试+单文件受控探针",
+      "baselineLineCount": 1436,
+      "baselineSha256": "b4fabfc2b7f3109a0adee62b55fc7007740166705a8cebc556612d49b26a9e6a",
+      "currentSha256": "b4fabfc2b7f3109a0adee62b55fc7007740166705a8cebc556612d49b26a9e6a"
+    },
+    {
+      "path": "src/agent/memory/MemoryCoordinator.ts",
+      "role": "按scope管理工作记忆并装配分层预算，桥接工具finding写入、持久记忆提取、SessionStore缓存和兼容生命周期。",
+      "consumers": [
+        "tools/runtime/handlers/memory.ts note_finding/get_previous_evidence",
+        "runtime/AgentRuntime.ts buildDynamicMemoryPrompt",
+        "service/SystemRunContextFactory.ts",
+        "Alembic/lib/recipe-pipeline/generate/execution/RuntimeInitializer.ts",
+        "Alembic/lib/recipe-pipeline/generate/execution/DimensionRuntimeBuilder.ts"
+      ],
+      "findings": [
+        "WM06-4"
+      ],
+      "conclusion": "静态装配预算有每scope快照，反序完成不会污染其他scope；用户规则只在user源提取，MEMORY标签属于既有所有来源通道。本轮不扩写异步flush，新发现observer必须不改变已写入finding回执。",
+      "reviewed": true,
+      "reviewDepth": "全文+定向真实消费者/现有测试+单文件受控探针",
+      "baselineLineCount": 793,
+      "baselineSha256": "ca8f30b638f0fc2ed6f8c310cd2cd994ac1675fff5e660f7d0051a95322e220a",
+      "currentSha256": "ca8f30b638f0fc2ed6f8c310cd2cd994ac1675fff5e660f7d0051a95322e220a"
+    },
+    {
+      "path": "src/agent/memory/MemoryPrompt.ts",
+      "role": "四层预算纯计算、单section最终预算投影及persistent读取deadline/降级封装。",
+      "consumers": [
+        "MemoryCoordinator.ts",
+        "MemoryRetriever.ts types",
+        "prompts/insightAnalyst.ts"
+      ],
+      "findings": [
+        "WM06-4"
+      ],
+      "conclusion": "外部prompt必须是string/null，late read由runOperation封装，取消不回填结果；无需新装配框架。实际超额prompt触发reportMemoryRead的observer风险归MemoryReadPolicy修复。",
+      "reviewed": true,
+      "reviewDepth": "全文+定向真实消费者/现有测试+单文件受控探针",
+      "baselineLineCount": 121,
+      "baselineSha256": "028532611a566ffaf9926f14c2c8461777c9f88876e1c5402e2e54ac86c10652",
+      "currentSha256": "028532611a566ffaf9926f14c2c8461777c9f88876e1c5402e2e54ac86c10652"
+    },
+    {
+      "path": "src/agent/memory/MemoryReadPolicy.ts",
+      "role": "memory读请求的共享deadline、取消/超时等待、诊断和embedding向量有效性。",
+      "consumers": [
+        "MemoryPrompt.ts",
+        "MemoryRetriever.ts",
+        "MemoryEmbeddingStore.ts",
+        "PersistentMemory.ts types",
+        "prompts/insightAnalyst.ts"
+      ],
+      "findings": [
+        "WM06-4"
+      ],
+      "conclusion": "继续复用shared/runOperation，保留定时器/迟到结果边界；reportMemoryRead需隔离logger与同步/异步onDiagnostic。向量shape、finite和非零范数检查合理。",
+      "reviewed": true,
+      "reviewDepth": "全文+定向真实消费者/现有测试+单文件受控探针",
+      "baselineLineCount": 102,
+      "baselineSha256": "a16bffe8490bdbc11aa8fd29b3963eb8478078d3a18f3884d4423482f8ca55e0",
+      "currentSha256": "a16bffe8490bdbc11aa8fd29b3963eb8478078d3a18f3884d4423482f8ca55e0"
+    },
+    {
+      "path": "src/agent/memory/MemoryFlushContract.ts",
+      "role": "DistilledContext公开数据形状与旧维度flush清单/高优先级转换导出。",
+      "consumers": [
+        "ActiveContext.ts DistilledContext",
+        "memory/index.ts public exports"
+      ],
+      "findings": [],
+      "conclusion": "DistilledContext与实际蒸馏、Main存储/消费一致。DimensionFlushManifest、extractHighPriorityFindings未发现Agent/Main生产调用，保留公开兼容表面；不能依据过时注释补新consolidation或删除contract。",
+      "reviewed": true,
+      "reviewDepth": "全文+定向真实消费者/现有测试+单文件受控探针",
+      "baselineLineCount": 73,
+      "baselineSha256": "fcd3de8ff6c8862b01e648ac69053529b3787d96f1f7db58ad15378bccf43f23",
+      "currentSha256": "fcd3de8ff6c8862b01e648ac69053529b3787d96f1f7db58ad15378bccf43f23"
+    },
+    {
+      "path": "src/agent/memory/index.ts",
+      "role": "稳定memory公开导出barrel，包括ActiveContext、Coordinator、SessionStore和persistent组件。",
+      "consumers": [
+        "src/index.ts",
+        "Agent test package entrypoint tests",
+        "Alembic/lib/recipe-pipeline/generate/execution/RuntimeInitializer.ts @alembic/agent",
+        "Alembic/lib/recipe-pipeline/generate/execution/consumers/DimensionResultConsumer.ts"
+      ],
+      "findings": [],
+      "conclusion": "无import-time执行；继续保留现有公共导出。内部MemoryPrompt/ReadPolicy不新增公开binding。旧Phase注释可清理，但不以名称替换公共接口。",
+      "reviewed": true,
+      "reviewDepth": "全文+定向真实消费者/现有测试+单文件受控探针",
+      "baselineLineCount": 38,
+      "baselineSha256": "5f5d4ef5249f92514024fea75ce1d8e8670527b05d1456b95cdec541d4abcd43",
+      "currentSha256": "5f5d4ef5249f92514024fea75ce1d8e8670527b05d1456b95cdec541d4abcd43"
+    }
+  ],
+  "findings": [
+    {
+      "id": "WM06-1",
+      "severity": "P2",
+      "title": "工作记忆预算采用不同token估算，中文finding被外层硬截断",
+      "path": "src/agent/memory/ActiveContext.ts",
+      "line": 586,
+      "evidence": "working-memory-probe-red-extended.log: 合法180个CJK字符finding buildContext(100)按共享estimateTokens得到104；Coordinator projectMemorySection随后截断原子finding/evidence。",
+      "cause": "ActiveContext私有#estimateTokens length/4低估CJK；ledger分类标题/行分隔符未完整扣预算。",
+      "minimumFix": "使用既有shared estimateTokens并按完整候选section核算header/分隔符，保持finding完整，超预算时省略整条而非外层切断证据。",
+      "formalTestOwner": "test/ActiveContext.test.ts"
+    },
+    {
+      "id": "WM06-2",
+      "severity": "P2",
+      "title": "蒸馏遗漏最后仍在recent队列内的实际工具观察",
+      "path": "src/agent/memory/ActiveContext.ts",
+      "line": 635,
+      "evidence": "working-memory-probe-red-extended.log: 真实recordToolCall 3次，totalObservations=3而toolCallSummary=[]；Main DimensionResultConsumer:157存储、:551读取此字段。",
+      "cause": "distill只遍历compressedObservations，默认保留最近3次结果从不被导出。",
+      "minimumFix": "蒸馏时把recent观察进行纯压缩投影并附在已压缩摘要后，不改变活动队列/计数；覆盖调用数0/1/3/4及重复distill不变。",
+      "formalTestOwner": "test/ActiveContext.test.ts"
+    },
+    {
+      "id": "WM06-3",
+      "severity": "P2",
+      "title": "快照与恢复保留嵌套别名，可回写finding引用和规划关键词",
+      "path": "src/agent/memory/ActiveContext.ts",
+      "line": 532,
+      "evidence": "working-memory-probe-red-extended.log: toJSON.scratchpad[].evidenceRefs、fromJSON输入refs修改均改变之后distill；getPlan().steps[].keywords修改改变PlanTracker的mutable步骤。",
+      "cause": "getPlan/getPlanHistory/toJSON/fromJSON都只做一层对象拷贝；高优先级query更直接返回内部entry。",
+      "minimumFix": "对已知plain结构集中克隆steps.keywords、finding.evidenceRefs、round action参数/观察/summary等；保留显式getPlanStepsMutable入口。snapshot恢复必须归一/校验，不把Core严格上下文可变复制。",
+      "formalTestOwner": "test/ActiveContext.test.ts",
+      "qualification": "toJSON/fromJSON仅找到公开API与strict生产测试消费，未声称Main有ActiveContext checkpoint；getPlan/getPlanStepsMutable有真实探索器消费。"
+    },
+    {
+      "id": "WM06-4",
+      "severity": "P2",
+      "title": "记忆观测失败改写已确认写入回执并可打断只读降级",
+      "path": "src/agent/memory/ActiveContext.ts",
+      "line": 472,
+      "additionalPaths": [
+        "src/agent/memory/MemoryCoordinator.ts",
+        "src/agent/memory/MemoryReadPolicy.ts"
+      ],
+      "evidence": "working-memory-probe-red-extended.log: handleMemory(note_finding)真实写入1条后debug抛错，返回ok=false；合法超预算persistent section因截断诊断logger失败整体拒绝。",
+      "cause": "ActiveContext在push后直接logger.debug，Coordinator catch把它当写失败；reportMemoryRead日志在try外且只捕获同步callback。",
+      "minimumFix": "复用shared observeSafely，让logger和onDiagnostic独立观察；warning自身失败不递归；已完成finding不因可选日志返回recorded=false。",
+      "formalTestOwner": "test/ActiveContext.test.ts + test/memory-context.test.ts"
+    }
+  ],
+  "observations": [
+    {
+      "id": "WM06-O1",
+      "classification": "R09 compatibility observation",
+      "detail": "completeDimension/completeSession只有定义未发现Agent/Main运行消费者；completeSession实际只返回consolidated:0，注释声称触发Consolidator；completeDimension有report才写SessionStore，且storeDimensionReport为具体同步端口。不能新增异步flush/恢复能力来让旧注释看似成立。"
+    },
+    {
+      "id": "WM06-O2",
+      "classification": "R09 compatibility observation",
+      "detail": "DimensionFlushManifest未用；extractHighPriorityFindings投影不带evidenceRefs且Finding类型无该字段，但公开导出无运行消费，不据此当前删除或改语义。"
+    },
+    {
+      "id": "WM06-O3",
+      "classification": "Naming/documentation",
+      "detail": "maxRecentRounds实际控制最近工具观察个数，现有测试明确固定此行为；本轮不能按名称改为按轮保留。lightweight注释说禁scratchpad，但方法仍接受note；保留真实调用语义，修注释可另审核。"
+    },
+    {
+      "id": "WM06-O4",
+      "classification": "R09 public restore scope",
+      "detail": "toJSON/fromJSON并不完整恢复recent/compressed队列、planHistory及当前轮；实际Main checkpoint使用SessionStore，未发现ActiveContext生产恢复调用。不声称当前完整断点续传，或把新完整序列化引入此次接口清理。"
+    },
+    {
+      "id": "WM06-O5",
+      "classification": "Scope generation observation",
+      "detail": "buildMemoryPrompt固定budget快照但未固定ActiveContext对象，await期间同scope替换后会读新对象；未发现当前运行调用buildMemoryPrompt并复用scope的证据，暂不升级为本轮修复要求。"
+    }
+  ],
+  "callChains": [
+    "runtime tool schema/handler validates finding+evidenceRefs -> handler resolves real ledger -> MemoryCoordinator.noteFinding(explicit dimensionScopeId) -> ActiveContext.noteKeyFinding -> distill keyFindings -> PCV/evaluation/producer; scope absent is explicit legacy current-scope behavior.",
+    "AgentRuntime iteration -> memoryCoordinator.buildDynamicMemoryPrompt(scopeId, mode) -> ActiveContext.buildContext -> projectMemorySection -> dynamic model input; memory section owns independent bounded budget.",
+    "Main RuntimeInitializer -> MemoryCoordinator(persistentMemory, sessionStore) -> DimensionRuntimeBuilder creates analyst scope -> DimensionResultConsumer ac.distill -> SessionStore.storeDimensionReport plus optional visible analysis repair text.",
+    "Analyst prompt / Coordinator -> readPersistentMemorySection -> readMemoryValue/runOperation -> PersistentMemory/MemoryRetriever -> bounded section; cancellation stops waits and does not reconsume late result."
+  ],
+  "testConsolidation": {
+    "recommendation": "将NoteFindingEvidenceRefs.test.ts五个场景并入ActiveContext.test.ts，同一工作记忆write/refs owner；保留真EvidenceLedgerStore fixture与createTempProject清理。不要把全部memory测试并入已约千行memory-context.test.ts。",
+    "preserve": [
+      "有台账机械展开",
+      "伪造引用拒绝",
+      "旧evidence形态拒绝",
+      "无台账显式unverified",
+      "引用数组隔离",
+      "scope缺失/成功工具链",
+      "tracker只计真实ActiveContext成功"
+    ],
+    "newRegressionOwners": [
+      "ActiveContext.test.ts预算/蒸馏/快照/写回执",
+      "memory-context.test.ts读取diagnostic observer"
+    ]
+  },
+  "validation": [
+    {
+      "command": "PATH=\"$PWD/tmp/npm-cache/_npx/52027bd8fc0022aa/node_modules/.bin:$PATH\" node node_modules/vitest/vitest.mjs run --config tmp/agent-context-review-2026-09-26/working-memory.vitest.config.ts --reporter verbose",
+      "testFiles": 1,
+      "tests": 7,
+      "failed": 7,
+      "expected": "RED defect reproduction; not repository baseline failure",
+      "log": "tmp/agent-context-review-2026-09-26/working-memory-probe-red-extended.log",
+      "previousLog": "tmp/agent-context-review-2026-09-26/working-memory-probe-red.log",
+      "config": "explicit replaced test.include; no mergeConfig/include concatenation",
+      "runtime": "Node22 pinned local binary"
+    },
+    {
+      "command": "git status --short",
+      "result": "clean after probes; all outputs under ignored tmp"
+    }
+  ],
+  "completion": "bounded source review completed; fixes and independent acceptance remain parent-owned",
+  "noCommitReason": "read-only delegated review; only ignored probes/report created"
+}

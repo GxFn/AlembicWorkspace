@@ -1,0 +1,36 @@
+{
+  "verdicts": [
+    {
+      "findingId": "U48-F5",
+      "verdict": "confirmed",
+      "reasoning": "属实。hydrate 在旧哈希行上先推入 `line-n:authority` 再保留条目（:387-391）。src 内只有两处构造：ProductionEvidenceLedgerAuthority.ts:83 构造后立刻 assertProductionAuthorityHealthy()（:307-311，issues 非空即抛），seed 中 :488 listStrictSnapshotEntries()（:292 同样抛）。EvidenceLedgerStore 不在 config/agent-public-api-signatures.json，../Alembic 生产宿主也不引用它，所以生产上没有走宽松查询的打开路径。唯一可能的生产触达：已打开的 authority 运行中被外部追加一条旧哈希行，read.get 经 #refresh 重新 hydrate 后返回该条目（get 不断言健康）。这只是病态的外部写入场景，并不构成兼容需求，反而说明保留分支会让被污染的条目进入读取面。仅测试 test/EvidenceLedgerStore.test.ts:221-260 的 retainsForCompatibility 依赖它。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "删除 hashLegacyEvidenceContent，:387-391 改为推入 authority issue 后直接 continue（旧哈希与任意错哈希同等处理；seq 已在前面取最大值，不会重号）。同步把 test/EvidenceLedgerStore.test.ts 中 'legacy content hash' 用例的 retainsForCompatibility 改为 false 或删除该分支断言，并核对 :59-63 头注释是否仍准确。仅内部改动，不动公开面。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U48-F6",
+      "verdict": "confirmed",
+      "reasoning": "属实。:466 `for (const name of readdirSync(dir))` 返回操作系统目录序，Node 不排序；ext4 的 htree 是哈希序，APFS 也不承诺字典序。随后 :490 按此顺序 append，分配连续 E-n。因此同一组兄弟台账在不同机器上 seed 时，合成维度中 E-n 与来源 callId 的映射可能不同。单机内一旦落盘，后续 hydrate 一致，所以影响仅限跨机重放或比对，严重度低。修复成本极小（排序），并与头注释声称的「可重放、可字节比对」以及 0af7e8c 的码元序方向一致。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "改为 `for (const name of [...readdirSync(dir)].sort())`（默认 sort 即 UTF-16 码元序）；可在 seed 测试中构造多个兄弟文件，断言 callId 前缀按维度名升序出现。不改公开面。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U48-F7",
+      "verdict": "confirmed",
+      "reasoning": "属实。loopLedger.ts:57 硬编码 'cross-dimension-synthesis'，src 内无其他出处。Core 在 @alembic/core/dimensions（AlembicCore/src/dimensions.ts:26 再导出，package.json exports './dimensions'）公开了 SYNTHESIS_DIM_IDS。src/agent/prompts/insightAnalyst.ts 已从 src/agent 层导入该子路径，说明 core-import-boundary 允许这样引用。当前值相同，没有现时故障，属重复与漂移风险。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "从 '@alembic/core/dimensions' 导入 SYNTHESIS_DIM_IDS，条件改为 `(SYNTHESIS_DIM_IDS as readonly string[]).includes(dimensionId) && store.stats().entries === 0`；seed 的 selfDimensionId 仍传 dimensionId。跑 lint:core-import-boundary 与 test/AgentRuntime.test.ts 的 seed 用例确认。不改公开面。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U48-F8",
+      "verdict": "confirmed",
+      "reasoning": "属实，但细节需修正。变体实际在 AgentRuntime.ts:1039-1043 每轮由 #queryToolSchemas 之后的 schema 选择逻辑施加：条件是 ctx.evidenceLedger 存在，并由 applyDimensionSubmitSchemaVariant（registry.ts:873）对 name==='knowledge' 且带 reasoning 的形态改写。以下情况下变体不会生效：工具集中没有 knowledge（例如分析阶段），或宿主未接线、被 projection 裁掉，或处于 RECORD/recordRepairOnly 早返回分支（:1025-1036）。但 loopLedger.ts:70-74 在台账打开后无条件声称 variant active，因此日志在这些路径上不实，会误导排查。修正点：原发现所说的「schema 投影决定」不完全准确，应为「每轮按 toolSchemas 是否含 knowledge submit 决定」。修复时宜按 projection.schemas 是否含 knowledge 条件输出，或改写措辞为「台账就绪，knowledge.submit 若在工具集中将应用变体」。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "loopLedger 只记录台账已打开（job、dimensionId、条目数）。在 AgentRuntime.ts:727 projection 之后，仅当 evidenceLedger 非空且 projection.schemas 含 name==='knowledge' 时输出 variant active 日志（记录 dimensionId 与阶段）。同步更新 test/AgentRuntime.test.ts:266 中匹配 'dimension submit schema variant active' 的观察器失败用例：触发点迁移后，用例需在含 knowledge 工具的配置下运行，否则 valid-schema-info 模式不再命中。不改公开面。",
+      "behaviorChange": "internal"
+    }
+  ]
+}

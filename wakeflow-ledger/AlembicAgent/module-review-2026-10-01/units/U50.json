@@ -1,0 +1,286 @@
+{
+  "unitId": "U50",
+  "moduleSummary": "src/agent/production/strict/ 下五个文件构成严格冷启动生产链在 Agent 侧的确定性封印层：primitives 提供 ID 集合、文本/哈希守卫、仓内与 Core 镜像的规范哈希和深冻结；analyst 把 Analyst 的 epoch 输入送进 Core 构造器（population/cluster/induction/falsification/review）并封成 StrictAnalystEpochV1，再通过 Core fixpoint 门关闭；lineage 把已验证 epoch、fixpoint 与冻结证据投影绑定成 Producer lineage 收据和有界因果修复节点；expressions 把 Producer 的 0/1/N 提案封成表达集并桥接到 Core HypothesisExpressionSet 终态收据；gates 是阶段工具调用的事后检查和 Core typed gate return 的命名适配。唯一生产宿主 ../Alembic 的 StrictAnalysisRuntime / StrictPrivateCorpusRuntime 经 @alembic/agent/production 消费这些函数；PipelineStrategy 消费 gates。本单元在 Agent 范围内整体结构清楚、失败一律抛带码 Error，但存在：①审查回执（KnowledgeDispositionReviewV1）被设计为 Analyst/Producer 模型输出的一部分，宿主没有在校验前注入真实审查，真实模型无法产出 Core 级回执（跨仓设计缺口）；②158f9b1 只固定了键排序，数组元素排序仍用默认区域 localeCompare 并进入持久化哈希；③epoch 完整性重建自证外部权威集合、遗漏前提事实；④narrowed 父假设、AI 输出形状、工具调用检查等校验不足；以及若干重复实现与死代码。",
+  "files": [
+    {
+      "path": "src/agent/production/strict/analyst.ts",
+      "readCompletely": true,
+      "lines": 612,
+      "responsibility": "拥有 Analyst epoch 的语义封印：校验 population 事实来源与执行回执存在，调用 Core 构造器生成 population/cluster/induction/falsification 收据，守恒审查回执台账与假设处置，派生 Producer 可用假设并计算 epochHash；以及通过 Core 的 schedule 守恒 fixpoint 门关闭 epochs、跨进程重建校验 epoch 与 fixpoint 完整性。不拥有事实执行、扩展登记、审查本身（只消费 Core review 回执）和持久化。",
+      "interface": [
+        {"name": "StrictInductionInputV1 / StrictHypothesisDispositionV1 / StrictFalsificationInputV1 / StrictAnalystEpochInputV1", "kind": "interface", "contract": "Analyst epoch 输入形状；审查权威只能以完整 KnowledgeDispositionReviewV1 对象嵌入（字符串 reviewerReceiptId 被拒），dispositionReviews 台账必须与嵌入的审查一一相等。"},
+        {"name": "ProducerEligibleHypothesisV1 / StrictAnalystEpochV1", "kind": "interface", "contract": "封印后的 epoch：包含排序后的执行回执、Core population/clusterSet、induction/falsification 收据、审查台账、假设处置、可交给 Producer 的 survived/narrowed 假设与 epochHash（仓内 hashCanonical）。深冻结。"},
+        {"name": "validateStrictAnalystEpochV1", "kind": "function", "contract": "输入 StrictAnalystEpochInputV1，输出冻结的 StrictAnalystEpochV1；任何事实杜撰、population 不完整、聚类/归纳/证伪/审查/处置不守恒或 Core 构造器失败时同步抛出 Error（消息为 STRICT_* 或 Core 错误码）；无部分结果、无取消。会冻结调用方传入的子对象。"},
+        {"name": "CreateStrictAnalysisFixpointInputV1 / createStrictAnalysisFixpointV1", "kind": "interface + function", "contract": "输入最终扩展 schedule、终态 obligation 与 epochs；对每个 epoch 做完整重建校验，存在 unknown 假设处置即失败，调用 Core createAnalysisFixpointReceiptV1，并要求所有 epoch/收据/审查的 review context hash 与 fixpoint 一致；返回 Core AnalysisFixpointReceiptV1，失败抛 Error。"},
+        {"name": "assertStrictAnalystEpochIntegrity", "kind": "function（仅仓内 lineage 使用，未进 facade）", "contract": "把 epoch 拆回输入并重新走 validateStrictAnalystEpochV1，比较 epochHash；失败抛 STRICT_PRODUCER_LINEAGE_EPOCH_HASH_MISMATCH 或重建过程中的码。"},
+        {"name": "assertAnalysisFixpointIntegrity", "kind": "function（仅仓内 lineage 使用）", "contract": "用 hashCoreCanonical 复算 Core fixpointHash，不一致抛 STRICT_PRODUCER_LINEAGE_FIXPOINT_HASH_MISMATCH。"}
+      ],
+      "consumers": [
+        "src/agent/production/StrictProductionPipeline.ts（facade 再导出 validateStrictAnalystEpochV1/createStrictAnalysisFixpointV1 与类型）",
+        "src/production.ts（公开子路径 @alembic/agent/production）",
+        "src/agent/production/strict/lineage.ts（assertStrictAnalystEpochIntegrity/assertAnalysisFixpointIntegrity/ProducerEligibleHypothesisV1）",
+        "src/agent/production/strict/expressions.ts（ProducerEligibleHypothesisV1 类型）",
+        "../Alembic/lib/recipe-pipeline/generate/strict/StrictAnalysisRuntime.ts（validateAnalystResult 把模型 JSON 送入 validateStrictAnalystEpochV1；finalizeStrictAnalysisGate 调 createStrictAnalysisFixpointV1）"
+      ],
+      "dependencies": ["@alembic/core/production（Core 严格分析构造器与类型）", "./primitives.js"],
+      "failureHandling": "全部同步 fail-closed，抛 Error(code[:detail])；没有取消/超时语义（纯计算）；不产生部分结果。外部（模型）输入形状未先归一化，缺字段时抛出无码 TypeError（见 U50-F05）。",
+      "testCoverage": "test/strict-production-rework.test.ts（非法/unknown 处置、partial population、字符串审查权威、孤儿审查、cluster hash 与 review context 换绑）；test/strict-production-chain.test.ts（扩展/聚类/归纳/证伪主链）。缺口：narrowed 父假设、重建与 knownFactIds 不一致、数组排序区域无关性、执行回执排序、DISPOSITION_REVIEW_REBOUND/BINDING_MISMATCH 码未见断言。",
+      "layerFit": "放在 agent/production/strict 合适；只经 @alembic/core/production 公开子路径接入 Core。是否应整体归属 Core 属待决事项⑤。",
+      "verdict": "needs-fix"
+    },
+    {
+      "path": "src/agent/production/strict/expressions.ts",
+      "readCompletely": true,
+      "lines": 443,
+      "responsibility": "拥有 Producer 表达集封印：拒绝调用方伪造 lineage 派生字段，验证前驱集合与版本（≤3），校验 0/1/N 基数、完整 authored projection 与 merge/duplicate 代表 ID，派生 authoredFingerprint（Core 规范哈希）、零处置审查绑定、因果修复节点和 setId/setHash；并把表达集与宿主回填的终态解析封成 Core HypothesisExpressionSet 终态收据。不授予持久化/准入权限，不执行审查。",
+      "interface": [
+        {"name": "FullAuthoredProjectionV1 / StrictProducerProposalInputV1 / StrictProducerProposalV1 / StrictProducerZeroDispositionV1 / StrictProducerExpressionSetV1 / CreateStrictProducerExpressionSetInputV1", "kind": "interface", "contract": "Producer 提案与表达集形状；zeroDisposition 要求附带已通过的 producer-non-draft Core 审查回执。"},
+        {"name": "createStrictProducerExpressionSetV1", "kind": "function", "contract": "输入 lineage、可选 parentSet、提案或零处置、modelHash/reasonHash；输出冻结的 StrictProducerExpressionSetV1。字段伪造、lineage/前驱不一致、超过 3 版、基数冲突、authored 不完整、零处置审查不匹配时抛 Error。"},
+        {"name": "StrictExpressionTerminalResolutionV1 / CreateStrictHypothesisExpressionSetReceiptInputV1", "kind": "interface", "contract": "宿主回填的终态 fate 与 Core 收据，expression 身份与 fingerprint 不允许下游换绑。"},
+        {"name": "createStrictHypothesisExpressionSetReceiptV1", "kind": "function", "contract": "校验表达集完整性、父收据链（id/hypothesis/fixpoint/corpus revision/版本）与终态解析守恒后，交给 Core validateHypothesisExpressionSetReceiptV1；返回 Core 收据，失败抛 Error。"}
+      ],
+      "consumers": [
+        "src/agent/production/StrictProductionPipeline.ts（facade 再导出）",
+        "src/production.ts（公开子路径）",
+        "../Alembic/lib/recipe-pipeline/generate/strict/StrictAnalysisRuntime.ts（reviewStrictProducerResult 用模型 JSON 创建表达集）",
+        "../Alembic/lib/recipe-pipeline/generate/strict/StrictPrivateCorpusRuntime.ts（persistStrictZeroTerminal 用真实审查重建零处置集合；终态阶段创建 HypothesisExpressionSet 收据）"
+      ],
+      "dependencies": ["@alembic/core/production（审查断言、零处置提案哈希、终态收据校验）", "./analyst.js（类型）", "./lineage.js（lineage/因果节点）", "./primitives.js"],
+      "failureHandling": "同步 fail-closed 抛带码 Error；无部分结果。提案数组元素为 null 等形状错误时抛无码 TypeError（见 U50-F05）。",
+      "testCoverage": "test/strict-production-rework.test.ts（父集合完整校验、调用方版本/深度重置拒绝、空白代表 ID、零处置样例）；test/strict-production-chain.test.ts（Producer 无工具/无 floor）。缺口：createStrictHypothesisExpressionSetReceiptV1 父收据不匹配、STRICT_PRODUCER_ZERO_REVIEW_INVALID、authored 字段逐项缺失、零处置在真实宿主两段式（模型提案→宿主审查）流程未覆盖。",
+      "layerFit": "层位合适；与 Core 收据的职责分割清楚。零处置审查放在提案阶段强制要求与宿主实际流程不匹配（见 U50-F01）。",
+      "verdict": "needs-fix"
+    },
+    {
+      "path": "src/agent/production/strict/gates.ts",
+      "readCompletely": true,
+      "lines": 55,
+      "responsibility": "严格阶段工具调用的事后检查（Producer 不得有任何工具调用；其他阶段禁止 knowledge 工具与 submit/persist/review 动作，事实查询/反查必须是已登记 obligation），以及对 Core createTypedGateReturnV1 的命名转发。不负责工具准入前拦截（工具已执行），不负责 gate 结果判定。",
+      "interface": [
+        {"name": "createStrictTypedGateReturnV1", "kind": "function", "contract": "直接转发 Core createTypedGateReturnV1(input)，失败抛 Core 错误。"},
+        {"name": "validateStrictStageToolCallsV1", "kind": "function", "contract": "输入阶段名、阶段已产生的 toolCalls（{tool|name, args|params}）与登记 obligation；违规时抛 STRICT_PRODUCER_TOOL_FORBIDDEN / STRICT_ANALYST_AUTHORITY_FORBIDDEN / STRICT_ANALYSIS_QUERY_UNENROLLED；合规无返回。"}
+      ],
+      "consumers": [
+        "src/agent/strategies/PipelineStrategy.ts（#evaluateGate 生成 pass/failed typed return；#executeStage 在阶段完成后对 stageResult.toolCalls 调用 validateStrictStageToolCallsV1）",
+        "src/agent/production/StrictProductionPipeline.ts（facade 再导出；src/production.ts 未导出，fixture 断言其不属于宿主契约）"
+      ],
+      "dependencies": ["@alembic/core/production", "./primitives.js"],
+      "failureHandling": "违规即抛 Error，由 PipelineStrategy 阶段执行向上传播；检查发生在工具执行之后，无法阻止副作用（见 U50-F06）。",
+      "testCoverage": "test/strict-production-chain.test.ts（Producer submit/review/persist 被阻止、未登记 Analyst 查询被拒、strict 非通过转 typed failed return）。缺口：Analyst 阶段调用非 knowledge 的其他工具（code/terminal 等）未覆盖；阶段改名后 Producer 判定未覆盖。",
+      "layerFit": "层位合适；但按阶段名而非 strictRoleSurface 判定角色，与 StrictProductionStages 的“任何阶段都不获得工具权限”不一致。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/production/strict/lineage.ts",
+      "readCompletely": true,
+      "lines": 384,
+      "responsibility": "拥有 Producer lineage 收据：校验 context/epoch/fixpoint/证据投影完整性，确认假设可用且唯一对应 induction/falsification/cluster，并与 fixpoint、context、证据源修订向量绑定，派生 knowledgeRootId 与 lineageHash；拥有有界因果修复节点（深度 ≤2）的创建与完整性校验。不负责证据投影的创建（在 evaluation/IndependentValueReviewer）。",
+      "interface": [
+        {"name": "StrictProducerEvidenceProjectionV1 / StrictProducerLineageReceiptV1 / CreateStrictProducerLineageReceiptInputV1", "kind": "interface", "contract": "冻结证据投影与 Producer lineage 收据形状。"},
+        {"name": "createStrictProducerLineageReceiptV1", "kind": "function", "contract": "输入 context/epoch/fixpoint/hypothesisId/evidence；输出冻结 lineage 收据；任一绑定不一致抛 STRICT_PRODUCER_LINEAGE_* Error。每次调用都会完整重建 epoch。"},
+        {"name": "CausalRepairNodeV1 / CreateCausalRepairNodeInputV1 / createCausalRepairNodeV1", "kind": "interface + function（公开面仅导出类型）", "contract": "从 lineage 与父节点派生节点；深度 >2 抛 STRICT_CAUSAL_REPAIR_LIMIT；hash 字段缺失抛 STRICT_CAUSAL_*_REQUIRED。"},
+        {"name": "assertStrictProducerLineageIntegrity / assertCausalRepairNodeIntegrity", "kind": "function（仓内）", "contract": "lineage：复算 hypothesisHash、knowledgeRootId 与 lineageHash；节点：只复算 nodeHash 并检查 ID 集合与深度。"}
+      ],
+      "consumers": [
+        "src/agent/production/strict/expressions.ts（lineage 完整性、因果节点）",
+        "src/agent/production/StrictProductionPipeline.ts / src/production.ts（createStrictProducerLineageReceiptV1 与类型）",
+        "../Alembic/lib/recipe-pipeline/generate/strict/StrictAnalysisRuntime.ts（buildProducerInput 对每个可用假设创建 lineage）",
+        "../Alembic/lib/recipe-pipeline/generate/strict/StrictPrivateCorpusRuntime.ts（持久化 lineageHash/nodeHash 到 lineageHashes）"
+      ],
+      "dependencies": ["node:crypto", "@alembic/core/production（类型）", "./analysisLoop.js", "./analyst.js", "./primitives.js"],
+      "failureHandling": "同步 fail-closed 抛带码 Error；无部分结果。",
+      "testCoverage": "test/strict-production-rework.test.ts（根派生不可重置深度、修复上限）；test/strict-production-chain.test.ts 主链。缺口：证据投影内容哈希/行范围/重复 ID/投影哈希失败码，lineage 各 *_BINDING_MISMATCH 分支，因果节点伪造 nodeId/rootIds 未覆盖。",
+      "layerFit": "层位合适；证据投影校验与 evaluation 层的创建逻辑重复（见 U50-F08）。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/production/strict/primitives.ts",
+      "readCompletely": true,
+      "lines": 126,
+      "responsibility": "strict 目录内部工具：ID 集合规范化/相等/包含断言，文本与 Core hash 格式守卫，抛带码 Error，仓内 hashCanonical（键按 en 排序规则）与 Core 镜像 hashCoreCanonical（码元序，sha256: 前缀），以及带访问集的深冻结。不拥有任何业务判断。",
+      "interface": [
+        {"name": "assertSameIds / assertContainsIds / normalizeIds", "kind": "function", "contract": "非字符串、空白、重复一律抛 STRICT_ID_SET_INVALID:<field>；normalizeIds 返回 trim 后码元序排序数组；集合不等/不包含抛传入 code。"},
+        {"name": "requireText / requireCoreHash", "kind": "function（asserts）", "contract": "非空文本 / sha256:<64hex>，否则抛传入 code。"},
+        {"name": "fail", "kind": "function（never）", "contract": "抛 Error(code[:detail])。"},
+        {"name": "hashCanonical", "kind": "function", "contract": "仓内规范哈希，无前缀 hex；键用 localeCompare(…,'en')；数组保持输入顺序。"},
+        {"name": "hashCoreCanonical", "kind": "function", "contract": "与 Core hashCanonicalJson 对齐的 sha256: 哈希，键码元序。"},
+        {"name": "freeze", "kind": "function", "contract": "深冻结并返回同一引用（会冻结调用方对象）。"}
+      ],
+      "consumers": [
+        "src/agent/production/strict/analysisLoop.ts / analyst.ts / expressions.ts / lineage.ts / gates.ts（全部内部工具）",
+        "test/strict-canonical-locale.test.ts、test/strict-core-canonical-hash.test.ts（哈希钉子）"
+      ],
+      "dependencies": ["node:crypto"],
+      "failureHandling": "仅通过 fail 抛 Error；无日志（调用方负责）。",
+      "testCoverage": "test/strict-canonical-locale.test.ts（键排序区域无关、历史顺序）；test/strict-core-canonical-hash.test.ts（与 Core 一致）。缺口：调用方数组排序的区域依赖不在钉子范围内（见 U50-F02）。",
+      "layerFit": "合适；hashCoreCanonical 的镜像注释已过时（见 U50-F07）。",
+      "verdict": "minor-issues"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U50-F01",
+      "file": "src/agent/production/strict/analyst.ts",
+      "line": 55,
+      "severity": "high",
+      "category": "contract-drift",
+      "title": "审查回执被设计为 Analyst/Producer 模型输出的一部分，真实模型无法产出 Core 级回执，严格链在真实运行中必然在 G1/G2 失败关闭",
+      "evidence": "analyst.ts:55 `readonly dispositionReview: KnowledgeDispositionReviewV1;`（每个证伪输入必带），analyst.ts:72 非聚类处置的 `dispositionReview?`，analyst.ts:38 `zeroHypothesisDispositionReview?`；analyst.ts:576 `assertKnowledgeDispositionReviewV1(review);`。expressions.ts:83-87 零处置要求 `dispositionReview: KnowledgeDispositionReviewV1`，expressions.ts:237-257 要求 `review.reviewKind !== 'producer-non-draft' || review.verdict !== 'pass' || ... proposedDispositionHash` 全部匹配。宿主 StrictAnalysisRuntime.ts:275-284 `validateStrictAnalystEpochV1({...candidate.epoch, population, knownFactIds, enrolledObligationIds})` 只覆盖 population 与两个权威集合，审查对象全部来自 parseAnalystEnvelope 的模型 JSON；reviewStrictProducerResult(StrictAnalysisRuntime.ts:485-492) 同样把模型的 zeroDisposition 直接传入。Core assertKnowledgeDispositionReviewIntegrity 需要 producer/reviewer ActorIdentity、executionBindings、sha256 receiptHash。StrictProductionPrompts.ts:16 还要求模型“carry an independently bound Core KnowledgeDispositionReview receipt”。真实审查只在 StrictPrivateCorpusRuntime.persistStrictZeroTerminal(约 556-581 行) 之后才生成，并重新调用 createStrictProducerExpressionSetV1。",
+      "failureScenario": "args.strictProduction 授权的冷启动运行，真实 LLM 输出任一假设（必须带证伪审查）→ Core 审查断言或 STRICT_ANALYST_DISPOSITION_REVIEW_BINDING_MISMATCH 抛出 → invokeStrictAnalysisGate 转为 reject → G1 typed failed，运行失败；即使 Analyst 通过，Producer 对某假设合法地选择 0 条表达 → createStrictProducerZeroDisposition 抛 STRICT_PRODUCER_ZERO_REVIEW_INVALID → G2 失败。只有测试夹具（Alembic test/integration/StrictRecipePipelineFacade.integration.test.ts:2257-2305 预先伪造审查）能走通。",
+      "suggestedFix": "把“模型提案”与“已审查封印”拆成两段：Analyst/Producer 输入类型只接收处置提案（reasonCode、目标 ID），由宿主在调用 validateStrictAnalystEpochV1 / createStrictProducerExpressionSetV1 之前经 semanticReviewSession 生成真实 KnowledgeDispositionReviewV1 并注入；Producer 零处置允许以“待审查”形态进入表达集，审查后由 persistStrictZeroTerminal 封印。这会改变公开输入类型（public-api）并要求宿主改调用链（cross-repo），且与待决事项④（旧 insight 链与 strict 链收敛/阶段策略对象）和⑤（严格契约库归属）相关，需用户先决定再动；在决定前至少应在 Prompt 与类型注释中如实标注“审查由宿主注入，模型不得构造”。",
+      "confidence": "medium",
+      "scope": "cross-repo"
+    },
+    {
+      "id": "U50-F02",
+      "file": "src/agent/production/strict/analyst.ts",
+      "line": 166,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "进入持久化哈希的数组元素排序仍用默认区域 localeCompare，158f9b1 只固定了键排序",
+      "evidence": "analyst.ts:166-168 `.sort((left, right) => left.obligationId.localeCompare(right.obligationId))`；analyst.ts:305-307 `left.hypothesisId.localeCompare(right.hypothesisId)`；analyst.ts:602-604 `left.reviewReceiptId.localeCompare(right.reviewReceiptId)`；expressions.ts:226 `.sort((left, right) => left.expressionId.localeCompare(right.expressionId))`；lineage.ts:281-283 `left.evidenceEntryId.localeCompare(right.evidenceEntryId)`（对端 IndependentValueReviewer.ts:117 相同）。这些数组被 hashCanonical 原样序列化（hashCanonical 不排数组）。实测：ids [obligation:aa01, obligation:ab02, obligation:z03] 在 'da' 下排序为 [ab02, z03, aa01]，在 en 下为 [aa01, ab02, z03]；另 'e\\u0301'.localeCompare('\\u00e9','en') === 0，规范等价但不同的 ID 排序退化为输入顺序。epochHash 写入宿主 journal（StrictColdStartOrchestrator.ts:669），lineageHash/nodeHash 持久化（StrictPrivateCorpusRuntime.ts:985）。",
+      "failureScenario": "同一份 epoch/表达集/证据投影在默认区域为 da/hu/lt 的进程（或 CI 镜像）里计算出与 en/zh 进程不同的 epochHash、setHash、authoredFingerprintHash、projectionHash；跨环境恢复或复核时完整性校验失败（STRICT_PRODUCER_LINEAGE_EPOCH_HASH_MISMATCH / EVIDENCE_PROJECTION_HASH_MISMATCH），或日志/journal 中同内容出现两个身份。158f9b1 的注释与测试宣称“不再随进程默认区域变化”，实际只覆盖键序。",
+      "suggestedFix": "把上述五处（以及 IndependentValueReviewer.ts:117）比较器改为 `localeCompare(right, 'en')`：en/zh 环境下结果与历史哈希逐字节相同，无需数据迁移（不涉及待决事项⑥的码元序迁移）；在 test/strict-canonical-locale.test.ts 增加扫描，禁止 strict/ 与 evaluation 证据投影中出现不带 locale 参数的 localeCompare，并加一个 da 区域下 validateStrictAnalystEpochV1 哈希不变的用例。不改变公开面与宿主可见行为。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U50-F03",
+      "file": "src/agent/production/strict/analyst.ts",
+      "line": 416,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "epoch 完整性重建从 epoch 自身推导 knownFactIds/enrolledObligationIds，漏掉假设前提事实，且无法复核外部权威",
+      "evidence": "analyst.ts:416-424 `const knownFactIds = new Set([...population.observations.flatMap((row) => row.factIds), ...duplicate/excluded/error..., ...epoch.falsifications.flatMap(... counterexampleFactIds)])`，不含 `induction.hypotheses[].premiseFactIds`；而首次校验 analyst.ts:204 `if (hypothesis.premiseFactIds.some((factId) => !knownFactIds.has(factId)))` 用的是调用方给的 knownFactIds（契约 analyst.ts:64 允许任意已知事实集合，Core normalizeInductionHypotheses 不要求前提事实属于 population）。analyst.ts:425-428 的 enrolled 集合同样由 epoch 自身派生。注释 analyst.ts:411-413 称重建“避免调用者重算外层 hash 自证”。",
+      "failureScenario": "调用方（非当前宿主，例如下一个宿主或评估夹具）传入的 knownFactIds 包含未成为 observation 的已知事实，模型以它作为假设前提：validateStrictAnalystEpochV1 通过；随后 createStrictAnalysisFixpointV1（analyst.ts:362）或 createStrictProducerLineageReceiptV1（lineage.ts:77）重建时抛 STRICT_ANALYST_HYPOTHESIS_FACT_INVENTED，错误指向“杜撰事实”，实为重建缺口。反过来，被篡改后重算哈希的 epoch 若引用未登记反查或外部不存在的反例事实，重建会自动把它们算入“已知/已登记”，FACT_INVENTED/QUERY_UNENROLLED 检查在完整性校验中恒真。当前宿主 knownFactIds 与 population 事实相同，未触发。",
+      "suggestedFix": "二选一：(a) 在 validateStrictAnalystEpochV1 中要求 premiseFactIds ⊆ population 事实（与重建口径一致，宿主行为不变）；(b) 把 knownFactIds / enrolledObligationIds 的规范哈希或集合写入 StrictAnalystEpochV1 并在重建时使用（改变 epoch 公开类型，属 public-api）。同时修正 analyst.ts:411-413 注释，说明重建只复核结构一致性，不复核外部权威。",
+      "confidence": "medium",
+      "scope": "public-api"
+    },
+    {
+      "id": "U50-F04",
+      "file": "src/agent/production/strict/analyst.ts",
+      "line": 332,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "narrowed 假设的 causalParentHypothesisId 只做真值判断，空白、自引用或不存在的父假设都能进入 Producer lineage",
+      "evidence": "analyst.ts:332-334 `if (disposition.status === 'narrowed' && !disposition.causalParentHypothesisId) { fail('STRICT_ANALYST_NARROWING_PARENT_REQUIRED', ...) }`；analyst.ts:339-341 原样写入 ProducerEligibleHypothesisV1。全仓（Agent/Alembic/Core）没有其他代码读取或校验 causalParentHypothesisId；该字段经 lineage.ts:142 `hashCanonical(hypothesis)` 进入 hypothesisHash 与 knowledgeRootId，并经 buildProducerInput 原样放进 Producer 提示。",
+      "failureScenario": "模型输出 `{hypothesisId:'h2', status:'narrowed', causalParentHypothesisId:' '}` 或 `causalParentHypothesisId:'h2'`（自引用）或指向已 refuted / 不存在的 ID：全部通过校验，h2 以“收窄”身份进入 Producer 与持久化 lineage，因果链在审计上不可追溯。",
+      "suggestedFix": "在 resolveStrictHypothesisDispositions 中对 causalParentHypothesisId 做 requireText、禁止等于自身、要求在本 epoch 假设集合中存在（若设计允许跨 epoch 父假设，则要求调用方传入此前 epoch 的假设 ID 集合）；survived 携带父 ID 是否允许需一并定义。只收紧校验，不改公开类型；宿主可见行为仅为非法模型输出被 G1 拒绝。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U50-F05",
+      "file": "src/agent/production/strict/analyst.ts",
+      "line": 539,
+      "severity": "medium",
+      "category": "observability",
+      "title": "模型 JSON 未做形状归一化即进入核心校验，缺字段抛无码 TypeError，额外字段直接进入 epoch 哈希",
+      "evidence": "analyst.ts:539 `for (const induction of input.inductionInputs)`、544、549-550 `Object.hasOwn(falsification.counterqueryApplicability, 'reviewerReceiptId')`、554 均未检查数组/对象形状；analyst.ts:305 `const dispositions = [...input.hypothesisDispositions]` 原样保留每行全部字段并进入 epochHash。expressions.ts:193-195 `input.map((proposal) => proposal.expressionId)` 对 null 元素直接解引用。宿主 parseAnalystEnvelope（StrictAnalysisRuntime.ts:753-761）与 parseProducerOutput（804-825）只做 `as` 断言。StrictProductionStages.invokeStrictAnalysisGate/invokeGatePort 把 error.message 作为 reject reason。",
+      "failureScenario": "模型漏写 inductionInputs 或某个证伪的 counterqueryApplicability → 抛 `TypeError: input.inductionInputs is not iterable` / `Cannot convert undefined or null to object`，G1 typed return 只有 'analyst-fixpoint-failed'，reason 无法区分是模型格式问题还是权威不一致；模型给处置行附加 `notes` 字段 → 字段被冻结进 epoch 并改变 epochHash。违反仓库规则“AI 输出进入核心流程前必须校验或归一化”。",
+      "suggestedFix": "在 validateStrictAnalystEpochV1 与 createStrictProducerExpressionSetV1 入口加形状守卫：数组字段 Array.isArray、元素为普通对象，失败抛 `STRICT_ANALYST_INPUT_SHAPE_INVALID:<field>` / `STRICT_PRODUCER_INPUT_SHAPE_INVALID:<field>`；hypothesisDispositions 只投影 {hypothesisId,status,causalParentHypothesisId}。不改变公开类型；合法输入的哈希不变（已带额外字段的旧 epoch 若需复核会变，需确认无此类持久化数据）。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U50-F06",
+      "file": "src/agent/production/strict/gates.ts",
+      "line": 26,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "严格阶段工具检查是事后黑名单且按阶段名识别 Producer，与“任何阶段都不获得工具权限”不一致",
+      "evidence": "gates.ts:19 `if (normalizedStage === 'produce' || normalizedStage === 'producer')`；gates.ts:30-37 仅拒绝 `tool === 'knowledge' || action === 'submit' || 'persist' || 'review'`，其余工具放行；gates.ts:38-43 的 execute_fact_query/execute_counterquery 分支在当前阶段配置下无工具可触发。调用点 PipelineStrategy.ts:1162-1166 在 runStageAttempt 完成、工具已执行后才调用。StrictProductionStages.ts:35-36 注释“任何阶段都不获得工具权限”，两个严格阶段均 `capabilities: [], toolChoiceOverride: 'none'`。文件头 gates.ts:1 称“工具准入”。",
+      "failureScenario": "若宿主或后续配置给 analyze 阶段注入了工具（或 provider 在 toolChoice none 下仍返回调用并被执行），Analyst 调用 `terminal`/`code` 等工具时检查静默通过；若 Producer 阶段改名（如 'produce_repair'），会落入 Analyst 分支而允许工具。即便检查失败，副作用（persist/submit）也已发生，'准入'名不副实。",
+      "suggestedFix": "改为按 stage.strictRoleSurface 判定角色，并用白名单：strict-producer-v1 与 strict-analyst-v1 当前均要求 toolCalls 为空（若未来开放已登记事实查询工具，再显式列入白名单并保留 obligation 检查）；文件头改称“事后后置条件检查”，真正的准入依赖阶段无工具配置。validateStrictStageToolCallsV1 未进入 src/production.ts 公开面（fixture 断言其属内部），签名调整只影响 PipelineStrategy；宿主可见行为仅为更多违规被拒。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U50-F07",
+      "file": "src/agent/production/strict/primitives.ts",
+      "line": 70,
+      "severity": "low",
+      "category": "doc-drift",
+      "title": "hashCoreCanonical 注释称 Core 未从公开子路径导出实现，实际已由 stable-public 子路径导出",
+      "evidence": "primitives.ts:70 `Core 尚未从公开子路径导出该实现；导出后应改为直接消费，删除这份镜像。`；Core src/projectContextFoundation.ts `export * from './service/project-context/foundation/index.js'`，其中 canonical.ts:8 再导出 hashCanonicalJson；Core config/public-api-boundary.json:1178 把 './project-context-foundation' 列为稳定公开出口；宿主 StrictAnalysisRuntime.ts:33-35 已从 '@alembic/core/project-context-foundation' 导入 hashCanonicalJson。另：Core 对非有限数抛 TypeError，镜像序列化为 null，行为不完全一致。",
+      "failureScenario": "维护者按注释认为镜像必须保留，继续维护两份需逐字节一致的实现；若 Core 调整 canonical 规则（如拒绝 undefined/NaN），镜像静默漂移，fixpointHash 复核（analyst.ts:609）与 authoredFingerprint（expressions.ts:221）出现跨仓不一致。",
+      "suggestedFix": "改为直接消费 `@alembic/core/project-context-foundation` 的 hashCanonicalJson 并删除 sortCoreCanonical 镜像（需在 config/layer-contract.json 为 primitives.ts 增加该依赖，并确认该 facade 语义上适合承载通用哈希；或请求 Core 在 ./production 再导出）；若暂不迁移，至少修正注释。不改变公开面与哈希结果。",
+      "confidence": "high",
+      "scope": "cross-repo"
+    },
+    {
+      "id": "U50-F08",
+      "file": "src/agent/production/strict/lineage.ts",
+      "line": 273,
+      "severity": "low",
+      "category": "duplication",
+      "title": "证据投影完整性校验与 evaluation 层的创建逻辑重复，两份实现已出现口径差异",
+      "evidence": "lineage.ts:273-318 assertEvidenceProjectionIntegrity 与 src/agent/evaluation/IndependentValueReviewer.ts:83-127 createFrozenEvidenceProjection 各自实现字段校验、sha256、行范围、排序与 hashCanonical（各有一份 sortCanonical）；差异：IndependentValueReviewer.ts:88-90 拒绝空 entries（STRICT_REVIEW_EVIDENCE_REQUIRED），lineage 版接受空 entries；lineage.ts:293 对 entry.content 不做类型检查，非字符串时 createHash.update 抛无码 TypeError。",
+      "failureScenario": "任一侧调整排序或字段（例如修复 U50-F02 时只改一处）即导致宿主 createFrozenEvidenceProjection 产出的 projectionHash 在 createStrictProducerLineageReceiptV1 中校验失败（STRICT_PRODUCER_LINEAGE_EVIDENCE_PROJECTION_HASH_MISMATCH），严格 Producer 输入阶段整体失败；空证据投影可通过 lineage 校验，与评审侧口径不一致。",
+      "suggestedFix": "把投影的规范化与哈希抽到 strict 层一个函数（evaluation 依赖它，或在 layer-contract 中允许 evaluation → strict/lineage），两侧共用；至少加一条交叉测试：createFrozenEvidenceProjection 产物必须通过 lineage 校验，且两侧对空 entries 的口径一致。不改变公开面。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U50-F09",
+      "file": "src/agent/production/strict/lineage.ts",
+      "line": 374,
+      "severity": "low",
+      "category": "correctness",
+      "title": "因果修复节点完整性只复算 nodeHash，不复算 nodeId、不校验 stage/rootIds 与父集合绑定",
+      "evidence": "lineage.ts:374-384 只检查 `hashCanonical(semantic) !== nodeHash`、ID 集合合法与深度非负；不像 lineage 那样复算派生 ID（lineage.ts:348-367 会复算 knowledgeRootId）。expressions.ts:381-389 只绑定 repairNode 的 lineageHash/inputHash/outputHash/evidenceHash，未要求 version=1 时 `rootIds=[lineage.knowledgeRootId]`、`parentNodeIds=[]`，也未要求子集合 parentNodeIds 等于父集合节点 ID。createCausalRepairNodeV1 有父节点时 rootIds 只取父节点 rootIds（lineage.ts:229-235），不校验父节点 lineageHash 与当前 lineage 一致；stage 取值 'analyst' | 'reviewer'（lineage.ts:193）在全仓无产出方。",
+      "failureScenario": "跨进程收到的父表达集若其 repairNode 的 nodeId/rootIds 被改写并重算 nodeHash/setHash，assertStrictProducerExpressionSetIntegrity 通过，子集合继承伪造的 rootIds，持久化的 lineageHashes（StrictPrivateCorpusRuntime.ts:985）指向不存在的根。当前宿主只在同进程内经函数创建节点，未触发。",
+      "suggestedFix": "assertCausalRepairNodeIntegrity 复算 nodeId、校验 stage 枚举与 rootIds 非空；assertStrictProducerExpressionSetIntegrity 增加 version=1 时 rootIds/parentNodeIds 的期望值检查；createCausalRepairNodeV1 要求父节点 lineageHash 等于当前 lineage；删除未使用的 stage 变体或注明预留用途。只收紧校验，不改公开类型（若删除 stage 变体则改变公开类型 CausalRepairNodeV1，属 public-api，可暂缓）。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U50-F10",
+      "file": "src/agent/production/strict/expressions.ts",
+      "line": 197,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "专用重复码不可达，expressionId 以未 trim 形式存储但以 trim 形式判重",
+      "evidence": "expressions.ts:193-199 先调用 normalizeIds（primitives.ts:35 对重复或空白直接抛 STRICT_ID_SET_INVALID），之后的 `if (expressionIds.length !== input.length) { fail('STRICT_PRODUCER_EXPRESSION_DUPLICATE'); }` 永远不会执行；expressions.ts:215 `expressionId: proposal.expressionId` 保留原值，' e1' 与 'e1' 判重时等同但存储不同。同类：analyst.ts:224-228 的 STRICT_ANALYST_INDUCTION_CLUSTER_CONSERVATION 在同一 mechanismKey 重复时被 normalizeIds 的 STRICT_ID_SET_INVALID 抢先。",
+      "failureScenario": "模型输出重复 expressionId 时得到通用码 `STRICT_ID_SET_INVALID: expressionIds` 而非专用码，诊断困难；带首尾空白的 expressionId 进入 setHash 与 Core 终态收据，宿主按 trim 后 ID 关联终态（terminalByExpression）时可能找不到。",
+      "suggestedFix": "去掉不可达分支，或在调用 normalizeIds 前先做专用判重；对 expressionId 统一 requireText 并拒绝首尾空白（或存储 trim 值）。不改变公开面。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U50-F11",
+      "file": "src/agent/production/strict/lineage.ts",
+      "line": 77,
+      "severity": "low",
+      "category": "performance",
+      "title": "每个可用假设创建 lineage 都完整重建一次 epoch（含 Core population 规范化）",
+      "evidence": "lineage.ts:77 `assertStrictAnalystEpochIntegrity(input.epoch);` → analyst.ts:405 `rebuildStrictAnalystEpoch(epoch)` 重新走 canonicalizeObservationPopulationV1、canonicalizeKnowledgeClustersV1、全部 induction/falsification 构造与审查断言；宿主 StrictAnalysisRuntime.ts:252-260 对 producerEligibleHypotheses 逐个调用 createStrictProducerLineageReceiptV1，而同一 epoch 刚在 createStrictAnalysisFixpointV1（analyst.ts:361-363）中重建过。",
+      "failureScenario": "population 有数千 observation、可用假设数十个时，buildProducerInput 在 promptBuilder 中同步执行 H 次完整重建，阻塞事件循环并拉长 Producer 阶段，且期间不检查取消信号。",
+      "suggestedFix": "在模块内用 WeakSet 记录已通过完整性校验的冻结 epoch 对象（epoch 深冻结，同一引用不可能被改），命中则跳过重建；或提供一次性批量创建 lineage 的函数。不改变公开面与结果。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U50-F12",
+      "file": "src/agent/production/strict/lineage.ts",
+      "line": 273,
+      "severity": "low",
+      "category": "test-gap",
+      "title": "多条 fail-closed 分支无测试：证据投影、lineage 绑定、终态收据父链、零处置审查、narrowed",
+      "evidence": "test/ 中未出现 STRICT_PRODUCER_LINEAGE_EVIDENCE_*、STRICT_PRODUCER_LINEAGE_*_BINDING_MISMATCH、STRICT_EXPRESSION_PARENT_RECEIPT_MISMATCH、STRICT_PRODUCER_ZERO_REVIEW_INVALID、STRICT_ANALYST_NARROWING_PARENT_REQUIRED、STRICT_ANALYST_DISPOSITION_REVIEW_REBOUND 的断言（rg 统计只有 STRICT_PRODUCER_LINEAGE_ 前缀出现一次）；test/strict-production-rework.test.ts 与 strict-production-chain.test.ts 主要覆盖主路径与少数拒绝分支。",
+      "failureScenario": "上述分支被误改（例如修 U50-F02 时改动证据排序、或改审查绑定字段）不会被现有测试发现，可能把严格门从 fail-closed 变成静默放行。",
+      "suggestedFix": "在 test/strict-production-rework.test.ts 增加针对这些码的最小用例（篡改 content/行范围/projectionHash、context 缺失绑定、父收据 version 不符、零处置审查 kind/verdict 不符、narrowed 缺父/自引用），以及 da 区域下哈希不变的用例。只增测试。",
+      "confidence": "high",
+      "scope": "module"
+    }
+  ],
+  "crossFileNotes": [
+    "审查权威的产出位置是整条严格链的结构性问题（U50-F01）：analyst.ts 与 expressions.ts 都把 KnowledgeDispositionReviewV1 当成调用方输入，但宿主只有模型 JSON 可传；StrictPrivateCorpusRuntime 已经在持久化阶段做真实 producer-non-draft 审查并重建表达集（setId 相同、setHash/authoredFingerprintHash/repairNode 不同），说明“提案→审查→封印”两段式才是实际流程，Agent 类型应与之对齐。此项与待决事项④⑤相关。",
+    "expressions.ts 的 authoredFingerprintHash 实际包含零处置审查回执（expressions.ts:103-106），名称暗示只覆盖 authored 内容；宿主替换审查后同一 authored 的 fingerprintHash 改变，进而 repairNode.outputHash/nodeId 改变，而 context.hypothesisExpressionSetHash（StrictAnalysisRuntime.ts:499）仍按模型阶段的 setHash 计算。修 U50-F01 时应一并决定 fingerprint 是否排除审查。",
+    "primitives.ts 的 hashCanonical 与 evaluation 下 IndependentValueReviewer/MiningJudge/StrictProductionFixtureEvaluation、runs/plan/PlanAgentRun 共五份 sortCanonical（158f9b1 测试明确登记），彼此是独立的回执编码合同；数组排序的区域依赖（U50-F02）同样存在于 IndependentValueReviewer.ts:117，应在同一提交中修复以免 projectionHash 两侧失配（U50-F08）。",
+    "gates.ts 的工具检查依赖阶段名，而 PipelineStrategy 与 StrictProductionStages 已有 strictRoleSurface 作为角色单源；建议统一按 strictRoleSurface 判定，避免同一角色两种识别方式。",
+    "lineage.ts 依赖 analysisLoop.ts 的 assertStrictContextIntegrity（analysisLoop 不在本单元）；context 的 evidenceEntryIds 用 assertSameIds 精确相等，其他绑定用 assertContainsIds 包含关系，两种口径的选择理由未注释，宿主 buildProducerInput 为此专门重建了只含最终 epoch 的 producerContext。",
+    "createStrictTypedGateReturnV1 是对 Core createTypedGateReturnV1 的纯转发，保留它只为让 PipelineStrategy 不直接依赖 Core 构造器命名；如公开面收窄（待决事项②），StrictProductionPipeline facade 中的 createStrictTypedGateReturnV1/validateStrictStageToolCallsV1/createCausalRepairNodeV1 再导出（src/production.ts 未导出，fixture 断言其为内部）可一并清理。"
+  ]
+}

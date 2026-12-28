@@ -1,0 +1,21 @@
+# ProjectContext repo / space / relations 补审
+
+基线35302912ac2efaa6a1bc65fdc112a16da75d845f。3文件4300行已全文实际阅读；无产品源码修改、无测试/写操作执行，不修改analysis-review.json。
+
+## 关系与数据流
+
+`spaceProjectContextHandler`回答“项目空间有哪些源目录/仓库、当前文件归谁、接下来读哪个repo”。显式sourceFolders覆盖registry；非显式路径通过ProjectSourceReader捕获scope配置，避免record/replay重新读取全局状态。它核对目录realpath与根边界，保留missing/outside/duplicate诊断；root tree和child-count hotspots都是导航数据。短sourceRef跨仓唯一才接受，同名displayName多匹配时要求唯一folderId/repoId。已qualified ref是导航投影而非文件内容真实性证明。
+
+`repoProjectContextHandler`回答“一个仓库由哪些构建/包系统、target、module、语言、入口、命令与目录组成”。root词法与realpath约束在最前。DiscovererRegistry.withSession覆盖从选择到最终投影，避免可变发现器数组提前释放；冲突、load、targets/files/depgraph异常分别进入结构化query-unavailable，取消信号在阶段和循环处检查，abort不会被discoverer降级吞掉。声明target文件之外还补非target源码；没有发现文件时走受限源码扫描。所有module来自同一partitionRepoModules规则，真实target同名时用清单目录区分身份。声明依赖图与观察到的模块import图分开：可选map需显式seed或includeMapSummary=true才能由partition补seed。
+
+`ProjectRelations`回答“索引里谁调用/引用/继承谁，变更会影响什么，所指证据是否仍与当前文件相符”。ensureIndex负责真实catch-up（可写索引），同root并发共享promise，maxAge只复用成功状态。query读取latest snapshot；generation view以generation/indexedAt/count为key缓存files与symbols（含null负缓存），catchUp后清cache。它不会在普通query中偷偷刷新索引，调用者必须读取index.freshness与coverageGaps。未建索引返回明确query-unavailable，但evidence可独立复核当前源码。
+
+目标解析优先完整限定名，再用文件/行消歧；找不到或多解返回typed错误。ObjC头声明/实现与类扩展有专门counterpart合并，members优先唯一有body定义。relation输出的两端取声明，position/ref取实际关系发生site。模块依赖用repo协议的canonical partition作owner，聚合跨module的import/call/继承/引用边；清单声明依赖不混进去。candidate边默认排除，explicit includeCandidates才包含；certain/trusted保留等级，不把所有边当确定调用。
+
+证据请求会读当前文件并比较ref携带的content hash；无hash或过期时current=false并说明原因，不返回正文，防把新源码误当旧结论证据。当前且includeText的范围最多200行。普通navigation refs、语言/目标计数和项目树均有预算，不能当作完整代码语义分母。
+
+## 入口副作用与边界
+
+repo/space handler经注入sourceReader读取，并不持久化项目状态。ProjectRelations接受宿主repository；openProjectRelationsStore是显式独立SQLite入口，会创建缺失DB，宿主需close；ensureIndex会写索引。关系query保留错误/新鲜度/coverage信息而非把降级静默描述成完整结果。
+
+本轮未增加新确认bug，也未重复另一个agent已有的3条源码probe；重点是补齐完整正文、类型、fallback、取消、缓存、关系证据分级理解。

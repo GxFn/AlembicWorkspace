@@ -1,0 +1,211 @@
+{
+  "unitId": "U19",
+  "moduleSummary": "U19 只有 src/agent/coordination/AgentRunCoordinator.ts（730 行），它是 fan-out profile（generate-session、module-mining-session）的父 run 调度器：按 profile.concurrency 选 partitioner/merger，分层（tiered）或并行地派发 child run，派发前做取消检查和宿主懒构造，调用宿主 onChildResult/onTierComplete（含 checkpoint 持久化），最后合并成父 AgentRunResult；回调失败时抛出带 partialResult/coordinationFailures 的错误。R05 已修过回执与失败边界，现有 172 条相关用例全部通过。本轮用 scratchpad 探针确认了 4 个真实行为偏差：(1) 懒构造产物不校验，畸形输入会让 TypeError 逃出 runOneChild，父 run 提前 reject 且没有 partialResult，而兄弟 child 在 reject 之后才跑完并写 checkpoint；(2) profile 声明的 abortPolicy='finish-tier' 完全没被读取，实际行为是 stop-new；(3) shouldAbort 抛错的归类在 tier 级和 child 级不一致；(4) 单元 id 重复时 dimensionResults/moduleResults 静默覆盖。另外整个文件没有任何日志或诊断事件，生产懒构造路径（childInputFactories）也没有单元测试。",
+  "files": [
+    {
+      "path": "src/agent/coordination/AgentRunCoordinator.ts",
+      "readCompletely": true,
+      "lines": 730,
+      "responsibility": "拥有 fan-out 父 run 的调度生命周期：partitioner/merger 注册表、分层与并发额度、派发前取消复核、宿主懒构造 child 输入、宿主消费回调的失败语义（停止新任务、结算已启动 child、抛出带 partialResult 的错误），以及两套内置的确定性 partition/merge（bootstrap 维度与 ProjectIndex scoped module，含模块 dimConfig、guide 文案和 projectInfo 拼装），并聚合 abandoned 单元。不拥有 child 的实际执行（交给注入的 runChild，即 AgentService.run）、profile 编译（params.concurrency 的覆写在 AgentProfileCompiler）和宿主 checkpoint 持久化（宿主回调负责）。",
+      "interface": [
+        {
+          "name": "AgentRunCoordinator",
+          "kind": "class（具名导出 + default 导出；公开子路径 '.'、'./agent'、'./service'）",
+          "contract": "constructor() 预注册 generateSessionDimensions/projectContextModules 两个 partitioner，以及 generateSessionResults/moduleMiningResults 两个 merger。"
+        },
+        {
+          "name": "AgentRunCoordinator#registerPartitioner(name, partitioner)",
+          "kind": "method",
+          "contract": "同名直接覆盖，返回 this 以便链式调用；不校验 partitioner 产物。"
+        },
+        {
+          "name": "AgentRunCoordinator#registerMerger(name, merger)",
+          "kind": "method",
+          "contract": "同名直接覆盖，返回 this。merger 按下标 1:1 接收 results（按计划顺序），以及父 input 和 profile。"
+        },
+        {
+          "name": "AgentRunCoordinator#canCoordinate(profile)",
+          "kind": "method",
+          "contract": "profile.concurrency 存在且 mode!=='none' 时返回 true；AgentService 据此决定是否走协调路径。"
+        },
+        {
+          "name": "AgentRunCoordinator#run(input, profile, runChild)",
+          "kind": "async method",
+          "contract": "mode 为 none 或无 concurrency 时返回 null。缺 partitioner、partitioner 或 merger 未知时同步抛 Error，此时不会派发任何 child。partitioner 自身抛错（例如 module mining 的 modules 为空）原样冒泡。child 抛错会被转成 status=error 的 child 结果，不会让父 run 失败。取消（abortSignal/shouldAbort）会给未启动的 child 写 aborted 结果，父 status 按 error>aborted>timeout>blocked 取优先级。宿主回调 onChildResult/onTierComplete 抛错、或 tier 级 shouldAbort 抛错时，会停止派发新 child、等已启动 child 跑完，然后抛 Error（cause=首个错误），附带 partialResult（defaultMerge 的结果，status 强制为 error）和 coordinationFailures[]。正常完成时返回 merger 或 defaultMerge 的 AgentRunResult：runId 固定为 `${profile.id}:parent`，usage 是各 child 之和，diagnostics=null。"
+        }
+      ],
+      "consumers": [
+        "src/agent/service/AgentService.ts（构造时注入或 new 一个默认实例；run() 中 canCoordinate 为 true 时调用 run(input, profile, child => this.run(child))，失败记 warn 后原样重抛）",
+        "src/agent/service/index.ts（经 './service' 子路径再导出，根 facade 和 './agent' 也再导出）",
+        "../Alembic/lib/injection/modules/AgentModule.ts:101（DI 单例 agentRunCoordinator，注入 AgentService）",
+        "../Alembic/lib/injection/ServiceMap.ts:33/208（服务类型声明）",
+        "../Alembic/lib/recipe-pipeline/generate/execution/SessionExecutionBuilder.ts:126-217（提供 coordination.onChildResult/onTierComplete 回调与 shouldAbort；onChildResult 内调用 consumeDimensionResult/consumeDimensionError，即 checkpoint 持久化）",
+        "../Alembic/lib/recipe-pipeline/generate/execution/AgentRunInputBuilders.ts:190-240（构造 generate-session 父 input：dimensions、childContexts、childInputFactories）",
+        "../Alembic/lib/recipe-pipeline/generate/execution/AgentRunProjections.ts:475-546（读取 phases.dimensionResults，算 failed/aborted/missing 维度）",
+        "src/agent/runs/module-mining/ScopedModuleMiningAgentRun.ts（经 AgentService 跑 module-mining-session；宿主 ModuleMiningWorkflow.ts 和 IncrementalRescanWorkflow.ts 调用 runModuleMining）"
+      ],
+      "dependencies": [
+        "src/shared/concurrency.ts（createLimit）",
+        "src/agent/service/AgentRunContracts.ts（仅类型：AgentRunInput/Result/Context、CompiledAgentProfile、AgentConcurrencyPlan、AgentProfileRef/Override）",
+        "process.env（ALEMBIC_BOOTSTRAP_CONCURRENCY / ALEMBIC_MODULE_MINING_CONCURRENCY；通过 profile 声明的 env 名读取）"
+      ],
+      "failureHandling": "child 抛错统一转成 error 结果（createChildErrorResult），父 run 继续，这条 catch 只包住 shouldAbort、懒构造和 runChild。宿主回调失败用 fail() 记录首错，之后 runOneChild 不再启动新 child，已启动的 child 照常结算并回调，最后抛出带 partialResult 的 Error。取消只在派发前检查（tier 边界和每个 child 开工前，await 之后会再查一次），不会主动中止正在运行的 child，运行中的 child 靠透传的 abortSignal 停下。缺口：createChildAbortedResult/createChildErrorResult 本身可能在 try 之外抛错，导致 Promise.all 提前 reject，而已启动的兄弟 child 成为脱管任务；shouldAbort 没有 timeout/abort 竞速；所有降级、跳过、取消分支都没有日志。",
+      "testCoverage": "test/agent-surface-floor.test.ts：'coordination public contracts' 覆盖未知 merger 预检、child/tier 回调失败时保留回执并停派、child 各 status 透传、按 tier 排序合并、后续 tier 取消前写 aborted；'coordination asynchronous admission' 覆盖异步 abort 检查期间兄弟失败后不再开工、hook 返回 false 后复核 AbortSignal、复用同一 input 对象时按下标保留回执。test/agent-lifecycle.test.ts：'R05 independent strategy rework cross review' 覆盖预先 abort 时不宣告 tier 完成、回调失败后等待已启动 child 且不启动排队 child。test/pipeline-outcome-abandoned.test.ts 经 AgentService 覆盖 abandonedModules 的聚合与缺省。test/module-mining-agent-run.test.ts 和 test/mining-e2e-pipeline.test.ts 覆盖 module-mining partitioner 链路；test/contract-surface.test.ts 只断言导出存在。缺口：childInputFactories 懒构造（宿主 generate 的生产主路径）没有任何单测；abandonedDimensions、tier 内取消语义（abortPolicy）、shouldAbort 抛错、懒构造抛错或返回畸形产物、单元 id 重复、env 并发解析都没有用例。4 个相关测试文件共 172 条，全部通过。",
+      "layerFit": "放在 agent/coordination 合适，依赖只有 shared 和 service 类型，符合 agent→shared 的分层。但文件同时承载通用调度器和两套业务专用的 partition/merge（模块 guide 中文提示词、projectInfo 拼装、dimConfig 默认值），这些是 generate/module-mining 领域知识，与调度生命周期耦合在一个文件里，并且单元 id 推导在 partitioner 和 merger 中各写了一份。",
+      "verdict": "minor-issues"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U19-F1",
+      "file": "src/agent/coordination/AgentRunCoordinator.ts",
+      "line": 111,
+      "severity": "medium",
+      "category": "error-handling",
+      "title": "懒构造产物未校验，畸形输入让 TypeError 逃出 runOneChild：父 run 提前 reject、没有 partialResult，兄弟 child 在 reject 后才结算并写 checkpoint",
+      "evidence": "L111 `childInput = await resolveLazyChildInput(planned, parentInput);` 直接采用宿主工厂的返回值（L265-272 `return factory({ plannedInput, parentInput });`），没有任何校验。L121-122 `} catch (err: unknown) { result = createChildErrorResult(childInput, err); }` 中，createChildErrorResult 调用 L209 `resolveDimensionId(input)`，后者在 L311 读取 `input.message.metadata?.dimension`，在 L253 读取 `input.profile.id`；这两个 helper 的调用（包括 L105）都不在 try 里。L162 `await Promise.all(tier.map((child) => limit(() => runOneChild(child))))` 会因此 reject。探针结果：工厂对 'a' 返回 `{profile:{id:'c'}}`（缺 message），runChild 按 AgentService.validateRunInput 的行为抛错，最终 out={msg:\"Cannot read properties of undefined (reading 'metadata')\",hasPartial:false}，events=[\"rejected\",\"b-finished\",\"cb:b\"]。",
+      "failureScenario": "宿主 childInputFactories[dimId] 返回缺 message 或 profile 的对象（宿主 JS 调用方，或工厂内部某个分支返回了 undefined/null）。AgentService.run(child) 因 validateRunInput 抛错，coordinator 在 catch 中构造错误结果时二次抛出 TypeError，Promise.all 立即 reject。父 run 以与业务无关的 TypeError 失败，没有 partialResult/coordinationFailures，宿主拿不到其他维度的真实回执。同 tier 里已在运行的兄弟 child 成了脱管任务：父 run reject 之后它们还会执行完，并调用 onChildResult → consumeDimensionResult 写 checkpoint，而宿主此时已经进入失败收口。",
+      "suggestedFix": "1) resolveLazyChildInput 校验工厂产物：isRecord，profile 存在，message.content 是非空字符串，context.source 存在；不满足时 throw new Error(`childInputFactories[${dimId}] returned invalid AgentRunInput: <缺失字段>`)，这样会落入现有 catch，变成该 child 的 error 结果。2) createChildErrorResult/createChildAbortedResult 一律用 planned（partitioner 产物，结构可信）推导 dimId/profileId，不要用工厂产物。3) runOneChild 最外层兜底，保证永不 reject（把内部意外记为 fail('runOneChild', err)），从而维持“已启动 child 必须结算后父 run 才 settle”的不变量。这些改动不改变公开导出，宿主只是在畸形输入下改为收到带 partialResult 的协调错误或该维度的 error 结果。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U19-F2",
+      "file": "src/agent/coordination/AgentRunCoordinator.ts",
+      "line": 108,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "abortPolicy 完全没有被读取：两个生产 profile 都声明 'finish-tier'，实际行为是 stop-new（同 tier 中排队的 child 被跳过）",
+      "evidence": "全文没有任何 abortPolicy 读取，rg 只在 AgentRunContracts.ts:56 的类型声明和两个 profile 定义中命中。generate.profile.ts:25 与 ScopedModuleMiningProfile.ts:31 都声明 `abortPolicy: 'finish-tier'`。但 L108 `if ((await shouldAbort(parentInput)) || failures.length > 0) { result = createChildAbortedResult(childInput);` 对 tier 内每个 child 都做了开工前的取消检查。探针（tiered，concurrency=1，a、b 在 tier0，c 在 tier1，a 运行后置 abort）得到 ran=[\"a\"]，statuses=[\"success\",\"aborted\",\"aborted\"]，同 tier 的 b 没有被“跑完”。",
+      "failureScenario": "运维或宿主按声明理解：用户在 generate 会话 tier0 进行中取消时，当前 tier 会跑完再停。实际上 tier0 中还没拿到并发额度的维度会直接被标为 aborted，宿主 consumeDimensionError 把它们记成失败或中止。阅读 profile 或 2026-07-01 实施文档（其中写着“finish-tier 允许当前 tier 跑完再停”）的人会得出错误结论；如果后续接入 'cancel-running'，也会被静默忽略。",
+      "suggestedFix": "这个问题依赖待用户决定的契约选择（上一轮 runtime-disposition 已把“完整 abortPolicy”记为 retained-with-reason、待范围决策）。可选方案一：在 runChildren 中读取 concurrencyPlan.abortPolicy，'finish-tier' 只在 tier 边界检查取消（同时保留 abortSignal 对运行中 child 的传播），'stop-new' 维持现状，'cancel-running' 暂不支持时明确 throw。方案二：把两个 profile 改为 'stop-new' 并删除未实现的枚举值。两种方案都改变公开类型 AgentConcurrencyPlan 或宿主可见的取消行为，需要用户先拍板；拍板前至少应在两个 profile 定义旁注明当前实际是 stop-new。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U19-F3",
+      "file": "src/agent/coordination/AgentRunCoordinator.ts",
+      "line": 104,
+      "severity": "medium",
+      "category": "observability",
+      "title": "调度器的所有跳过、取消、降级、回调跳过分支都没有日志或诊断事件，违反仓库可观测性规则",
+      "evidence": "文件没有引入任何 Logger 或 DiagnosticsCollector。L104-106 因兄弟失败直接写 aborted；L108-110、L114-115 因取消写 aborted；L121-122 把 child 异常降级为 error 结果；L127 `if (failures.length === 0 || started)` 失败后跳过未启动 child 的回调；L151-158 整批取消剩余 tier；L163 失败后跳过 onTierComplete；L278-280 env 值非法时静默回退 `concurrency.default`。以上分支都没有任何输出。",
+      "failureScenario": "冷启动 bootstrap 中某个维度没有执行，排查时只能看到宿主 '[generate] Dimension child result received' 里的 status=aborted，或者在兄弟失败后什么都看不到（L127 跳过了回调）。无法区分原因是 abortSignal、宿主 shouldAbort、兄弟回调失败，还是 tier 级 shouldAbort 抛错；也无法知道哪个 tier 被整批取消、实际生效的并发度是多少。ALEMBIC_MODULE_MINING_CONCURRENCY=0 或 'abc' 被静默改成 2 时，也没有任何痕迹。",
+      "suggestedFix": "参照 AgentService 的写法，用 @alembic/core/logging 加 observeSafely 包装：run 开始时记录 profileId、mode、生效并发度及其来源（number、env 值或 default 回退）、child 数和 tier 分布；每个 tier 记录开始、取消（原因区分 abortSignal、shouldAbort、prior-failure、shouldAbort-error）和完成；child 跳过时记录 dimId 和原因；回调失败或被跳过时记录 hook 名和 childId；env 解析失败时记录 warn。只增加日志，不改变公开面和返回值。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U19-F4",
+      "file": "src/agent/coordination/AgentRunCoordinator.ts",
+      "line": 203,
+      "severity": "medium",
+      "category": "cancellation-timeout",
+      "title": "协调器的 shouldAbort 没有与 abortSignal 或期限竞速，异步 hook 挂起时父 run 永不结束，与 AgentService preflight 契约不一致",
+      "evidence": "L199-205：`if (input.execution?.abortSignal?.aborted) { return true; } const requested = await input.execution?.shouldAbort?.();`，直接 await。公开契约 AgentRunContracts.ts:173 `shouldAbort?: () => boolean | Promise<boolean>` 允许返回 Promise。AgentService.run 对同一个 hook 使用 `runOperation(() => shouldAbort(), { abortSignal, timeoutMs })`（AgentService.ts:91-98），并注释“等待也必须响应本次signal和显式期限”。",
+      "failureScenario": "宿主把 shouldAbort 实现成异步查询（例如读 IPC 或 DB 的会话状态），某次查询挂起不返回。协调器卡在 L145 或 L108 的 await 上，这时用户触发 abortSignal 也唤不醒它，父 run 和整个 bootstrap 会话永久挂起。非协调 run 在同样情况下会因 signal 或超时返回 aborted/timeout。当前唯一宿主的 shouldAbort 是同步的布尔表达式（SessionExecutionBuilder.ts:220-225），所以属于下一个调用方会踩到的契约漂移。",
+      "suggestedFix": "shouldAbort 改为复用 '#shared/operation.js' 的 runOperation，传入 abortSignal 和 parentInput.execution.timeoutMs（如有）：返回 aborted 或 timeout 时按取消处理并记录原因，返回 error 时按 F5 统一归类。不改变公开类型；宿主可见行为只在 hook 挂起时从“永久挂起”变成“按取消结束”。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U19-F5",
+      "file": "src/agent/coordination/AgentRunCoordinator.ts",
+      "line": 121,
+      "severity": "medium",
+      "category": "error-handling",
+      "title": "shouldAbort 抛错的归类前后不一致：tier 级视为协调失败并抛出；child 级被当作该 child 的 error 结果，并且继续反复调用已坏的 hook",
+      "evidence": "tier 级：L144-149 `try { cancelled = await shouldAbort(parentInput); } catch (err: unknown) { fail('shouldAbort', err, { tierIndex }); cancelled = true; }`。child 级：L108、L112 的 shouldAbort 异常落入 L121-122 `catch (err: unknown) { result = createChildErrorResult(childInput, err); }`，没有调用 fail()，后续 child 继续调用同一个 hook。探针结果：parallel 模式下 r1={status:'error',reply:'predicate broken\\n\\npredicate broken'}（父 run 正常返回），tiered 模式下 r2={thrown:'Agent coordination consumption failed: predicate broken'}。",
+      "failureScenario": "宿主取消谓词出错（例如 taskManager 已被释放，访问时抛错）。parallel 模式（公开可用的 mode）下，每个 child 都被记为 error，reply 是谓词错误文本，父 run 正常返回 status=error。宿主会当成“所有维度业务失败”逐个调用 consumeDimensionError，而不是“取消检查失败、停止会话”。tiered 模式下同一个错误却会让父 run 抛错。非协调 run 的 AgentService preflight 则把它当成 'cancellation check failed' 抛出。同一个故障出现三种语义，宿主无法统一处理。",
+      "suggestedFix": "在 runOneChild 中单独捕获 shouldAbort 的异常：调用 fail('shouldAbort', err, { childId })，并给该 child 写 aborted 结果（不是 error），这样父 run 和 tier 级一样以协调失败抛出（带 partialResult）。只有懒构造和 runChild 的异常继续归为 child error。不改变公开导出；宿主可见变化是：parallel 模式下谓词故障从“返回 error 结果”变成“抛出协调错误”，与 tiered 和 AgentService 一致。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U19-F6",
+      "file": "src/agent/coordination/AgentRunCoordinator.ts",
+      "line": 265,
+      "severity": "medium",
+      "category": "test-gap",
+      "title": "生产主路径 childInputFactories 懒构造，以及 abandonedDimensions、tier 内取消语义，都没有单元测试",
+      "evidence": "L265-272 resolveLazyChildInput 是宿主 generate 每个维度都会走的入口（SessionExecutionBuilder.ts:299 `lazyInputFactory: () => {...}`，经 AgentRunInputBuilders.ts:227 注入 childInputFactories）。但 `rg childInputFactories test` 没有任何命中，`rg abandonedDimensions test` 也没有命中（只有 abandonedModules 经 pipeline-outcome-abandoned.test.ts:306 覆盖）。L112-114 懒构造后复核取消的分支同样没有用例。",
+      "failureScenario": "有人改动懒构造的调用时机（例如移到 limit 外面提前构造），宿主的 emitDimensionStart/childExecutionState 副作用就会在维度拿到额度之前触发，UI 会显示所有维度同时开始；或者工厂之后的取消复核被删掉，取消后仍会开跑已构造好的维度。现有 172 条用例都不会失败。",
+      "suggestedFix": "在 test/agent-surface-floor.test.ts 的 'coordination asynchronous admission' 中补用例：1) 工厂按额度（concurrency=1）依次调用，且只在开工前调用；2) 工厂执行期间触发 abort 时，返回后不调用 runChild，该 child 记为 aborted；3) 工厂抛错时该 child 记为 error，兄弟不受影响；4) 工厂返回畸形产物（配合 F1）；5) generateSessionResults 聚合出 abandonedDimensions；6) abortPolicy 的实际语义（配合 F2 的决定）。只改测试。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U19-F7",
+      "file": "src/agent/coordination/AgentRunCoordinator.ts",
+      "line": 571,
+      "severity": "low",
+      "category": "correctness",
+      "title": "单元 id 重复时 dimensionResults/moduleResults 被 Object.fromEntries 静默覆盖，失败维度会从宿主投影中消失",
+      "evidence": "L571-573 `dimensionResults: Object.fromEntries(results.map((result, index) => [dimensionIds[index] || `dimension-${index}`, result]))`，L600-602 的 moduleResults 写法相同。partitioner 在 L352 和 L431-436 推导 id 时不检查唯一性，childContexts 和 childInputFactories 也按同一个 id 取值（L354、L267、L448）。探针：两个 id 都为 'a' 的维度，第一个返回 error、第二个返回 success，结果 status='error'，keys=['a']，kept='success'。",
+      "failureScenario": "两个维度或模块 id 相同（例如 ScopedModuleMiningAgentRun.normalizeScopedIndexModule 在缺 moduleId/id/modulePath 时以 moduleName 作 id，两个同名的 'utils' 模块就会撞 id）。父结果中只剩后一个 child 的结果，宿主 AgentRunProjections.ts:495 依据 dimensionResults 计算 failedDimensionIds 时漏掉失败的那个。两个 child 还会共享同一份 childContext 和懒构造工厂，宿主 onChildResult 也会对同一个 id 消费两次。",
+      "suggestedFix": "在两个 partitioner 中检测重复 id：直接 throw new Error(`duplicate fan-out unit id: ${id}`)，或者确定性加后缀并记日志（与 ScopedModuleMiningAgentRun 拆分模块的 `#part-N` 去重保持一致）。更稳妥的做法是 merger 改用 childInputs 上的 id（见 F11）。不改变公开面，只有重复 id 这种边缘输入的行为会变。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U19-F8",
+      "file": "src/agent/coordination/AgentRunCoordinator.ts",
+      "line": 185,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "协调失败时的 partialResult 用 defaultMerge 构造，绕过已注册的 merger，缺少 dimensionResults/moduleResults/abandoned* 读回面",
+      "evidence": "L184-185 注释称 `附带原始 child 状态供恢复/读回`，实现为 `const partialResult = { ...defaultMerge(results, profile), status: 'error' as const };`。L72 正常路径是 `merger ? merger(childResults, input, profile) : defaultMerge(...)`，但 runChildren 拿不到 merger。",
+      "failureScenario": "宿主或下一个调用方在 catch 中读取 err.partialResult.phases.dimensionResults，按维度恢复或展示进度（与正常结果读 phases.dimensionResults 的投影 AgentRunProjections.ts:538 同形），读到的是 undefined，只能自己从 childResults 按下标重建 id 映射。目前宿主没有读取 partialResult（rg 无命中），所以属于潜在漂移。",
+      "suggestedFix": "把 merger 传入 runChildren，或者在 run() 中 catch 协调错误后，用 `merger ? merger(results, input, profile) : defaultMerge(...)` 重建 partialResult 再把 status 覆盖为 'error'。这会改变错误对象附带字段的形状（只增加字段），属于宿主可见但向后兼容的变化，不改变导出符号。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U19-F9",
+      "file": "src/agent/coordination/AgentRunCoordinator.ts",
+      "line": 337,
+      "severity": "low",
+      "category": "correctness",
+      "title": "父结果 usage.durationMs 是各 child 耗时之和，并发下高估墙钟时间",
+      "evidence": "L333-338 `durationMs: results.reduce((sum, result) => sum + result.usage.durationMs, 0)`。并发度来自 profile 或宿主（默认 2-3）。宿主 AiDimensionSessionRunner.ts:349-358 在 'Bootstrap agent session run complete' 日志中同时输出了墙钟 durationMs 和 `usage: parentRunResult.usage`。",
+      "failureScenario": "6 个维度、并发 3、每个 60s，墙钟约 120s，但父 usage.durationMs=360s。看日志或做评估 harness 的人会把 usage.durationMs 当成会话耗时，与同一条日志里的墙钟值相互矛盾。",
+      "suggestedFix": "在 run() 开始时记录 startedAt，父 usage.durationMs 改为墙钟耗时；如果需要累计值，可在 phases 中另加 childDurationMsTotal。这会改变宿主可见的数值（目前只用于日志），不改变导出名。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U19-F10",
+      "file": "src/agent/coordination/AgentRunCoordinator.ts",
+      "line": 391,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "child context 原样继承父 context 的 coordination 回调和共享可变资源，嵌套 fan-out 或父级注入共享对象时会串扰",
+      "evidence": "L391-397 `context: stripUndefined({ ...input.context, ...childContext, childContexts: undefined, childInputFactories: undefined, promptContext })`（L515-522 同理），只剥离了 childContexts 和 childInputFactories，coordination、systemRunContext、contextWindow、sharedState、memoryCoordinator 都按引用复制给每个并发 child。上一轮 R05 结论里，FanOutStrategy 对“注入共享可变 loop 对象”明确改为串行，coordinator 没有对应处理。",
+      "failureScenario": "1) 如果某个 child profile 自身也声明了 concurrency（嵌套 fan-out），孙级 child 结算时会调用父级的 onChildResult。宿主的这个回调就是 checkpoint 写入，会以孙级的 dimId 消费并持久化，造成错写或重复写。2) 调用方在父 context 上注入 systemRunContext/contextWindow 时，并发度为 2 的 child 会同时改写同一个窗口对象。当前生产父 context 两者都没有注入，属于潜在漂移。",
+      "suggestedFix": "在两个 partitioner 的 child context 中同时置 `coordination: undefined`。对 systemRunContext、contextWindow、sharedState、memoryCoordinator，要么同样剥离（child 只用 childContexts 中的专属值），要么检测到父级共享对象时把并发降为 1 并记日志（与 FanOutStrategy 一致）。不改变公开导出；当前宿主行为不变。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U19-F11",
+      "file": "src/agent/coordination/AgentRunCoordinator.ts",
+      "line": 562,
+      "severity": "low",
+      "category": "duplication",
+      "title": "单元 id 推导在 partitioner 和 merger 中各写一份，靠下标对齐；业务专用的 partition/merge 与通用调度器混在一个文件",
+      "evidence": "bootstrap：L352 `stringValue(dimension.dimId) || stringValue(dimension.id) || `dimension-${index}`` 与 L564 完全相同。module：L431-436 与 L587-593 的五级回退链完全相同。merger 从父 input.params 重新推导 id，而不是读取 childInputs 上已经确定的 params.dimId/moduleId。L634-680 的 buildScopedIndexModuleDimConfig 含中文 guide 提示词和 allowedKnowledgeTypes 默认值，L608-632 拼装 projectInfo，都是 module-mining 领域知识。",
+      "failureScenario": "以后有人只在 partitioner 中给 id 回退链加一级（例如 modulePath 的规范化），merger 没有同步修改，moduleResults 的键就会与 child 实际使用的 moduleId、宿主回调中的 id 不一致，宿主按 id 读回时取不到结果，而且没有任何报错。",
+      "suggestedFix": "抽出共享的 resolveFanOutUnitId(kind, record, index)，partitioner 和 merger 共用；或者让 runChildren 把最终 childInputs 一并交给 merger（内部签名，Merger 类型不在公开面），merger 直接读 childInput.params.dimId/moduleId。把两套内置 partition/merge 和模块 dimConfig 拼装移到 coordination/builtinFanOuts.ts，本文件只保留调度生命周期（上一轮 R05 结论也建议可分文件）。不改变公开导出。",
+      "confidence": "high",
+      "scope": "module"
+    }
+  ],
+  "crossFileNotes": [
+    "AgentRunCoordinator 与 src/agent/strategies/FanOutStrategy.ts 是两套 fan-out 实现：前者服务 profile 级父 run（生产主路径），后者服务 Runtime 内的 item 策略（公开保留）。两者在共享可变 context 串行化（F10）、tier 和并发解析、取消语义上已经出现差异。收敛属于“公开面收窄”和“旧 insight 链与 strict 链收敛”待决事项，不宜单方面合并。",
+    "abortPolicy（F2）的语义缺口横跨 AgentRunContracts.ts（类型）、generate.profile.ts 和 ScopedModuleMiningProfile.ts（声明），以及 wakeflow-ledger 中 2026-07-01 实施文档里“finish-tier 允许当前 tier 跑完”的描述。修复需要三处一起改，并取得用户对取消契约的决定。",
+    "取消检查重复：coordinator 每个 child 开工前调用一次 shouldAbort，随后 AgentService.run(child) 的 preflight 再调用一次（且带 runOperation 竞速）。两处契约不一致（F4、F5），建议统一由 AgentService preflight 承担竞速和错误归类，coordinator 只负责 tier 边界和失败停派。",
+    "协调失败错误是 Object.assign(new Error(...), { partialResult, coordinationFailures }) 形式的匿名扩展；src/agent/runs/result.ts 的 runFailure 用了同样手法。仓内已有 AgentExecutionTimeoutError 这样的具名错误类，可考虑统一为具名的 AgentCoordinationError，方便宿主做类型守卫（涉及公开面时需按公开面收窄的决定处理）。",
+    "父结果 runId 固定为 `${profile.id}:parent`，child 的错误和中止结果 runId 为 `${dimId}:error`/`${dimId}:aborted`，跨会话不唯一。AgentService 的普通 run 使用 runtime.id 或 randomUUID()。目前宿主没有用 runId 关联 coordinated 结果，因此不单列为发现，但如果后续要做持久化关联，需要改为唯一 id。",
+    "ScopedModuleMiningAgentRun.normalizeScopedIndexModule 在缺 id 时以 moduleName 作 moduleId，与本文件 partitioner 的回退链（moduleId→id→modulePath→path→module-${index}）不同，并且只对拆分出的子模块去重，原始模块之间的 id 冲突（F7）需要在其中一侧兜住。"
+  ]
+}

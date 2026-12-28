@@ -1,0 +1,360 @@
+{
+  "region": "R11",
+  "scope": "Bounded read-only review of AgentRuntime tool-round receipt lifecycle and actual ToolExecutionPipeline consumers",
+  "baselineHead": "4ac13c84d15ed362e470c4d59372f26c0d481853",
+  "reviewedAt": "2026-09-26T23:56:08.031044+00:00",
+  "noCommitReason": "Root owns source/formal tests/docs/ledger and commits. Reviewer only wrote ignored probes/report; no source changes, build/fullcheck, live API key/model, neighbor mutation, Wakeflow mutation or subagent spawn.",
+  "findingSummary": {
+    "confirmedP1": 0,
+    "confirmedP2": 1,
+    "status": "One late-cancel host dispatch gap has RED and a passing allow control; root notified. No additional source change proposed under uncertain callback-mutation semantics."
+  },
+  "findings": [
+    {
+      "id": "R11-RECEIPT-1",
+      "priority": "P2",
+      "file": "src/agent/runtime/toolPipeline/runtimeBridge.ts",
+      "line": 38,
+      "problem": "Runtime checks abort after its before Hook, then awaits pipeline before middleware. An allowed runtime SafetyPolicy can synchronously request cancellation during policy evaluation, but executeRuntimeToolCall subsequently enters the injected toolRouter.execute with an already-aborted signal.",
+      "actualCallerChain": [
+        "AgentRuntime.reactLoop",
+        "#processToolCalls before Hook then abort check",
+        "default ToolExecutionPipeline",
+        "runtimeSafetyGate -> PolicyEngine.validateToolCall -> host SafetyPolicy.needsApproval",
+        "runtimeBridge builds request and calls ToolRouterContract.execute"
+      ],
+      "red": "Actual Runtime + PolicyEngine with a SafetyPolicy subclass cancels in needsApproval and returns false (approval not needed). router.execute count is 1; expected 0. Same configuration without cancellation invokes exactly 1 and retains the completed envelope.",
+      "probe": "tmp/agent-tool-round-review-2026-09-26/receipt-cancel-probe.test.ts",
+      "log": "tmp/agent-tool-round-review-2026-09-26/receipt-cancel-probe-red-complete-envelope.log",
+      "result": {
+        "tests": 2,
+        "failed": 1,
+        "passed": 1,
+        "exitCode": 1
+      },
+      "fixtureBoundary": "The final probe returns a complete valid envelope including diagnostics/trust. Its cancellation is explicit and fake clock prevents unrelated fixture timeout. No real tool I/O/API call was performed.",
+      "impactLimit": "Proves entry into an injectable host router after cancellation, not real default filesystem execution: built-in ToolRouterAdapter performs another signal check.",
+      "minimalRepair": "Add the final signal fence at the host dispatch boundary after request preparation and before invoking router.execute. Preserve after-chain handling of previously confirmed results; do not abort the after chain or change custom middleware throw behavior. Classify the unstarted call explicitly as cancelled rather than fabricating successful host work.",
+      "testOwner": "runtime-efficiency.test.ts for bridge/default pipeline gate and AgentRuntime.test.ts or existing lifecycle owner for the actual pre-dispatch cancellation entry."
+    }
+  ],
+  "currentOrder": [
+    "Cap active model tool calls at MAX_TOOL_CALLS_PER_ITER=8; preserve the existing log/truncation diagnostics and later not-executed nudge.",
+    "Append assistant proposal with cloned top-level args, original reasoning text and continuation before processing active calls.",
+    "Reset/get one round tool budget. At each call: abort check -> developer tool-start event/progress -> bus start -> await tool-before Hook -> abort check.",
+    "Hook false produces the existing blocked result; otherwise gates run before cache and host. Host envelope goes through evidence -> memory -> tracker -> trace -> submission ledger in current order.",
+    "Construct one ToolCallEntry retaining args/result/envelope references; push the same entry to ctx.toolCalls and Runtime.toolCallHistory before onToolCall notification.",
+    "Notify onToolCall through observeSafely. The Pipeline attempt reads history at this exact point by args/result identity.",
+    "Derive success using readToolObservation; record per-tool PCV result and round deltas immediately, before formatting or later call cancellation.",
+    "Get remaining round quota; limit envelope.text when it is a valid envelope, otherwise limit the original fallback value. If code.read text changes, invalidate the read view and record its diagnostic.",
+    "Record presented character usage. Keep existing dedupMessage compatibility replacement after accounting; increment submission count only under existing metadata branch.",
+    "Build/send tool-end progress and bus event; emit after Hook; append model tool-result text and persistedSubmission metadata.",
+    "After the full batch only: add cap nudge, mark used schemas expanded, end tracker round/update plan, end trace round, capability onAfterStep, state transitions and exit policy."
+  ],
+  "proposedBoundary": {
+    "module": "One internal tool receipt presentation module, not a public API or a second tool execution layer.",
+    "cohesiveResponsibility": "Project an already-recorded tool receipt into the existing model-history text and the read-view invalidation decision under the explicit round quota. Keep durable facts separate from limited/redacted presentation.",
+    "inputs": [
+      "ToolCallEntry or narrow call/result/envelope fields without copying semantic references",
+      "Existing metadata fields needed by the unchanged compatibility branch",
+      "Explicit quota already computed by BudgetController"
+    ],
+    "outputs": [
+      "Model-visible text",
+      "Whether this code.read presentation invalidates the current read view",
+      "If useful, the original unmodified presentation length needed for the current pre-dedup accounting"
+    ],
+    "constraints": [
+      "No Runtime/LoopContext object accepted",
+      "No router/gate/cache/observer execution",
+      "No PCV/history/budget writes or phase transitions",
+      "No canonical ToolResultEnvelope or V1 public contract migration",
+      "Do not add a separate trivial constructor merely to move an object literal; keep the extraction about receipt presentation"
+    ],
+    "keptInRuntime": [
+      "Same shared entry publication and onToolCall identity/timing",
+      "Success computation and PCV writes at the existing pre-format location",
+      "Quota selection and character accounting",
+      "Read-view invalidation mutation and diagnostics",
+      "Start/end events, Hook order, messages and round end"
+    ],
+    "whyNotReuseMessageAdapterDirectly": "MessageAdapter.formatToolResult(toolName,rawResult) has no quota argument and reads its own getToolResultQuota. Replacing the current explicit shared-round/remaining quota would change behavior. Its public compatibility entry is retained; do not extend it just to route this internal policy.",
+    "orderingRisk": "Moving formatting before receipt publication or PCV changes evidence retained on formatting failure. Moving notification after cloning or delayed record breaks Pipeline partial result envelope recovery."
+  },
+  "compatibilityObservations": [
+    {
+      "topic": "Trusted callback mutation and identity",
+      "classification": "Compatibility observation, not confirmed new defect",
+      "evidence": "ToolCallHook is a void callback with mutable args and unknown result; default Runtime passes original references. Pipeline attempt.ts uses identity to recover native envelope. Main AiScanService forwards priorHook and then projects created candidates. No scanned real consumer actively mutates the receipt.",
+      "decision": "Do not introduce clone/freeze or a new mutation-isolation contract in this bounded refactor. Throw/rejection isolation already exists. Any future change must migrate the explicit identity consumer with its partial result tests."
+    },
+    {
+      "topic": "Custom middleware failure",
+      "classification": "Existing public behavior",
+      "evidence": "runtime-efficiency explicitly expects custom before and after exceptions to reject and stop later after hooks. Short-circuit false/zero/null/empty results remain distinct and still invoke after hooks.",
+      "decision": "Do not blanket-convert middleware failures into harmless observation errors."
+    },
+    {
+      "topic": "Dedup compatibility field",
+      "classification": "Retained surface with no production writer",
+      "evidence": "Full src/test rg found only ToolMetadata.dedupMessage declaration and AgentRuntime presentation branch; no production assignment.",
+      "decision": "Preserve field/branch and its accounting order; do not invent a new dedup producer or promote this to a current bug."
+    },
+    {
+      "topic": "Tool character budget floors",
+      "classification": "Intentional existing compatibility policy",
+      "evidence": "BudgetController keeps MIN_TOOL_CHARS=400; knowledge output caps at 500; evidence annotation is preserved by limiter. These are not unconditional hard round-character bounds.",
+      "decision": "Preserve all values and order; no budget redesign in receipt extraction."
+    },
+    {
+      "topic": "Cancelled batch state",
+      "classification": "Current control flow boundary",
+      "evidence": "The per-call abort exits before later tools and before normal endRound/onAfterStep. Already completed entries and their PCV deltas are recorded before the next abort check.",
+      "decision": "Do not run normal round-end credit/state changes from a new finally block or fabricate receipts for unexecuted host operations."
+    },
+    {
+      "topic": "Continuation and tool cap",
+      "classification": "Existing guarded protocol compatibility",
+      "evidence": "SDK continuation replay checks current tool/text projection and bindings, rejecting stale native metadata after projection changes.",
+      "decision": "Preserve reasoning/continuation delegation and cap behavior; do not repair or forge provider signatures from a new receipt helper."
+    }
+  ],
+  "validation": [
+    {
+      "owner": "reviewer",
+      "command": "node node_modules/vitest/vitest.mjs run test/AgentRuntime.test.ts test/hook-system.test.ts test/EvidenceToolAndQuota.test.ts --maxWorkers=2",
+      "node": "Node22 via tmp/npm-cache/_npx/52027bd8fc0022aa/node_modules/.bin on PATH",
+      "log": "tmp/agent-tool-round-review-2026-09-26/receipt-existing-owners.log",
+      "files": 3,
+      "passed": 70,
+      "failed": 0,
+      "exitCode": 0
+    },
+    {
+      "owner": "reviewer",
+      "command": "node node_modules/vitest/vitest.mjs run test/runtime-efficiency.test.ts test/tool-output-compression.test.ts --maxWorkers=2",
+      "node": "Node22 on the same PATH",
+      "log": "tmp/agent-tool-round-review-2026-09-26/receipt-pipeline-projection-baseline.log",
+      "files": 2,
+      "passed": 110,
+      "failed": 0,
+      "exitCode": 0
+    },
+    {
+      "owner": "reviewer",
+      "command": "node node_modules/vitest/vitest.mjs run --config tmp/agent-tool-round-review-2026-09-26/receipt-cancel-probe.config.ts --maxWorkers=1",
+      "node": "Node22 on the same PATH",
+      "log": "tmp/agent-tool-round-review-2026-09-26/receipt-cancel-probe-red-complete-envelope.log",
+      "files": 1,
+      "passed": 1,
+      "failed": 1,
+      "exitCode": 1,
+      "configNote": "Base config spread, test.include explicitly replaced. No mergeConfig concatenation."
+    }
+  ],
+  "testConsolidation": {
+    "newPermanentFileNeeded": false,
+    "owners": [
+      "AgentRuntime.test.ts: actual receipt/PCV/batch cancellation and message ordering",
+      "runtime-efficiency.test.ts: default/custom middleware order, cache, host boundary and failure contract",
+      "agent-lifecycle.test.ts: Pipeline partial native envelope identity and no side-effect replay",
+      "hook-system.test.ts: veto vs observer failures",
+      "ContextWindow.test.ts/tool-output-compression.test.ts: fact-preserving limiting and presentation",
+      "BudgetController.test.ts: quota initialization/reset and actual budget values"
+    ],
+    "keepDistinct": "Raw host receipt tests, model presentation tests and developer-event redaction test different authorities; do not consolidate by deleting one simply because each mentions tool results.",
+    "optionalExtractionCross": "Use a fixed 4ac13c8 reference to compare valid envelope, fallback legacy result, usable partial/failure, read truncation, submission and compatibility dedup outputs; also assert original args/result/envelope identities. These may remain temporary parity probes rather than a new mirrored permanent suite."
+  },
+  "sources": [
+    {
+      "path": "src/agent/runtime/AgentRuntime.ts",
+      "sha256": "3dee1e05ee71fd0bd7e7d3682cc05bb7818d0e92a5df69bbfb13d86c8d0e0636",
+      "role": "Tool batch lifecycle and receipt publication",
+      "callers": "AgentService/SingleStrategy/PipelineStrategy/FanOutStrategy -> reactLoop -> #processToolCalls",
+      "conclusion": "Read #processToolCalls in full plus #runReactLoop/#performReactLoop, input and finalization consumers. Keep execution order/state writes here."
+    },
+    {
+      "path": "src/agent/runtime/ToolExecutionPipeline.ts",
+      "sha256": "108f6f1bff741cdf46b783d44c013b5dd3a8f6498267937bdb7a353dae54c9a4",
+      "role": "Public middleware entry/factory",
+      "callers": "AgentRuntime default pipeline; runtime/index public facade; runtime-efficiency and public-contract fixture",
+      "conclusion": "Full. Retain public .use/.execute and default gates before cache; after chain registration order remains."
+    },
+    {
+      "path": "src/agent/runtime/toolPipeline/contracts.ts",
+      "sha256": "a864e2c5f951b598fb34c37510ef5b52c54620fa1c5ba86e36a3dd514ff61a84",
+      "role": "Narrow default pipeline ports plus compatible public middleware context",
+      "callers": "All toolPipeline modules and public ToolExecutionPipeline",
+      "conclusion": "Full. Public middleware still accepts AgentRuntime+LoopContext; new receipt presenter must not require those broad ports."
+    },
+    {
+      "path": "src/agent/runtime/toolPipeline/engine.ts",
+      "sha256": "566b07bf531fe2a8d3ab768a85d9587c718e0c72d936c005d8651e98e11c07f7",
+      "role": "before/executor/after lifecycle",
+      "callers": "ToolExecutionPipeline.execute",
+      "conclusion": "Full. before short circuit still runs after hooks; explicit custom before/after failures propagate by existing tested contract."
+    },
+    {
+      "path": "src/agent/runtime/toolPipeline/runtimeBridge.ts",
+      "sha256": "e1be5b47f00adf60d5f419ba5d70b9b3f8873c6c645d103182c0bbbba3aa8a9c",
+      "role": "Sole runtime-to-host tool router request/receipt boundary",
+      "callers": "executeToolPipeline default executor",
+      "conclusion": "Full. Confirmed P2 late cancellation before host dispatch. Keep request shared ports and original envelope identity."
+    },
+    {
+      "path": "src/agent/runtime/toolPipeline/accessGates.ts",
+      "sha256": "4cc9c6bdb338c8dcf0d9497f507d91cb22418f5ddb12fafba80b76ea684c99cb",
+      "role": "Allowlist, argument bounds and runtime safety policy",
+      "callers": "createToolPipeline default before chain",
+      "conclusion": "Full. Gate decisions precede cache and host; existing false Hook veto remains separate at Runtime."
+    },
+    {
+      "path": "src/agent/runtime/toolPipeline/phaseGates.ts",
+      "sha256": "2ea0db99758e663fffab8d5850aad83db105a25626ebd6230cca500e3c14ddf6",
+      "role": "Existing stage action restrictions",
+      "callers": "createToolPipeline default before chain",
+      "conclusion": "Full. Preserve all phase constraints; no new production gate proposed."
+    },
+    {
+      "path": "src/agent/runtime/toolPipeline/duplicateCache.ts",
+      "sha256": "3afb87a001d6218a99825835b5afd2a17682ea6ba647d46050e55e4f92e5d6b7",
+      "role": "Snapshot-bound deterministic read cache",
+      "callers": "createToolPipeline before/after",
+      "conclusion": "Full. Side effects/mutable state reads bypass cache; cache snapshots happen before evidence annotation."
+    },
+    {
+      "path": "src/agent/runtime/toolPipeline/observations.ts",
+      "sha256": "8f64c909d4bb2bb839b553c184dea8b18656b065f75a68f46dabc26282ad6e2e",
+      "role": "Evidence/memory/tracker/trace observations and optional events",
+      "callers": "createToolPipeline and opt-in exported middleware",
+      "conclusion": "Full. Evidence is captured before downstream observations, confirmed partial capture is retained; default events belong to Runtime after formatting."
+    },
+    {
+      "path": "src/agent/runtime/toolPipeline/submissionLedger.ts",
+      "sha256": "8d72c72bae6f2f9b5540823954c7faef73c1e874a37b32a0ae83f5563ca1e755",
+      "role": "Register actual persisted knowledge submissions",
+      "callers": "createToolPipeline final after middleware",
+      "conclusion": "Full. Core-created outcome and payload remain authority; no pre-submit dedup gate."
+    },
+    {
+      "path": "src/agent/runtime/BudgetController.ts",
+      "sha256": "36b5532c0b8d1585eb1fe32dba8f0902a54b112a640e5e361b8134605626f22a",
+      "role": "Session/iteration budgets; round presentation character quotas",
+      "callers": "AgentRuntime and MessageAdapter compaction",
+      "conclusion": "Tool budget section full plus setup and current consumers. Keep 400-char floor and quota accounting ownership."
+    },
+    {
+      "path": "src/agent/runtime/MessageAdapter.ts",
+      "sha256": "5b4da00e2d8f9075871e647f8567187c93d2fc9db711fc83f088ce98cc0529c3",
+      "role": "Raw/ContextWindow message operations and formatting compatibility helper",
+      "callers": "AgentRuntime loop and public runtime facade",
+      "conclusion": "Append methods, adapters and formatToolResult reviewed. Existing formatToolResult has implicit quota and cannot replace explicit round quota unchanged."
+    },
+    {
+      "path": "src/agent/context/ContextWindow.ts",
+      "sha256": "4c8009084794651a32e305a8558256fe00d64311d5767e7f37ca08e985d086a5",
+      "role": "History storage/projection/read-view lifecycle and limitToolResult",
+      "callers": "MessageAdapter/BudgetController/Runtime",
+      "conclusion": "Tool-call/result append, read-view invalidation, quota and limiter branches reviewed. Formatting uses copies; provider text limiting must not mutate durable receipt."
+    },
+    {
+      "path": "src/agent/strategies/pipeline/attempt.ts",
+      "sha256": "20e3692a08b8c35321cebab94ffea529b325f0a3ea412bbb320f4a9c1301c8fe",
+      "role": "Timed stage attempt and confirmed partial receipts",
+      "callers": "PipelineStrategy executeAttempt",
+      "conclusion": "Full. onToolCall matches args/result object identity in runtime history to retain original envelope; preserve this trusted internal seam."
+    },
+    {
+      "path": "src/agent/runtime/HookSystem.ts",
+      "sha256": "9f3201376ee749e6199577eaadc7987f55a62947f42b282fb708b56a65cab985",
+      "role": "Control before Hook and isolated observation Hooks",
+      "callers": "Runtime before/after tool and LLM events",
+      "conclusion": "Relevant emit and diagnostic behavior reviewed. Only tool:execute:before false is a veto; after Hooks remain observations."
+    },
+    {
+      "path": "src/agent/utils/toolOutcomes.ts",
+      "sha256": "011d47341c6d1c8893103d71e351fa22efd52b1d4323bec2a8130ec02ab253ac",
+      "role": "Transport/inner-payload outcome normalization",
+      "callers": "Runtime/PCV/Tracker/Trace/production consumers",
+      "conclusion": "Relevant full observation and persisted-submission/read-path functions reviewed. Keep failure precedence and partial usable result handling."
+    },
+    {
+      "path": "src/tools/kernel/presenter.ts",
+      "sha256": "5285a1761a31547b92e673ce16b1b27eb5ada76b4979952fdab250ad58109928",
+      "role": "Strict envelope type guard and ordinary text presenter",
+      "callers": "Runtime formatting and tool consumers",
+      "conclusion": "Full guard reviewed. Valid envelopes use their text; do not replace structured business data with limited/redacted text."
+    },
+    {
+      "path": "src/tools/kernel/result.ts",
+      "sha256": "18dbd3c0513805f13da7952cf56e380994077861fe190b987ed38e356dfa8197",
+      "role": "Public host envelope and ordinary output contract",
+      "callers": "Host ToolRouterContract and runtimeBridge",
+      "conclusion": "Envelope/status/diagnostic/trust and projection contract reviewed. Public shapes unchanged."
+    },
+    {
+      "path": "src/agent/memory/MemoryCoordinator.ts",
+      "sha256": "3498d02b7f7d10ee2cdf3af74e5998981a489e49107e0725389215e280ab51a8",
+      "role": "Memory observation cache owner",
+      "callers": "Default pipeline observationRecord",
+      "conclusion": "recordObservation catches own failures; do not blanket-swallow all public middleware errors based on its observer label."
+    },
+    {
+      "path": "src/agent/memory/ActiveContext.ts",
+      "sha256": "14d1a6ca89e9114f377b59499ff34efa0f2ce44a67721d6f6c46376d42098248",
+      "role": "Trace actions/observations and working memory",
+      "callers": "Default pipeline traceRecord",
+      "conclusion": "recordToolCall consumes confirmed envelope and success/read-path vocabulary; keep before Runtime history presentation."
+    },
+    {
+      "path": "src/ai/transport/sdkContinuation.ts",
+      "sha256": "d13ec78cba9c0045b37c21f8e82188b851fa7bc01acf694ea51dea7d4528241f",
+      "role": "Opaque native continuation capture/binding/replay",
+      "callers": "SDK protocol projection",
+      "conclusion": "Current continuation guard rejects changed tool/text projection; do not forge continuation metadata during tool cap/refactor."
+    },
+    {
+      "path": "src/ai/transport/sdkProtocol.ts",
+      "sha256": "c3543b1bce8f810035b401401b62b09f158108593706a8b0bf55cf210b84bc98",
+      "role": "SDK wire projection",
+      "callers": "Provider transport",
+      "conclusion": "Input projection seam reviewed; current message/tool args remain authoritative after continuation validation."
+    }
+  ],
+  "neighborReadOnlyConsumer": {
+    "path": "../Alembic/lib/cli/AiScanService.ts",
+    "sha256": "cd62af69eeefffd532a63a8810503040b718ba3f41fd0a3a7800227883c77e78",
+    "role": "Actual Main onToolCall consumer that forwards prior notification and projects created Recipe results; no writes"
+  },
+  "evidenceHashes": [
+    {
+      "path": "tmp/agent-tool-round-review-2026-09-26/tool-receipt-baseline-snapshot.json",
+      "sha256": "2d42644d0a9572f838400e5f3127a72bb3cc8e94395c085f11fe527c3a3e7b96"
+    },
+    {
+      "path": "tmp/agent-tool-round-review-2026-09-26/receipt-cancel-probe.config.ts",
+      "sha256": "30101e186d9d099c2f1a80d3bf88b9ded6f2cef9eab73f4c42608ccb8eb6a9a2"
+    },
+    {
+      "path": "tmp/agent-tool-round-review-2026-09-26/receipt-cancel-probe.test.ts",
+      "sha256": "a74b733ed53d0e9389c1069e78251bdece340f0643f5d0b948e63962a0c04731"
+    },
+    {
+      "path": "tmp/agent-tool-round-review-2026-09-26/receipt-cancel-probe-red.log",
+      "sha256": "16d9426ed00d8b5d694e9591d445d562ba28bc080fbdf14040084f40e9ebb963"
+    },
+    {
+      "path": "tmp/agent-tool-round-review-2026-09-26/receipt-cancel-probe-red-complete-envelope.log",
+      "sha256": "6fc43f442c866896310557b636b05f96d6c3203ab98ea87c936021b83a32d87b"
+    },
+    {
+      "path": "tmp/agent-tool-round-review-2026-09-26/receipt-existing-owners.log",
+      "sha256": "b571e4d3ab7d15e4f75ddb322d6ee9bd53c413d04f600e7da86781c5406fb571"
+    },
+    {
+      "path": "tmp/agent-tool-round-review-2026-09-26/receipt-pipeline-projection-baseline.log",
+      "sha256": "7ad20579bc9a03020801e922cdba3f5f31b7f57aa0c33692cb1174f9513e4f8e"
+    }
+  ],
+  "nextStep": "Root decides and implements the minimal receipt presentation extraction and confirmed cancellation fence, then requests same-entry GREEN plus identity/order/permission/partial controls. Public 15 exports/451 bindings and V1 retirement boundary remain unchanged. All reviewer dynamic processes have finished."
+}

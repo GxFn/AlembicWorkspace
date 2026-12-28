@@ -1,0 +1,394 @@
+{
+  "unitId": "U53",
+  "moduleSummary": "src/agent/runs/ 是宿主可直接调用的“任务级 run helper”层：每个 helper 把一类系统任务（进化审计、模块挖掘、Plan 选择/严格 Plan 认知、关系发现、扫描抽取）组装成 AgentService.run 的 AgentRunInput，并把 AgentRunResult 投影成宿主友好的结果；result.ts 提供统一的失败载体（cause/partialResult）。整体分层正确（只依赖 agent/service、agent/utils、agent/prompts 与 @alembic/core 子路径），但存在几类跨文件共性问题：①所有 helper 都不透传 execution.abortSignal/shouldAbort/timeoutMs，宿主无法取消长任务（模块挖掘 daemon job 取消后 fan-out 仍继续）；②结果投影与门控判定不同源（进化审计按调用计数而门控按 Recipe 归并），宿主汇总被放大；③若干“输入看似生效但实际被丢弃”的契约漂移（模块挖掘 budget、扫描 onParseError、扫描文件 language）；④解析失败静默回退（关系发现）或可修复性分类与实际相反（严格 Plan 修复）。",
+  "files": [
+    {
+      "path": "src/agent/runs/index.ts",
+      "readCompletely": true,
+      "lines": 14,
+      "responsibility": "runs 家族的内部聚合出口：再导出各 run helper 与投影函数，供 src/agent/service/index.ts（@alembic/agent/service 子路径）挑选公开。不拥有任何逻辑；不是包子路径本身（@alembic/agent/runs 由 src/runs.ts 提供且只公开 runStrictPlanAgent）。",
+      "interface": [
+        { "name": "projectEvolutionAuditResult / runEvolutionAudit", "kind": "re-export(function)", "contract": "见 EvolutionAgentRun.ts" },
+        { "name": "runModuleMining", "kind": "re-export(function)", "contract": "见 ScopedModuleMiningAgentRun.ts" },
+        { "name": "PlanContextProjectionV1 / runPlanAgent / runStrictPlanAgent", "kind": "re-export(type/function)", "contract": "见 PlanAgentRun.ts；其中 runStrictPlanAgent 与 PlanContextProjectionV1 经此出口无任何消费者（src/runs.ts 直接从 PlanAgentRun.js 导入）" },
+        { "name": "projectRelationDiscoveryResult / runRelationDiscovery", "kind": "re-export(function)", "contract": "见 RelationAgentRun.ts" },
+        { "name": "runScanAgentTask / toScanFileCache / projectScanRunResult", "kind": "re-export(function)", "contract": "见 ScanAgentRun.ts / ScanRunProjection.ts" },
+        { "name": "runTranslationJson", "kind": "re-export(function)", "contract": "见 TranslationAgentRun.ts（不在本单元）" }
+      ],
+      "consumers": [
+        "src/agent/service/index.ts（挑选 10 个绑定公开到 @alembic/agent/service）",
+        "test/module-mining-agent-run.test.ts（断言 runModuleMining 经 runs/index 接线）"
+      ],
+      "dependencies": ["./evolution/EvolutionAgentRun.js", "./module-mining/ScopedModuleMiningAgentRun.js", "./plan/PlanAgentRun.js", "./relation/RelationAgentRun.js", "./scan/ScanAgentRun.js", "./scan/ScanRunProjection.js", "./translation/TranslationAgentRun.js"],
+      "failureHandling": "无逻辑，不涉及。",
+      "testCoverage": "test/module-mining-agent-run.test.ts 覆盖 runModuleMining 接线；test/contract-surface.test.ts 经 service 子路径间接覆盖。",
+      "layerFit": "合适（agent 层内部聚合）。runStrictPlanAgent/PlanContextProjectionV1 的再导出是无消费者的冗余出口。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/runs/result.ts",
+      "readCompletely": true,
+      "lines": 9,
+      "responsibility": "统一构造 run helper 的失败错误：Error 带 cause=AgentRunResult 与 partialResult=同一结果，宿主可据此检查已确认的工具副作用。不负责结果投影。",
+      "interface": [
+        { "name": "runFailure", "kind": "function", "contract": "输入 (AgentRunResult, message)；返回 Error & { partialResult: AgentRunResult }，cause 与 partialResult 指向同一对象；不抛错。" }
+      ],
+      "consumers": [
+        "src/agent/runs/evolution/EvolutionAgentRun.ts（状态失败与决策不完整）",
+        "src/agent/runs/module-mining/ScopedModuleMiningAgentRun.ts（fan-out 非 success）",
+        "src/agent/runs/plan/PlanAgentRun.ts（Plan/严格 Plan run 非 success）",
+        "src/agent/runs/relation/RelationAgentRun.ts（关系发现非 success）"
+      ],
+      "dependencies": ["../service/AgentRunContracts.js（type）"],
+      "failureHandling": "仅构造；partialResult 是原始 AgentRunResult 而非各 helper 的投影结果（见 U53-F8）。",
+      "testCoverage": "test/agent-surface-floor.test.ts 通过 runRelationDiscovery 失败用例断言 cause；无单独单测（逻辑过薄，可接受）。",
+      "layerFit": "合适；config/layer-contract.json 已登记为无依赖叶子。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/agent/runs/evolution/EvolutionAgentRun.ts",
+      "readCompletely": true,
+      "lines": 157,
+      "responsibility": "组装 evolution-audit profile 的运行请求（recipes/projectOverview/dimension 写入 params 与 strategyContext.existingRecipes，proposalSource 经 sharedState 透传），校验每个输入 Recipe 都有成功决策，并把工具回执投影为 proposed/deprecated/skipped 计数。不拥有决策判定逻辑（委托 utils/toolOutcomes）。",
+      "interface": [
+        { "name": "EvolutionAuditRecipe / EvolutionAuditProjectOverview / EvolutionAuditResult", "kind": "interface", "contract": "输入 Recipe 结构（含可选 auditHint、impactEvidence）、项目概览、结果计数。" },
+        { "name": "runEvolutionAudit", "kind": "async function", "contract": "recipes 为空直接返回全 0；run 非 success 抛 runFailure；决策 ID 数 < recipes.length 抛 runFailure（含 pending 列表）；否则返回 projectEvolutionAuditResult。无取消/超时参数。" },
+        { "name": "projectEvolutionAuditResult", "kind": "function", "contract": "按工具调用逐条计数（非按 Recipe 归并、不限定期望 ID），返回 EvolutionAuditResult。" },
+        { "name": "collectEvolutionDecisionIds", "kind": "function", "contract": "collectSuccessfulEvolutionIds 的薄包装；注释称“公开兼容入口”但未经任何公开子路径导出。" }
+      ],
+      "consumers": [
+        "../Alembic/lib/recipe-pipeline/generate/incremental/IncrementalRescanWorkflow.ts（增量 rescan 的进化审计；proposed/deprecated 累加进 auditSummary.proposalsCreated/immediateDeprecated 并写入响应）",
+        "../Alembic/bin/cli.ts（CLI 进化审计命令，打印计数与 JSON 输出）",
+        "src/agent/runs/index.ts → src/agent/service/index.ts（公开 runEvolutionAudit、projectEvolutionAuditResult）",
+        "test/agent-surface-floor.test.ts（projectEvolutionAuditResult、collectEvolutionDecisionIds）"
+      ],
+      "dependencies": ["@alembic/core/evolution（type）", "../../runtime/AgentRuntimeTypes.js（type）", "../../service/AgentService.js（type）", "../../utils/toolOutcomes.js", "../result.js"],
+      "failureHandling": "非 success 与决策不完整均抛 runFailure（partialResult 为原始 AgentRunResult，不含审计投影）；不支持取消/超时；空 recipes 直接短路返回。",
+      "testCoverage": "test/agent-surface-floor.test.ts 仅覆盖 projectEvolutionAuditResult 的 superseding submit 计数与 collectEvolutionDecisionIds；runEvolutionAudit 本身（不完整抛错、成功投影、proposalSource 透传）无任何测试；重复回执计数无测试。",
+      "layerFit": "合适（agent/runs，依赖 utils 与 service 类型）。",
+      "verdict": "needs-fix"
+    },
+    {
+      "path": "src/agent/runs/module-mining/ModuleContextAssembler.ts",
+      "readCompletely": true,
+      "lines": 205,
+      "responsibility": "纯函数：为单个模块生成静态“模块图谱”导航文本（按共同父目录下第一层分组的文件清单、可选依赖、兄弟模块概览），以及把超过阈值的模块按子目录贪心装箱拆成多个真实 module 条目。不触盘、不触网、不计算预算（预算在 insightAnalyst.ts）。",
+      "interface": [
+        { "name": "ModuleLikeRecord", "kind": "interface", "contract": "宽松模块记录（moduleId/id/moduleName/name/ownedFiles + 任意字段）。" },
+        { "name": "buildModuleContextMap", "kind": "function", "contract": "输入 (module, allModules)；返回多行中文文本，文件清单封顶 40、兄弟模块封顶 12、依赖封顶 10；不抛错。" },
+        { "name": "splitOversizedModule", "kind": "function", "contract": "ownedFiles ≤ threshold(默认 60) 或只能装成 1 箱时原样返回 [module]；否则返回多个 {...module, moduleId/id/moduleName/name = base#<编码目录+目录>, ownedFiles/files = 箱内文件}；单目录超阈值独立成箱。不抛错。" }
+      ],
+      "consumers": [
+        "src/agent/runs/module-mining/ScopedModuleMiningAgentRun.ts（run 入口拆分与 contextMap 附着）",
+        "src/agent/coordination/AgentRunCoordinator.ts（间接：读取 moduleRecord.contextMap 拼入 dimConfig.guide）",
+        "test/module-context-assembler.test.ts"
+      ],
+      "dependencies": [],
+      "failureHandling": "纯函数，无错误路径；非字符串文件被过滤。",
+      "testCoverage": "test/module-context-assembler.test.ts 覆盖图谱文本、拆分、编码后缀、与 runModuleMining 的集成；未覆盖 contextMap 与 coordinator guide 中 ownedFiles 全量清单的重复。",
+      "layerFit": "合适（agent 侧 orchestration 的确定性装配，不依赖 Core）。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/runs/module-mining/ScopedModuleMiningAgentRun.ts",
+      "readCompletely": true,
+      "lines": 229,
+      "responsibility": "模块挖掘 fan-out 的宿主入口：归一化模块记录、应用 scaleCap、拆分超大模块并消歧身份、附着 contextMap 与按规模的 _computedBudget，然后以 module-mining-session（fanout）profile 调用 AgentService.run，非 success 抛 runFailure。不负责分区/合并（AgentRunCoordinator）与覆盖台账（宿主）。",
+      "interface": [
+        { "name": "ScopedMiningModule", "kind": "interface", "contract": "宽松模块输入。" },
+        { "name": "RunScopedModuleMiningInput", "kind": "interface", "contract": "agentService/modules/projectFacts 必填，budget/scaleCap/concurrency 可选；无 abortSignal/shouldAbort/timeoutMs。" },
+        { "name": "runScopedModuleMining", "kind": "async function", "contract": "modules 为空或 scaleCap 选出 0 个时抛 Error；run 非 success 抛 runFailure（partialResult 含 childResults）；成功返回合并后的 AgentRunResult（phases.moduleResults/abandonedModules）。" },
+        { "name": "runModuleMining", "kind": "const alias", "contract": "runScopedModuleMining 的同一引用，公开于 @alembic/agent/service。" }
+      ],
+      "consumers": [
+        "../Alembic/lib/recipe-pipeline/generate/ModuleMiningWorkflow.ts（daemon moduleMining job；budget 传 planGate.projection.budget）",
+        "../Alembic/lib/recipe-pipeline/generate/incremental/IncrementalRescanWorkflow.ts（rescan 的 per-module 挖掘；budget 传 {contentMaxLines,maxFiles}）",
+        "src/agent/runs/index.ts → src/agent/service/index.ts",
+        "scripts/eval-mining.mjs（dist 评估）",
+        "test/module-mining-agent-run.test.ts、test/module-context-assembler.test.ts、test/pipeline-outcome-abandoned.test.ts、test/mining-e2e-pipeline.test.ts"
+      ],
+      "dependencies": ["@alembic/core/logging", "#shared/observers.js", "../../prompts/insightAnalyst.js", "../../service/AgentRunContracts.js（type）", "../../service/AgentService.js（type）", "../result.js", "./ModuleContextAssembler.js"],
+      "failureHandling": "输入为空/选出 0 个抛 Error；父 run 任一 child error/aborted/timeout/blocked 即 status 非 success → runFailure；无取消/超时透传；身份消歧有 info 日志。",
+      "testCoverage": "module-mining-agent-run.test.ts 覆盖 fan-out、scaleCap、空输入、真实 pipeline prompt；但“preserving full per-child budget”用例只断言 mock runtime 收到 budgetOverride，未验证真实 pipeline 会应用它（实际被丢弃）；无取消用例。",
+      "layerFit": "合适（agent 侧 orchestration）。",
+      "verdict": "needs-fix"
+    },
+    {
+      "path": "src/agent/runs/plan/PlanAgentRun.ts",
+      "readCompletely": true,
+      "lines": 534,
+      "responsibility": "两条 Plan 入口：旧 runPlanAgent（plan-selection profile，禁用工具，输出 PlanSelection 并用 Core assertPlanSelectionStageRequirements 校验）与严格 runStrictPlanAgent（完整冻结 ProjectContext、禁用工具、产出 StrictPlanIntentV1 与带因果修复链的 PlanCognitionReceiptV1，最多 2 次语义修复）。还负责从多种 facts 形态提取模块候选写入 prompt。不负责 Plan 编译（Core compileColdStartPlan，由宿主 validateReceipt 回调执行）。",
+      "interface": [
+        { "name": "PlanContextProjectionV1", "kind": "interface", "contract": "严格 Plan 的冻结上下文：各类 hash、完整 facts、冻结 capability/queryFamily ID、semanticRepairLimit。" },
+        { "name": "RunStrictPlanAgentInput", "kind": "interface", "contract": "agentService + contextProjection + validateReceipt 回调（抛 PLAN_* 前缀错误触发修复）。" },
+        { "name": "runStrictPlanAgent", "kind": "async function", "contract": "上下文非法抛 STRICT_PLAN_CONTEXT_INVALID；run 非 success 抛 runFailure(STRICT_PLAN_RUN_FAILED)；有工具调用抛 PLAN_TOOL_FORBIDDEN；空回复/形状/JSON 非法直接抛；验证错误以 /^PLAN_/ 判定可修复，超过 min(limit,2) 抛 PLAN_SEMANTIC_REPAIR_LIMIT: <最后原因>；非 PLAN_ 错误原样重抛。" },
+        { "name": "RunPlanAgentInput / runPlanAgent", "kind": "interface / async function", "contract": "run 非 success 抛 runFailure；回复解析失败抛 Error；阶段要求不满足由 Core 抛错。" },
+        { "name": "ParsePlanSelectionOptions / parsePlanSelection", "kind": "interface / function", "contract": "从回复提取 JSON（代码块 → 全文 → 贪婪对象匹配），再做阶段校验；仅测试使用。" }
+      ],
+      "consumers": [
+        "../Alembic/lib/recipe-pipeline/generate/strict/StrictPlanningRuntime.ts（经 @alembic/agent/runs 调 runStrictPlanAgent；validateReceipt 内调用 Core compileColdStartPlan）",
+        "../Alembic/lib/recipe-pipeline/plan/PlanSelectionGate.ts（经 @alembic/agent/service 调 runPlanAgent）",
+        "src/runs.ts（@alembic/agent/runs 公开 runStrictPlanAgent 与类型）",
+        "src/agent/runs/index.ts → src/agent/service/index.ts（公开 runPlanAgent）",
+        "scripts/eval-strict-production.mjs、test/plan-agent-run.test.ts、test/strict-production-chain.test.ts、test/strict-canonical-locale.test.ts"
+      ],
+      "dependencies": ["node:crypto", "@alembic/core/plans", "../../service/AgentService.js（type）", "../result.js"],
+      "failureHandling": "所有错误以 Error 抛出（PLAN_TOOL_FORBIDDEN 不带 partialResult；catch 中非 PLAN_ 错误以 `throw error` 原样重抛，可能是非 Error 值）；修复上限 clamp 到 2 无日志；无取消/超时透传。",
+      "testCoverage": "plan-agent-run.test.ts 覆盖旧路径 prompt/解析/阶段校验；strict-production-chain.test.ts 覆盖一次修复链、第三次拒绝、本地冻结查询修复、provider 失败不修复。缺口：形状/JSON 非法不修复、非语义 PLAN_*（如 PLAN_COGNITION_STALE）被重复修复、修复 prompt 是否携带父输出均无测试。",
+      "layerFit": "基本合适；严格契约库归属（待决事项⑤）与旧/严格两条链并存（待决事项④）影响本文件的长期位置。",
+      "verdict": "needs-fix"
+    },
+    {
+      "path": "src/agent/runs/relation/RelationAgentRun.ts",
+      "readCompletely": true,
+      "lines": 104,
+      "responsibility": "以 relation-discovery profile 运行关系发现，并把 synthesize 阶段（或最终）回复解析为 {analyzed, relations, diagnostics}；非 success 抛错防止失败文本写入图谱；过滤字段不全的关系。不负责关系写入与 ID 匹配（宿主 KnowledgeGraphService）。",
+      "interface": [
+        { "name": "RelationDiscoveryResult", "kind": "interface", "contract": "analyzed + relations[{from,to,type,evidence?}] + 任意附加字段（diagnostics）。" },
+        { "name": "runRelationDiscovery", "kind": "async function", "contract": "输入 agentService、batchSize(默认 20)；返回 projectRelationDiscoveryResult；无取消/超时。" },
+        { "name": "projectRelationDiscoveryResult", "kind": "function", "contract": "非 success 抛 runFailure；JSON 解析失败静默回退为 {analyzed:0, relations:[]}；diagnostics 含 invalidRelationCount 但不含解析失败标记。" }
+      ],
+      "consumers": [
+        "../Alembic/lib/http/routes/recipes.ts（后台 discover-relations 任务，把 relations 写入知识图谱并报告完成）",
+        "src/agent/runs/index.ts → src/agent/service/index.ts",
+        "test/agent-surface-floor.test.ts"
+      ],
+      "dependencies": ["../../service/AgentRunContracts.js（type）", "../../service/AgentService.js（type）", "../result.js"],
+      "failureHandling": "run 失败正确抛错；回复不可解析时 catch {} 吞掉错误、无日志、无诊断字段，结果与“确实没有关系”不可区分。",
+      "testCoverage": "agent-surface-floor.test.ts 覆盖失败状态不产出关系、投影过滤；解析失败回退的可观测性无测试。",
+      "layerFit": "合适。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/runs/scan/ScanAgentRun.ts",
+      "readCompletely": true,
+      "lines": 102,
+      "responsibility": "扫描任务入口：校验 task（extract/summarize）、把文件输入转成 fileCache、通过 SystemRunContextFactory 创建系统上下文与预算，调用 scan-extract/scan-summarize profile，再委托 ScanRunProjection 投影（Recipe 身份只认已持久化的 knowledge.submit 回执）。不负责投影规则本身。",
+      "interface": [
+        { "name": "ScanAgentFileInput", "kind": "interface", "contract": "name/relativePath/content/language（language 被 toScanFileCache 丢弃）。" },
+        { "name": "RunScanAgentTaskOptions", "kind": "interface", "contract": "含 onParseError 回调，但实际从不被调用。" },
+        { "name": "runScanAgentTask", "kind": "async function", "contract": "未知 task 抛 Error；run 失败不抛，返回带 error 字段的投影；无取消/超时。" },
+        { "name": "toScanFileCache", "kind": "function", "contract": "空/无文件返回 null；否则补齐 name/relativePath，content 缺省为空串。" }
+      ],
+      "consumers": [
+        "../Alembic/lib/cli/AiScanService.ts（CLI 批量扫描 extract）",
+        "../Alembic/lib/service/module/ModuleService.ts（模块扫描 extract）",
+        "../Alembic/lib/http/routes/extract.ts（/extract，传 onParseError 期望告警）",
+        "../Alembic/lib/http/routes/ai.ts（/ai/summarize，传 onParseError 与 language）",
+        "src/agent/runs/index.ts → src/agent/service/index.ts",
+        "test/scan-run-projection.test.ts、test/scan-run-production-integration.test.ts"
+      ],
+      "dependencies": ["../../prompts/scanPrompts.js", "../../runtime/AgentRuntimeTypes.js（type）", "../../service/AgentRunContracts.js（type）", "../../service/AgentService.js（type）", "../../service/SystemRunContextFactory.js（type）", "./ScanRunProjection.js"],
+      "failureHandling": "未知 task 抛错；运行失败以 error 字段返回；零持久化 Recipe 时回退到 fallback 值，仅写入 diagnostics.usedFallback，不发日志、不调用宿主传入的 onParseError。",
+      "testCoverage": "scan-run-projection.test.ts 与 scan-run-production-integration.test.ts 覆盖投影与真实持久化；onParseError 与 language 丢失无测试。",
+      "layerFit": "合适。",
+      "verdict": "minor-issues"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U53-F1",
+      "file": "src/agent/runs/module-mining/ScopedModuleMiningAgentRun.ts",
+      "line": 23,
+      "severity": "high",
+      "category": "cancellation-timeout",
+      "title": "run helper 不接收也不透传 abortSignal/shouldAbort/timeoutMs，宿主取消模块挖掘 job 后 fan-out 仍继续跑并持久化",
+      "evidence": "ScopedModuleMiningAgentRun.ts:23-30 `export interface RunScopedModuleMiningInput { agentService; modules; projectFacts; budget?; scaleCap?; concurrency? }`，:73-75 `execution: stripUndefined({ budgetOverride: budget })` 不含 abortSignal/shouldAbort/timeoutMs；而 AgentRunCoordinator.runChildren 只通过 `input.execution?.abortSignal` / `input.execution?.shouldAbort` 判断是否停止派发（AgentRunCoordinator.ts:199-205）。同样的缺口存在于 runEvolutionAudit（EvolutionAgentRun.ts:85-99）、runRelationDiscovery（RelationAgentRun.ts:17-30）、runScanAgentTask（ScanAgentRun.ts:61-79）、runPlanAgent/runStrictPlanAgent（PlanAgentRun.ts:57-76,153-168）。宿主 cancelDaemonJob（../Alembic/lib/daemon/jobs/DaemonJobRunner.ts:331-406）对非 bootstrap job 只做 store.cancel，ModuleMiningWorkflow.ts:46 调 runModuleMining 时也无从传入信号。",
+      "failureScenario": "用户在 daemon 中取消一个 moduleMining job（例如 30 个模块、并发 2、每个 child 完整 analyst 预算）：job store 立即标记 cancelled，但 Agent fan-out 不知情，剩余 child 继续逐个启动、调用 LLM 并通过 knowledge.submit 持久化 Recipe；取消后仍产生费用与“取消后出现的新知识条目”，覆盖台账也会在取消后被写入。",
+      "suggestedFix": "在各 run helper 的输入中新增可选 `abortSignal?: AbortSignal; shouldAbort?: () => boolean | Promise<boolean>; timeoutMs?: number`，原样写入 `execution`（与 budgetOverride/toolChoiceOverride 合并）；模块挖掘优先。这会扩展公开函数的参数类型（不改变绑定名/种类，451 绑定冻结表不变），宿主需在 ModuleMiningWorkflow/IncrementalRescanWorkflow 中为 job 建 AbortController 并在 cancelDaemonJob 中触发——属跨仓变更，需用户授权宿主改动。",
+      "confidence": "high",
+      "scope": "cross-repo"
+    },
+    {
+      "id": "U53-F2",
+      "file": "src/agent/runs/evolution/EvolutionAgentRun.ts",
+      "line": 136,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "进化审计结果按工具调用逐条计数，与门控按 Recipe 归并的判定不一致，宿主汇总被放大",
+      "evidence": "EvolutionAgentRun.ts:136-144 `proposed: toolCalls.filter((call) => evolutionOutcome(call) === 'proposal' || ...).length, deprecated: toolCalls.filter(... === 'deprecated').length, skipped: toolCalls.filter(... === 'verified').length`；而门控 gateEvaluators.ts:289 用 `collectEvolutionDecisions(source?.toolCalls || [], expectedIds)` 按 Recipe 去重、限定期望 ID、且“进化/废弃不被后到的跳过覆盖”、“Agent 选 deprecate 被 Core 降级为提案仍属废弃”。PipelineStrategy 返回的 toolCalls 是 ctx.totalToolCalls（含门控 retry 的全部尝试）。151 行注释称“Gate 与结果投影共享同一业务结果判定”，与实现不符。探针：r1 evolve 两次（proposal-created、proposal-upgraded）、r2 skip 两次、r3 deprecate 被降级为提案、另对清单外 `other` evolve 一次 → 投影 {proposed:4, deprecated:0, skipped:2}，而 collectEvolutionDecisions 为 {r1:evolved, r2:skipped, r3:deprecated}。",
+      "failureScenario": "增量 rescan 中门控 retry 让 Agent 对已决策的 Recipe 重复提交，或对同一 Recipe 先 propose 再 upgrade：IncrementalRescanWorkflow.ts:485-492 把 `evolutionAuditResult.proposed/deprecated` 累加进 auditSummary.proposalsCreated/immediateDeprecated 并写入 rescan 响应，用户看到的提案数大于实际 Recipe 数，清单外 Recipe 也被计入；CLI 输出 `进化提案 4 | 确认废弃 0 | 跳过 2` 而实际只有 3 个 Recipe。",
+      "suggestedFix": "projectEvolutionAuditResult 增加可选 `expectedIds` 参数，改为基于 `collectEvolutionDecisions(toolCalls, expectedIds)` 归并计数（evolved→proposed，deprecated→deprecated，skipped→skipped），runEvolutionAudit 传入 recipes 的 ID；若需保留“deprecate 降级为提案”属于提案的宿主语义，应在决策表中区分并显式命名。函数名与种类不变，但返回计数语义变化（宿主可见数值变小、去重），需在提交说明中注明；同时修正 151 行注释。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U53-F3",
+      "file": "src/agent/runs/module-mining/ScopedModuleMiningAgentRun.ts",
+      "line": 74,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "宿主传入的模块挖掘 budget 在真实执行路径上从未生效，测试只断言透传造成假保证",
+      "evidence": "ScopedModuleMiningAgentRun.ts:73-75 `execution: stripUndefined({ budgetOverride: budget })`；父 run 走 AgentRunCoordinator（不跑 LLM），子 run 继承 `execution: input.execution`（AgentRunCoordinator.ts:523），子 profile 为 `strategy: { type: 'pipeline' }`（ScopedModuleMiningProfile.ts），而 PipelineStrategy.execute 只取 opts 中 contextWindow/trace/memoryCoordinator/sharedState/source（PipelineStrategy.ts:288-294），阶段预算来自 stage.budget/_computedBudget（:1047-1051），opts.budgetOverride 被丢弃。`rg contentMaxLines|maxFiles|totalRecipeBudget src` 在 Agent 内无任何读取者。test/module-mining-agent-run.test.ts:105/184 只断言 mock runtime 的 `options?.budgetOverride` 等于 budget。",
+      "failureScenario": "ModuleMiningWorkflow.ts:48 传 `budget: { ...planGate.projection.budget }`（Plan 给出的 totalRecipeBudget 等）、IncrementalRescanWorkflow 传 `{contentMaxLines, maxFiles}`，宿主以为已约束每个 child 的读取量/候选数；实际每个 child 按 insight preset + _computedBudget 运行，Plan 的规模决策对模块挖掘不起作用，且没有任何日志说明 budget 被忽略。若将来子 profile 改为 single 策略，`{contentMaxLines,maxFiles}` 会整体替换运行时 budget（AgentRuntime.ts:689），丢失 maxIterations 等关键字段。",
+      "suggestedFix": "二选一并补日志：(a) 明确 budget 只是展示用的提示字段：从 execution.budgetOverride 删除，仅保留 params/promptContext，并在 JSDoc 写明不执行约束；(b) 若要执行约束：把可识别字段（maxIterations/timeoutMs/maxSessionTokens 等）映射进每个模块的 strategyContext._computedBudget 或专用字段，不识别的字段记录 diagnostics。同时把测试改为在真实 pipeline 下断言预算效果。(a) 改变 runtime options 可见内容但不改公开签名；(b) 改变宿主可见的挖掘规模，需用户确认。",
+      "confidence": "high",
+      "scope": "cross-repo"
+    },
+    {
+      "id": "U53-F4",
+      "file": "src/agent/runs/plan/PlanAgentRun.ts",
+      "line": 131,
+      "severity": "medium",
+      "category": "error-handling",
+      "title": "严格 Plan 修复资格按 /^PLAN_/ 前缀判定：不可由模型修复的确定性错误被重复花两次全量 LLM 调用并被改标为 REPAIR_LIMIT，而模型可修的 JSON/形状错误却直接失败",
+      "evidence": "PlanAgentRun.ts:129-136 `repairReason = error instanceof Error ? error.message : String(error); if (!/^PLAN_[A-Z0-9_]+/u.test(repairReason)) { throw error; } if (attempt >= semanticRepairLimit) { throw new Error(`PLAN_SEMANTIC_REPAIR_LIMIT: ${repairReason}`); }`；Core compileColdStartPlan 抛出的 PLAN_* 包括 PLAN_COGNITION_STALE（factsHash/catalogHash 与 contextProjection 不一致）、PLAN_POLICY_UNSUPPORTED、PLAN_ROLE_VOCABULARY_MISSING、PLAN_LINEAGE_BROKEN 等（../AlembicCore/src/service/plan/intent/coldStartProductionPlan.ts:942-952），这些由宿主输入/Agent 构造决定，LLM 改写无法修复。另一方面 :86 `parseStrictPlanIntent(...)` 在 try 之外，STRICT_PLAN_INTENT_SHAPE_INVALID 与 `Plan agent returned invalid JSON` 立即终止，不进入修复。",
+      "failureScenario": "宿主传入的 catalogHash 与 Core 编译时的 catalog 漂移：validateReceipt 抛 `PLAN_COGNITION_STALE`，Agent 认为可修复，再携带完整（不截断）ProjectContext 调两次 LLM，最终抛 `PLAN_SEMANTIC_REPAIR_LIMIT: PLAN_COGNITION_STALE: ...`，告警与重试统计把配置错误归为“模型语义修复耗尽”；反之 LLM 输出被截断的 JSON 时冷启动直接失败，没有用上修复预算。",
+      "suggestedFix": "把可修复集合改为显式白名单（由 Core 导出语义修复错误码集合，或 Agent 侧常量登记并注明来源），非白名单的 PLAN_* 直接以原错误码抛出；把 STRICT_PLAN_INTENT_SHAPE_INVALID/invalid JSON 纳入同一修复预算（作为结构修复原因写入 lineage.repairs）。改变的是严格冷启动的失败分类与 LLM 调用次数，不改公开签名；白名单若由 Core 导出则依赖待决事项⑤（严格契约库归属）。",
+      "confidence": "medium",
+      "scope": "cross-repo"
+    },
+    {
+      "id": "U53-F5",
+      "file": "src/agent/runs/plan/PlanAgentRun.ts",
+      "line": 283,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "“因果语义修复”prompt 不包含父调用的被拒输出，修复实际是带错误提示的重新采样",
+      "evidence": "PlanAgentRun.ts:283-289 修复段只写入 `这是父调用 ${repair.parentInvocationId} 的因果语义修复。`、`验证器拒绝原因：${repair.repairReason}`、`保持原始完整范围和冻结 ID，只修复验证器指出的语义缺口。`；:57-76 每次 agentService.run 没有 history，也没有把上一轮 `result.reply`/intent 放进 prompt 或 promptContext。lineage 却以 parentInvocationId 记录为对父输出的修复（:98-102）。",
+      "failureScenario": "首轮 intent 有 30 个问题、仅 1 个 lens 未调度（PLAN_REQUIRED_LENS_UNSCHEDULED）：修复轮模型看不到自己上一轮的 30 个问题，只能从头重新分解，可能引入新的语义缺口（如新的 PLAN_UNKNOWN_SUBJECT），两次修复都在“修不同的问题”，最终 PLAN_SEMANTIC_REPAIR_LIMIT；即使成功，receipt 宣称的“只修复缺口”的因果关系也与实际生成过程不符。",
+      "suggestedFix": "在修复轮把父调用的被拒 intent（规范化 JSON）作为单独段落或 message.history 的 assistant 轮附上，并在 prompt 中要求“在此基础上最小修改”；inputHash 仍按完整 prompt 计算，lineage 结构不变。不改变公开签名，会改变严格 Plan 的 prompt 内容（需同步 promptHash 冻结值的评估基线）。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U53-F6",
+      "file": "src/agent/runs/relation/RelationAgentRun.ts",
+      "line": 88,
+      "severity": "medium",
+      "category": "error-handling",
+      "title": "关系发现回复不可解析时静默回退为“0 条关系”，无日志也无诊断标记",
+      "evidence": "RelationAgentRun.ts:78-90 `try { ... return JSON.parse(text.trim()); } catch { return fallback; }`，:45 `parseJsonResponse(synthesizeReply, { analyzed: 0, relations: [] })`，diagnostics（:59-67）只有 toolCallCount/iterations/durationMs/runtimeDiagnostics/invalidRelationCount，没有 parse 失败字段；catch 也未使用 `catch (err: unknown)`。",
+      "failureScenario": "synthesize 阶段模型输出带说明文字且含多个花括号（贪婪正则 `(\\{[\\s\\S]*\\})` 截出非法 JSON）或被截断：helper 返回 {analyzed:0, relations:[]}；../Alembic/lib/http/routes/recipes.ts 后台任务记录 `relationsCount: 0` 并把任务标为完成，用户看到“没有发现关系”，而真实原因是解析失败，无法定位也不会重试。",
+      "suggestedFix": "catch 改为 `catch (err: unknown)`，返回带 `parseError` 的结果并在 diagnostics 中加 `parseError`/`usedFallback: true`，同时通过 Logger 输出 warn（含回复长度与错误信息，不含正文）；可考虑在代码块解析失败后再尝试全文/对象匹配。diagnostics 新增字段对宿主是加法，不改变公开名与种类。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U53-F7",
+      "file": "src/agent/runs/scan/ScanAgentRun.ts",
+      "line": 86,
+      "severity": "medium",
+      "category": "observability",
+      "title": "onParseError 选项被透传后从未调用，宿主依赖它记录的回退告警永远不会出现",
+      "evidence": "ScanAgentRun.ts:28 `onParseError?: (err: unknown) => void;`，:86 `onParseError,` 传给 projectScanRunResult；但 ScanRunProjection.ts:41-46 解构为 `{ label, task, result, fallback }`，函数体没有任何 onParseError 调用，零持久化 Recipe 时直接返回 `...fallbackValue` 且只在 diagnostics 写 usedFallback（:74-90）。宿主 ../Alembic/lib/http/routes/extract.ts 传 `onParseError: () => logger.warn('extract: AI extraction failed to parse fallback JSON')`，../Alembic/lib/http/routes/ai.ts:/summarize 同样传入。",
+      "failureScenario": "/api/v1/ai/summarize 的模型没有成功提交 knowledge.submit（或提交被拒）：接口返回 fallback 摘要（空标题/空 summary）并 success:true，宿主期望的 warn 永不触发，Agent 侧也没有任何日志，运维只能逐个检查响应 diagnostics 才能发现大量请求在走回退。",
+      "suggestedFix": "在 projectScanRunResult 的回退分支（或 runScanAgentTask 中 diagnostics.usedFallback 为真时）用 observeSafely 调用 onParseError，传入描述 persistenceOutcome 的 Error，并用 Logger 输出 info/warn（label、task、persistenceOutcome、runStatus）；若认为“解析错误”概念已退役，则改名/废弃该选项需走公开面变更（依赖待决事项②公开面收窄）。前者不改公开签名，宿主会开始看到告警。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U53-F8",
+      "file": "src/agent/runs/evolution/EvolutionAgentRun.ts",
+      "line": 118,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "决策不完整时抛出的错误只带原始 AgentRunResult，已持久化的提案/废弃计数在宿主侧丢失",
+      "evidence": "EvolutionAgentRun.ts:116-122 `if (decisionIds.size < recipes.length) { ... throw runFailure(result, `Evolution audit incomplete: ...`); }`，此时 :107-111 已算好的 `audit` 被丢弃；runFailure 只附 `partialResult: AgentRunResult`（result.ts:4-9）。宿主 IncrementalRescanWorkflow.ts:470-474 `catch (err) { ctx.logger.warn('... Evolution audit failed', { error: err.message }) }`，evolutionAuditResult 保持 null。",
+      "failureScenario": "10 个 Recipe 中 Agent 对 8 个提交了进化/废弃（已在 Core 落库为提案或立即废弃），2 个未决策：runEvolutionAudit 抛错，rescan 的 auditSummary.proposalsCreated/immediateDeprecated 不包含这 8 个已经发生的变更，响应中 evolutionAudit 为 null，用户看到“审计失败、0 提案”，但提案列表里已有新提案，且 ProposalExecutor 会照常执行。",
+      "suggestedFix": "在不完整错误上额外附带 `auditResult`（已投影的 EvolutionAuditResult）与 `pendingIds`，例如 `Object.assign(runFailure(result, msg), { auditResult: audit, pendingIds: pending })`，并在 JSDoc 写明宿主应读取它累计已发生变更；宿主侧需改 catch 读取（跨仓，需授权）。错误对象新增字段是加法，不改公开绑定。",
+      "confidence": "high",
+      "scope": "cross-repo"
+    },
+    {
+      "id": "U53-F9",
+      "file": "src/agent/runs/evolution/EvolutionAgentRun.ts",
+      "line": 116,
+      "severity": "low",
+      "category": "correctness",
+      "title": "输入含重复 Recipe ID 时完整性检查永远失败且 pending 为空",
+      "evidence": "EvolutionAgentRun.ts:112-117 `const decisionIds = collectEvolutionDecisionIds(result.toolCalls, recipes.map((r) => r.id)); if (decisionIds.size < recipes.length) { const pending = recipes.map((r) => r.id).filter((id) => !decisionIds.has(id));`——decisionIds 是 Set，与含重复的数组长度比较。",
+      "failureScenario": "宿主候选计划中同一 recipeId 出现两次（例如同一 Recipe 因两类影响证据各生成一个候选）：门控（gateEvaluators 以 pendingIds 判定）认为全部完成，但 runEvolutionAudit 仍抛 `Evolution audit incomplete: decisions 1/2; pending=`，整次审计被判失败。",
+      "suggestedFix": "用 `new Set(recipes.map((r) => r.id))` 作为期望集合比较，或在入口对重复 ID 去重并记录诊断日志。不改变公开签名。",
+      "confidence": "medium",
+      "scope": "local"
+    },
+    {
+      "id": "U53-F10",
+      "file": "src/agent/runs/module-mining/ScopedModuleMiningAgentRun.ts",
+      "line": 205,
+      "severity": "low",
+      "category": "performance",
+      "title": "父 run 的 message.content 序列化完整 projectFacts，但 fan-out 父 run 从不把它发给模型",
+      "evidence": "ScopedModuleMiningAgentRun.ts:52-56 构造 content，:199-207 `JSON.stringify(projectFacts, null, 2)` 等；AgentService.run 在 canCoordinate 时直接走 coordinator（AgentService.ts:59-83），validateRunInput 只要求 content 非空；子 run 的 content 为 `stringValue(childMessage.content) || ... || `Module mining: ${moduleName}``（AgentRunCoordinator.ts:494-497），父 content 不被继承。prompt 中“每个 child 使用完整 analyst budget”的说法也与 F3 的实际行为不符。",
+      "failureScenario": "大型项目的 ProjectContext facts 可达数 MB：每次模块挖掘都做一次缩进 JSON 序列化并在日志/trace 中携带一个无人读取的大字符串，徒增内存与 CPU，且读者会误以为这段指令约束了 child。",
+      "suggestedFix": "把父 content 改为简短的任务描述（模块数、阶段名），删除 projectFacts/budget 的序列化；projectFacts 仍经 params/promptContext 传递。不改变公开签名与宿主可见结果。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U53-F11",
+      "file": "src/agent/runs/module-mining/ModuleContextAssembler.ts",
+      "line": 115,
+      "severity": "low",
+      "category": "duplication",
+      "title": "contextMap 的封顶文件清单与 coordinator guide 中的全量 ownedFiles 清单重复",
+      "evidence": "ModuleContextAssembler.ts:100-124 按目录列出最多 40 个文件并声明“超出清单预算,按需 code.search 定位”；而 AgentRunCoordinator.ts:659-666 的 guideParts 先写 `ownedFiles:\\n${ownedFiles.map((file) => `- ${file}`).join('\\n')}`（不封顶），再拼接 `moduleRecord.contextMap`。",
+      "failureScenario": "单目录超阈值未被拆分的模块（如 300 个文件同目录）：guide 先列 300 行文件，再在 contextMap 中重复列 40 行，“清单预算”形同虚设，Analyst 首轮系统提示被重复路径占用上下文。",
+      "suggestedFix": "二者择一：contextMap 只输出目录分组计数（不逐个列文件），或 coordinator 在存在 contextMap 时省略 ownedFiles 全量清单（后者在 coordination 单元修改）。不改变公开签名，改变 child prompt 内容。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U53-F12",
+      "file": "src/agent/runs/scan/ScanAgentRun.ts",
+      "line": 94,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "ScanAgentFileInput.language 被 toScanFileCache 静默丢弃",
+      "evidence": "ScanAgentRun.ts:16 `language?: string;`，:94-101 `return { relativePath: file.relativePath || name, name, content: file.content || '' };` 不保留 language。宿主 ../Alembic/lib/http/routes/ai.ts 的 /summarize 传 `files: [{ name: 'code', content: code, language }]`。",
+      "failureScenario": "/summarize 只传了 files[].language 而未传 lang（或多文件不同语言时）：fileCache 中没有语言信息，模型只能从无扩展名的 `code` 文件名猜语言，公开类型却暗示该字段会被使用。",
+      "suggestedFix": "若 FileCacheEntry 支持语言字段则透传；否则在 lang 缺省时用首个文件的 language 作为 run lang，并在类型注释中说明 per-file language 不被使用。不改变公开绑定名。",
+      "confidence": "medium",
+      "scope": "public-api"
+    },
+    {
+      "id": "U53-F13",
+      "file": "src/agent/runs/evolution/EvolutionAgentRun.ts",
+      "line": 53,
+      "severity": "low",
+      "category": "test-gap",
+      "title": "runEvolutionAudit 主路径与不完整抛错没有任何测试",
+      "evidence": "`rg runEvolutionAudit test` 无结果；test/agent-surface-floor.test.ts 只测 projectEvolutionAuditResult（:1080-1085）与 collectEvolutionDecisionIds。EvolutionAgentRun.ts:69-123 的空输入短路、proposalSource→sharedState 透传、状态失败、`Evolution audit incomplete` 分支均未覆盖。",
+      "failureScenario": "修改 strategyContext 键名（如 existingRecipes）或 sharedState 透传方式时，门控与本函数的完整性检查会失配（门控看不到期望 ID → 不 retry，本函数却抛 incomplete），现有测试无法发现。",
+      "suggestedFix": "新增 mock AgentService 用例：成功全决策、部分决策抛 runFailure（断言 pending 与 partialResult）、proposalSource 出现在 strategyContext.sharedState、空 recipes 不调用 run。不涉及公开面。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U53-F14",
+      "file": "src/agent/runs/plan/PlanAgentRun.ts",
+      "line": 84,
+      "severity": "low",
+      "category": "repo-rule",
+      "title": "严格 Plan 的 PLAN_TOOL_FORBIDDEN 丢失 partialResult，catch 中可能重抛非 Error 值，修复上限 clamp 无日志",
+      "evidence": "PlanAgentRun.ts:83-85 `if (result.toolCalls.length > 0) { throw new Error('PLAN_TOOL_FORBIDDEN'); }`（未用 runFailure，宿主看不到已执行的工具调用）；:129-133 `catch (error: unknown) { repairReason = error instanceof Error ? error.message : String(error); if (!/^PLAN_.../.test(repairReason)) { throw error; }` 对非 Error 值原样重抛，违反“throw 只抛 Error 实例”；:47 `Math.min(contextProjection.hardCaps.semanticRepairLimit, 2)` 静默截断宿主配置。",
+      "failureScenario": "provider 忽略 toolChoice=none 并执行了带副作用的工具：宿主只拿到 `PLAN_TOOL_FORBIDDEN`，无法从错误中检查是哪些工具已执行；宿主 validateReceipt 抛出字符串时，调用方收到非 Error 值，`err.message` 为 undefined；宿主把 semanticRepairLimit 设为 3 时实际只修复 2 次且无任何提示。",
+      "suggestedFix": "PLAN_TOOL_FORBIDDEN 改用 `runFailure(result, 'PLAN_TOOL_FORBIDDEN: ...')`；非 Error 重抛改为 `throw error instanceof Error ? error : new Error(String(error))`；clamp 发生时输出诊断日志（或在 validateStrictPlanContext 中拒绝 >2）。不改变公开签名。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U53-F15",
+      "file": "src/agent/runs/evolution/EvolutionAgentRun.ts",
+      "line": 151,
+      "severity": "low",
+      "category": "doc-drift",
+      "title": "collectEvolutionDecisionIds 注释称“公开兼容入口”但未公开；runs/index 再导出的严格 Plan 符号无消费者",
+      "evidence": "EvolutionAgentRun.ts:151 `/** 公开兼容入口；Gate 与结果投影共享同一业务结果判定。 */ export function collectEvolutionDecisionIds(...)`——未出现在 runs/index.ts 与 service/index.ts，唯一外部消费者是 test/agent-surface-floor.test.ts；且“结果投影共享同一判定”与 projectEvolutionAuditResult 的逐调用计数不符（见 F2）。runs/index.ts:3-7 再导出 `PlanContextProjectionV1`、`runStrictPlanAgent`，但 src/runs.ts 直接从 PlanAgentRun.js 导入，service/index.ts 也不取这两个符号。",
+      "failureScenario": "维护者依据注释以为该函数受公开面冻结保护而不敢改动，或误以为结果投影已与门控同源而漏修 F2；runs/index 的冗余出口增加公开面收窄（待决事项②）时的梳理成本。",
+      "suggestedFix": "修 F2 后把注释改为“内部 helper，供测试与投影复用”，或直接让测试改用 utils/toolOutcomes.collectSuccessfulEvolutionIds 并删除该包装；从 runs/index.ts 删除无消费者的严格 Plan 再导出。均不改变 451 个公开绑定（这些符号不在公开子路径中）。",
+      "confidence": "high",
+      "scope": "module"
+    }
+  ],
+  "crossFileNotes": [
+    "所有 run helper（evolution/module-mining/plan/relation/scan）都手写同一段 AgentRunInput 外壳（source: 'system-workflow', runtimeSource: 'system', presentation.responseShape: 'system-task-result'），且都遗漏 execution 的取消/超时字段（F1）。建议在 runs/ 内提取一个内部 `buildSystemTaskRunInput({ profileId, params, message, context, execution })`，统一透传 abortSignal/shouldAbort/timeoutMs，避免下一个 helper 再次遗漏。",
+    "失败语义不统一：Evolution/ModuleMining/Plan/Relation 在非 success 时抛 runFailure；Scan 返回带 error 字段的投影不抛错；Translation（不在本单元）回退原文。宿主因此在 extract/summarize 路由手动检查 result.error，其它路由靠 try/catch。若后续收窄公开面（待决事项②），应把这三种语义写进各 helper 的 JSDoc，至少保持可预期。",
+    "JSON 回复解析至少有三份实现：PlanAgentRun.parseJsonObjectFromReply（代码块→全文→贪婪对象，失败抛错）、RelationAgentRun.parseJsonResponse（代码块→贪婪对象→全文，失败静默回退）、TranslationAgentRun（另一套回退）。顺序与失败语义各不相同，建议收敛到一个带诊断返回值的共享解析器（agent/utils），由各 helper 决定抛错还是回退并统一打日志。",
+    "进化审计的业务判定有两套：utils/toolOutcomes.collectEvolutionDecisions（门控使用，按 Recipe 归并）与 EvolutionAgentRun.projectEvolutionAuditResult（逐调用计数）。应以前者为单源（F2），projectEvolutionAuditResult 只做命名映射。",
+    "模块身份解析在三处重复：ScopedModuleMiningAgentRun.normalizeScopedIndexModule（moduleId→id→modulePath→moduleName）、ModuleContextAssembler.moduleIdOf（moduleId→id→module-<index>）、AgentRunCoordinator.partition/merge（moduleId→id→modulePath→path→module-<index>）。当前因入口先归一化而一致，但三处回退顺序不同，若某处跳过归一化（如测试或新入口直接调 coordinator）会产生不同 ID，merge 的 moduleResults 键与 child 实际 ID 可能不一致。",
+    "模块挖掘的 budget 语义（F3）与 _computedBudget（ModuleContextAssembler 注释 3、AgentStageFactoryRegistry、PipelineStrategy）分散在 runs、profiles、strategies 三层，建议在 coordination/profiles 单元复核时一并明确“宿主 budget 是否参与执行”的单一决定点。",
+    "PlanAgentRun 同时承载旧 runPlanAgent 链与严格 runStrictPlanAgent 链，并各自拥有 prompt 构建与解析；两链收敛属于待决事项④，严格契约（StrictPlanIntentV1/PlanCognitionReceiptV1）的形状校验分散在 Agent 的 parseStrictPlanIntent 与 Core 的 validateCognition 之间，归属依赖待决事项⑤；hashCanonical 的 localeCompare('en') 排序属待决事项⑥，本次不重复报告。"
+  ]
+}

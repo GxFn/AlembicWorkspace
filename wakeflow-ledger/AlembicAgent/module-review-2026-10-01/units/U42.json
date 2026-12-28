@@ -1,0 +1,255 @@
+{
+  "unitId": "U42",
+  "moduleSummary": "src/agent/prompts 的 insight 三件套与公开 facade：insightAnalyst.ts 拥有 Analyst 系统提示、规模化预算公式(项目档/模块档)和 12 段用户提示装配(含会话/持久记忆读取委托)；insightEvolver.ts 拥有 Evolution 阶段系统提示、预算常量和逐 Recipe 验证清单渲染；insightGate.ts 只拥有质量门打回后的三种修复提示文本(retry/record_repair/summary_rewrite)，门控判定与路由常量归 evaluation/；index.ts 是冻结的 @alembic/agent/prompts 公开面(30 个绑定)，按名再导出 evaluation 的 10 个函数。四个文件分层基本正确(纯 prompt 文本 + 少量记忆读取委托，无工具执行)。主要问题集中在提示与真实数据/工具契约之间的漂移：Evolver 把 Core 审计证据的计数渲染成百分比、丢掉增量 rescan 传入的 impactEvidence；Analyst 提示让模型用 memory.recall(tags:finding) 回顾 note_finding(两者存储不同，必然空返回)；summary_rewrite 把含文本提及路径的 referencedFiles 标为「已验证文件」；深度 retry 文案与 2026-07-02 双轨深度设计冲突；会话记忆尾部截断丢掉跨维度建议/反思；codeEntityGraph 段生产不可达且静默吞错。相关测试 5 个文件 68 例本地全部通过，但 buildEvolverPrompt 内容、computeAnalystBudget 档位、rescan/evolution 小节缺少断言。",
+  "files": [
+    {
+      "path": "src/agent/prompts/index.ts",
+      "readCompletely": true,
+      "lines": 22,
+      "responsibility": "@alembic/agent/prompts 子路径的冻结公开 facade：按名再导出 evaluation/ 的 10 个门控/工件/阶段构建函数，并 export * 五个 prompt 文件。它不拥有任何实现，也刻意不把 evaluation 的路由常量与内部 helper 暴露到公开面。",
+      "interface": [
+        { "name": "analysisQualityGate/applyDepthRetryGate/buildAnalysisArtifact/buildAnalysisReport/buildRelationsPipelineStages/buildScanPipelineStages/evolutionGateEvaluator/insightGateEvaluator/producerRejectionGateEvaluator/sanitizeAnalysisText", "kind": "re-export(function)", "contract": "原样转发 ../evaluation/index.js 的同名函数，语义见 evaluation 单元；名集与 signatureHash 受 config/agent-public-api-signatures.json(./prompts exportCount=30) 冻结" },
+        { "name": "export * from insightAnalyst/insightEvolver/insightGate/insightProducer/scanPrompts", "kind": "re-export", "contract": "把五个 prompt 文件的全部导出并入公开面；任一文件新增/改名导出即改变公开签名" }
+      ],
+      "consumers": [
+        "package.json exports ./prompts（公开子路径）",
+        "../Alembic/lib/recipe-pipeline/generate/execution/DimensionRuntimeBuilder.ts（宿主唯一用法：import { computeAnalystBudget } from '@alembic/agent/prompts'）",
+        "test/contract-surface.test.ts（公开面存在性断言）",
+        "test/llm-input-correctness.test.ts（经 index 导入 buildAnalystPrompt）"
+      ],
+      "dependencies": ["../evaluation/index.js", "./insightAnalyst.js", "./insightEvolver.js", "./insightGate.js", "./insightProducer.js", "./scanPrompts.js"],
+      "failureHandling": "无运行时逻辑；签名漂移由 public-api 签名门(lint/contract 测试)拦截。",
+      "testCoverage": "test/contract-surface.test.ts 断言若干函数存在；签名文件门控名集。无缺口(纯再导出)。",
+      "layerFit": "合适：agent 层 facade，只再导出同层模块。宿主生产代码只用其中 computeAnalystBudget 一个绑定(公开面收窄属待决事项②)。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/prompts/insightAnalyst.ts",
+      "readCompletely": true,
+      "lines": 623,
+      "responsibility": "拥有 Analyst 阶段的系统提示(含从 Core DEPTH_DIMENSIONS 渲染的深度捕获指令)、静态预算常量、按项目文件数/模块文件数的动态预算公式，以及 buildAnalystPrompt 的分段用户提示装配(任务/SOP/输出要求/note_finding 要求/会话记忆/持久记忆/代码实体图谱/证据起点/全景/进化结果/终端边界/rescan 已有与衰退知识)。不拥有工具执行、门控判定、记忆存储实现(委托 MemoryPrompt/MemoryReadPolicy 与宿主端口)。",
+      "interface": [
+        { "name": "ANALYST_SYSTEM_PROMPT", "kind": "const string", "contract": "Analyst 阶段系统提示；insightPreset analyze 阶段与 evaluation/stageBuilders 使用" },
+        { "name": "ANALYST_TOOLS", "kind": "const string[]", "contract": "['code','graph','terminal','memory','meta']；src 与宿主均无消费者，仅为公开面冻结项" },
+        { "name": "ANALYST_BUDGET", "kind": "const object", "contract": "24 轮静态兜底预算(maxSessionTokens/maxSessionInputTokens 按 24k/轮估算)；insightPreset analyze 阶段静态 budget 来源" },
+        { "name": "computeAnalystBudget(fileCount, contextWindowBudget?)", "kind": "function", "contract": "按项目文件数分档 24/插值 32/插值 40/封顶 40 轮，searchBudget=75%，timeoutMs 按 480s/24 轮缩放，session token 以 contextWindowBudget||15000 ×0.6×轮数(×1.35)；纯函数不抛错；NaN fileCount 落入 40 轮档" },
+        { "name": "computeModuleAnalystBudget(moduleFileCount, contextWindowBudget?)", "kind": "function", "contract": "按模块 ownedFiles 分档 18/26/34/40 轮，其余数学与项目档共享" },
+        { "name": "AnalystMemoryOptions", "kind": "interface", "contract": "MemoryReadOptions + totalMemoryBudget(默认 4000，analyst 档 sessionStore 35%/persistent 15%)" },
+        { "name": "buildAnalystPrompt(dimConfig, projectInfo, dimensionContext, episodicMemory, semanticMemory, codeEntityGraph, rescanContext?, panorama?, evidenceStarters?, evolutionResult?, toolPolicyHints?, memoryOptions?)", "kind": "async function", "contract": "返回拼接后的用户提示字符串。会话记忆读取异常→reportMemoryRead(session,error) 后继续；持久记忆读取超时/取消/异常→诊断后省略该段；abortSignal 已触发时在 §6 直接返回已拼好的前段(部分提示，无诊断)；codeEntityGraph 生成失败被静默吞掉；不对外抛错(除 dimConfig/projectInfo 缺字段导致的 TypeError)" }
+      ],
+      "consumers": [
+        "src/agent/profiles/presets/insightPreset.ts（analyze 阶段 systemPrompt/静态 budget/promptBuilder→buildAnalystPrompt）",
+        "src/agent/evaluation/stageBuilders.ts（scan/relations 管线复用 ANALYST_SYSTEM_PROMPT）",
+        "src/agent/runs/module-mining/ScopedModuleMiningAgentRun.ts（computeModuleAnalystBudget 写入 strategyContext._computedBudget）",
+        "src/agent/profiles/AgentStageFactoryRegistry.ts（generateDimensionPipeline 用 _computedBudget 覆盖 analyze 静态预算，注释引用 computeAnalystBudget）",
+        "../Alembic/lib/recipe-pipeline/generate/execution/DimensionRuntimeBuilder.ts（computeAnalystBudget(fileCount, contextWindow.tokenBudget) → _computedBudget 与 ExplorationTracker 预算）"
+      ],
+      "dependencies": ["@alembic/core/dimensions(getDimensionSOP)", "@alembic/core/knowledge(DEPTH_DIMENSIONS)", "../memory/MemoryPrompt.js", "../memory/MemoryReadPolicy.js"],
+      "failureHandling": "会话段 try/catch(err: unknown) + reportMemoryRead；持久记忆经 readPersistentMemorySection(带 deadline/abort/诊断)；会话段按 token 预算尾部截断并发 truncated 诊断；codeEntityGraph 段 `catch {}` 静默吞错且 await 无超时；§6 前 abort 短路返回部分提示无诊断。",
+      "testCoverage": "test/llm-input-layering.test.ts（终端边界小节、会话反思去重、持久记忆预算、会话读取失败仍保留任务）；test/llm-input-correctness.test.ts（异步 codeEntityGraph 被 await）；test/module-context-assembler.test.ts（模块档位）；test/generate-analyze-budget.test.ts（_computedBudget 覆盖接线）；test/generate-evolution-handoff.test.ts（Evolution 结果小节按阶段名取）。缺口：computeAnalystBudget 各档位/session token 数学无直接断言；rescan §10a/§10b(verify-only 分支、衰退清单)无断言；会话段截断后跨维度建议/反思是否保留无断言。",
+      "layerFit": "基本合适(agent/prompts)。预算公式(computeAnalystBudget/computeModuleAnalystBudget/analystBudgetForIterations)属运行预算策略，放在 prompt 文件里是历史位置，但宿主经 ./prompts 公开面消费，搬迁属 public-api 变更。",
+      "verdict": "needs-fix"
+    },
+    {
+      "path": "src/agent/prompts/insightEvolver.ts",
+      "readCompletely": true,
+      "lines": 324,
+      "responsibility": "拥有 Evolution 阶段系统提示、工具白名单与预算常量，以及 buildEvolverPrompt：把现有 Recipe 清单(sourceRefs/核心代码/设计原理/静态审计 hint)渲染成逐条验证任务，并给出 knowledge.manage evolve/deprecate/skip_evolution 的调用格式。不拥有提案写入、Evolution Gate 判定或审计计算。",
+      "interface": [
+        { "name": "AuditHint", "kind": "interface", "contract": "{relevanceScore, verdict, evidence:{triggerStillMatches, symbolsAlive:number, depsIntact, codeFilesExist:number}, decayReasons}；未注明 symbolsAlive/codeFilesExist 是计数还是比例(Core 产出为计数)" },
+        { "name": "ExistingRecipeForEvolution", "kind": "interface", "contract": "{id,title,trigger,content?,sourceRefs?,auditHint?}；不含增量 rescan 传入的 impactEvidence" },
+        { "name": "EvolutionContext", "kind": "interface", "contract": "{existingRecipes, dimensionId, dimensionLabel, projectOverview:{primaryLang,fileCount,modules}, toolPolicyHints?}" },
+        { "name": "EVOLVER_SYSTEM_PROMPT", "kind": "const string", "contract": "Evolution 阶段系统提示" },
+        { "name": "EVOLVER_TOOLS", "kind": "const string[]", "contract": "['code','graph','knowledge']；无消费者" },
+        { "name": "EVOLVER_BUDGET", "kind": "const object", "contract": "maxIterations 20 / searchBudget 10 / maxSubmits 8 等；evolutionPreset 的 evolve 阶段 budget 基础" },
+        { "name": "buildEvolverPrompt(_phaseInput, _phaseResults, strategyContext)", "kind": "function", "contract": "同步返回提示字符串；不校验 strategyContext(调用方以 `as unknown as EvolutionContext` 强转)，projectOverview 缺失时 TypeError；Recipe 数量不设上限" }
+      ],
+      "consumers": [
+        "src/agent/profiles/presets/evolutionPreset.ts（evolve 阶段 systemPrompt/budget/promptBuilder）",
+        "src/agent/profiles/AgentStageFactoryRegistry.ts（generateDimensionPipeline 在 hasExistingRecipes && !prescreenDone 时复用 evolve 阶段）",
+        "src/agent/runs/evolution/EvolutionAgentRun.ts（runEvolutionAudit → profile evolution-audit → basePreset evolution）",
+        "../Alembic/lib/recipe-pipeline/generate/incremental/IncrementalRescanWorkflow.ts（经 runEvolutionAudit 间接使用，recipes 带 impactEvidence、auditHint=null）",
+        "../Alembic/lib/recipe-pipeline/generate/execution/RescanContext.ts（projectGenerateExistingRecipesForPrompt 产出带 auditHint 的 existingRecipes）"
+      ],
+      "dependencies": [],
+      "failureHandling": "纯同步字符串构建，无错误处理；输入形状完全信任调用方。",
+      "testCoverage": "仅 test/contract-surface.test.ts 断言 buildEvolverPrompt 为函数。无任何对渲染内容(auditHint 数值、sourceRefs 截断、终端小节、决策指令)的断言——缺口明显。",
+      "layerFit": "合适(agent/prompts)。",
+      "verdict": "needs-fix"
+    },
+    {
+      "path": "src/agent/prompts/insightGate.ts",
+      "readCompletely": true,
+      "lines": 213,
+      "responsibility": "只拥有质量门打回后的修复类提示文本：buildRetryPrompt(按 gate reason 选择 analyze 重挖提示，含深度缺口分支)、buildRecordRepairPrompt(record-only 补写 note_finding)、buildSummaryRewritePrompt(零工具纯写作重组)。路由常量与 memoryFindingCount 口径从 evaluation/qualityGates 单源导入；不拥有门控判定。",
+      "interface": [
+        { "name": "buildRetryPrompt(reason)", "kind": "function", "contract": "reason 以 DEPTH_GAP_REASON 开头→深度重挖提示；命中 5 个固定 reason→对应提示；其余(如 'Quality score x/y')→通用提示。纯函数" },
+        { "name": "buildRecordRepairPrompt({reason?, artifact?, minFindings=3})", "kind": "function", "contract": "渲染失败原因、已记录数(getArtifactMemoryFindingCount)、至少补写 max(1, minFindings-已记录) 条、referencedFiles(前 30)、findings(前 8)、evidenceMap(前 12 文件×3 片段)、分析正文前 8000 字符" },
+        { "name": "buildSummaryRewritePrompt({reason, artifact})", "kind": "function", "contract": "渲染 findings(前 24)、referencedFiles(前 30，标为「已验证文件」)、上一稿前 2000 字符，要求只用这些路径重写≥600 字" }
+      ],
+      "consumers": [
+        "src/agent/profiles/presets/insightPreset.ts（analyze retryPromptBuilder → buildRetryPrompt）",
+        "src/agent/evaluation/stageBuilders.ts（scan 管线 retry → buildRetryPrompt）",
+        "src/agent/strategies/PipelineStrategy.ts（#runRecordRepairStage → buildRecordRepairPrompt；#runSummaryRewriteStage → buildSummaryRewritePrompt）"
+      ],
+      "dependencies": ["../evaluation/qualityGates.js(DEPTH_GAP_REASON, REQUIRED_MEMORY_FINDING_SUGGESTION, INSUFFICIENT_MEMORY_FINDINGS_SUGGESTION, getArtifactMemoryFindingCount, NormalizedFinding)"],
+      "failureHandling": "纯字符串构建；artifact 缺失/非数组字段时用占位文案降级(无诊断，但属提示文本层的合理降级)。",
+      "testCoverage": "test/analysis-quality-gates.test.ts（深度缺口 retry 文案、summary rewrite 防编造文案）；test/evidence-recording-phase-chain.test.ts（record repair 提示）。缺口：未覆盖 groundedFiles 与 referencedFiles 分离时 rewrite/repair 列出的「已验证文件」；未覆盖深度缺口 generic hint(groundedCore=0)分支。",
+      "layerFit": "合适：W6-d 拆分后只剩 prompt 文本，判定留在 evaluation。",
+      "verdict": "minor-issues"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U42-F1",
+      "file": "src/agent/prompts/insightEvolver.ts",
+      "line": 206,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "审计 hint 的 symbolsAlive/codeFilesExist 是计数，却按比例 ×100 渲染成百分比",
+      "evidence": "insightEvolver.ts:206-208 `\\`符号: ${(ev.symbolsAlive * 100).toFixed(0)}%\\``、`\\`代码文件: ${(ev.codeFilesExist * 100).toFixed(0)}%\\``。Core 产出方 AlembicCore/src/workflows/surfaces/planning/knowledge/KnowledgeRescanPlanner.ts:478-481 `symbolsAlive: activeCount, ... codeFilesExist: activeCount`、:641-644 `symbolsAlive: health.active`、buildLifecycleEvidence `symbolsAlive: existCount`，EvolutionPrescreen.ts:140 也按 `symbolsAlive === 0` 当计数用；宿主 RescanContext.ts:128-133 原样把 auditEvidence 塞进 auditHint.evidence。本地探针：4 个 sourceRef 只有 1 个 active、3 个文件存在时渲染为 `Trigger: ✅ | 符号: 100% | 依赖: ❌ | 代码文件: 300%`。",
+      "failureScenario": "generate 管线 rescan 模式下维度有带 auditScore 的现有 Recipe(hasExistingRecipes && !prescreenDone)→evolve 阶段提示中，4 个引用只剩 1 个存活的衰退 Recipe 显示「符号: 100%」，看起来完全健康；多文件 Recipe 显示 200%/300% 等不可能值。Evolution Agent 被误导倾向 skip_evolution(“验证有效”)，衰退知识留在库中；或因荒谬数值忽略整条 hint。",
+      "suggestedFix": "按计数渲染：`符号存活: ${ev.symbolsAlive}`、`代码文件存在: ${ev.codeFilesExist}${recipe.sourceRefs?.length ? `/${recipe.sourceRefs.length}` : ''}`，并对非有限数值渲染「未知」；同时在 AuditHint 注释写明两字段是计数(与 Core RelevanceAuditResult 同义)。只改提示文本，不改公开导出名/种类；补一条 buildEvolverPrompt 渲染断言。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U42-F2",
+      "file": "src/agent/prompts/insightEvolver.ts",
+      "line": 34,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "增量 rescan 传入的 impactEvidence 被 Evolver 提示整体丢弃",
+      "evidence": "ExistingRecipeForEvolution(insightEvolver.ts:34-42)只有 id/title/trigger/content/sourceRefs/auditHint；buildEvolverPrompt 循环(160-217)不读任何 impact 字段。而 EvolutionAgentRun.ts:29-35 的 EvolutionAuditRecipe 明确声明 `/** diff-based 影响证据（增量 rescan 管线提供） */ impactEvidence?: { reason; affectedFiles; impactScore; matchedTokens }`，宿主 IncrementalRescanWorkflow.ts:153-161 传入 `auditHint: null, impactEvidence: recipe.impactEvidence`；rg 显示 Agent src 内 impactEvidence 除类型声明外零读取。",
+      "failureScenario": "增量 rescan(IncrementalRescanWorkflow → runEvolutionAudit)中，候选 Recipe 正是因为 diff 命中(如 reason=source-deleted-partial、affectedFiles=[...])才进入审计，但 auditHint 为 null、impactEvidence 不渲染→提示里只有「源文件引用」，模型不知道哪些文件变了、为什么被选中；大量 Recipe 时预算内读不完，倾向用 skip_evolution「信息不足」交差，真正受影响的知识得不到 evolve/deprecate。",
+      "suggestedFix": "在 ExistingRecipeForEvolution 增加可选 `impactEvidence?: { reason: string; affectedFiles: string[]; impactScore: number; matchedTokens: string[] }`，buildEvolverPrompt 在每条 Recipe 下渲染「变更影响(仅供定位)」：reason、前 5 个 affectedFiles(作为优先读取对象)、matchedTokens。属类型层的可选字段新增(不改变运行时绑定名/种类，签名文件只记运行时绑定)；宿主无需改动。补一条渲染断言。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U42-F3",
+      "file": "src/agent/prompts/insightAnalyst.ts",
+      "line": 414,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "提示让模型用 memory.recall(tags:[\"finding\"]) 回顾已记录发现，但 note_finding 不写入该存储，必然空返回",
+      "evidence": "insightAnalyst.ts:413-415 `'使用 memory({ action: \"recall\", params: { tags: [\"finding\"] } }) 回顾已记录的发现，避免重复分析。'`。handlers/memory.ts handleRecall 只查 `ctx.sessionStore.recall(query, { tags, limit })`；note_finding 走 `ctx.memoryCoordinator.noteFinding(...)` 写入 ActiveContext scratchpad。宿主 sessionStore 是 ../Alembic/lib/tools/ToolScopeResources.ts 的 ToolSessionStore，只含 memory.save 写入的条目；全仓(Agent src 与宿主 lib)没有任何以 tags ['finding'] 保存的写入方。",
+      "failureScenario": "Analyst 按提示在探索中途调用 memory.recall tags=finding→返回 `No memories found`，浪费一轮(还计入 VERIFY 阶段允许的 memory 调用)，并让模型误以为尚未记录任何 note_finding，重复记录同一发现或在总结前错误地补写，干扰 QualityGate 的 findings 计数与 Producer 去重。",
+      "suggestedFix": "删除这句或改为指向真实入口：已记录发现由系统在上下文中保留(scratchpad 不可压缩)，前序维度证据用 memory({ action: \"get_previous_evidence\", params: { query } })，已采集证据用 evidence.search/get。只改提示文本，不影响公开面；可在 llm-input-layering 测试里断言提示不再引导 recall tags=finding。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U42-F4",
+      "file": "src/agent/prompts/insightGate.ts",
+      "line": 180,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "summary_rewrite/record_repair 把含文本提及与搜索命中的 referencedFiles 标成「已验证文件」",
+      "evidence": "insightGate.ts:180-182 `const files = Array.isArray(record.referencedFiles) ? record.referencedFiles...`，:208-209 渲染为 `已验证文件:`，:191 `引用只能使用下方发现/文件中出现的路径与行号`；buildRecordRepairPrompt :125/:143 同样把 referencedFiles 列为「已验证文件」。而 evaluation/analysisArtifact.ts:257-268 referencedFiles 包含 `extractFileRefs(text)`(分析正文提及的路径)与 search 命中，注释明确「文本提及仍保留给旧消费者；质量门只把真实读取/片段投影当作接地事实」，真正接地的是 groundedFiles；qualityGates.ts reviewInsightDepth 也用 `artifact.groundedFiles ?? artifact.referencedFiles`。",
+      "failureScenario": "Analyst 正文写了一个没读过(甚至不存在)的路径 src/ghost.ts:9，门判 summary_rewrite→重写提示把 src/ghost.ts 列为「已验证文件」并允许引用→重写稿以「已验证」口吻引用幽灵路径，作为 analyze 回复进入 Producer 的分析正文；深度门只会把它算作未接地断言，但提示层已把未核实路径洗成「已验证」。",
+      "suggestedFix": "两处改为优先 `record.groundedFiles`(缺省时回退 referencedFiles 以兼容旧工件)，标题改为「已读取接地的文件」，并可另列「仅提及、未读取」路径提示禁止引用。只改提示内容，不改函数签名与公开面；补测试：groundedFiles 与 referencedFiles 不同时 rewrite 提示只列 groundedFiles。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U42-F5",
+      "file": "src/agent/prompts/insightGate.ts",
+      "line": 45,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "深度缺口 retry 文案仍把作者推回四个深度槽，与门控双轨(自由叙述)设计冲突",
+      "evidence": "insightGate.ts:45-48 `以下深度维度缺少真实代码接地${missing ...}。...为缺接地的维度找到真实 file:line 证据；确认后用 note_finding 的深度槽(designIntent/boundaries/failureModes/tradeoffs)记录`。qualityGates.ts applyDepthRetryGate:376-382 在 groundedCore 为 0 时刻意改报通用指令 `'add grounded depth claims (cause/cost/exception/contrast, each with a real (来源: file:line))'`，注释「自由叙述模式下缺口不再按维度名报(那会把作者推回四问模板)」；insightAnalyst.ts:33-35 也记录 2026-07-02 用户决策「深度捕获从逐槽填四维改为自选角度真挖」。本地探针输出：「以下深度维度缺少真实代码接地：add grounded depth claims (...)。...用 note_finding 的深度槽(designIntent/boundaries/failureModes/tradeoffs)记录」。",
+      "failureScenario": "自由叙述写作的 Analyst 深度接地不足(findings < 最低数，走 analysis_retry)→retry 提示把英文通用指令当作「维度名」列出，并要求用四个深度槽记录→模型回到逐槽填表，产出用户已明确否决的格式化深度措辞；深度门的双轨(groundedSignalCount)认可的「正文内带 (来源: file:line) 的因果/代价/例外/对照断言」反而没被提示。",
+      "suggestedFix": "按 missing 内容分两支：命中维度名时保留现文案；通用指令(或 missing 为空)时改为「在分析正文中为核心发现补写接地深度断言(因果/代价/例外/对照，各带 (来源: file:line))，挖到恰好对应深度槽的角度再顺手填槽」。仅改提示文本；更新 analysis-quality-gates.test.ts 的 C9 用例并新增 generic 分支断言。不影响公开面。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U42-F6",
+      "file": "src/agent/prompts/insightAnalyst.ts",
+      "line": 424,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "会话记忆按 1400 token 尾部截断，最针对本维度的跨维度建议与反思最先被裁掉",
+      "evidence": "insightAnalyst.ts:424-427 `episodicMemory.buildContextForDimension(dimConfig.id, dimConfig.focusKeywords || [])` 不传 tokenBudget；:462-467 再用 `projectMemorySection('session', ..., memoryBudget.sessionStore, ...)` 截断。memoryBudget 来自 allocateMemoryBudget('analyst', memoryTokenBudget ?? 4000)，sessionStore=floor(4000×0.35)=1400；宿主从不设置 memoryTokenBudget(rg 仅 insightPreset 读取)。SessionStore.buildContextForDimension(src/agent/memory/SessionStore.ts:505-588)的输出顺序为：逐维度摘要+最多 5 条带 evidence(含台账标签与深度分节)的发现 → 已扫描文件 → `### 其他维度对 ${currentDimId} 的建议` → Tier Reflection；truncateToTokenBudget(src/shared/tokenUtils.ts:20-42)保留头部。:432-434 因 emContext(未截断全文)已包含 reflections 而不再单独追加。",
+      "failureScenario": "bootstrap 进行到第 4-5 个维度后，前序维度的摘要与发现(每条 evidence 带台账展开与深度分节)很快超过 1400 估算 token→尾部的「其他维度对本维度的建议」和跨维度综合反思被截掉，只剩一个 truncated 诊断；当前维度得不到专门写给它的建议，重复探索前序已覆盖的模式，反思去重逻辑(:433)还阻止了反思以其他位置重新注入。",
+      "suggestedFix": "Agent 内修复(两选一)：①buildAnalystPrompt 先单独取 reflections 与 crossRefs(或让 SessionStore 提供按优先级分段的 API)放在会话段头部，再拼摘要；②把 tokenBudget 传给 SessionStore.buildContextForDimension 并在 SessionStore 内按「跨维度建议/反思 > 相关维度发现 > 文件清单」优先级装配后截断。不改公开导出；宿主可见行为仅为 Analyst 提示内容。补测试：多维度大上下文下仍包含 crossRefs 与反思。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U42-F7",
+      "file": "src/agent/prompts/insightAnalyst.ts",
+      "line": 495,
+      "severity": "low",
+      "category": "observability",
+      "title": "代码实体图谱段生产不可达、失败静默吞掉且无超时；abort 短路也无诊断",
+      "evidence": "insightAnalyst.ts:485-498 `const graphCtx = await codeEntityGraph.generateContextForAgent({...})` 后 `} catch { /* CodeEntityGraph context failed, non-critical */ }`，无诊断、无 timeout/abort 竞速；:420-422 `if (memoryOptions.abortSignal?.aborted) { return parts.join('\\n\\n'); }` 返回部分提示无任何诊断。insightPreset.ts:71 取 `ctx.codeEntityGraph`，但宿主 DimensionRuntimeBuilder 的 bootstrapStrategyFields 只给 projectGraph，codeEntityGraph 只作为工具端口(ToolContextFactory.ts:154)存在；rg 显示 generateContextForAgent 在 Core/宿主/Agent src 中零实现(仅 test/llm-input-correctness.test.ts 的桩)。系统提示 :121 仍写「优先使用注入的 panorama / projectInfo / codeEntityGraph / sessionStore」。",
+      "failureScenario": "当前生产：§9 永不执行，而系统提示让模型「优先使用注入的 codeEntityGraph」——提示里根本没有这段，模型可能声称引用了不存在的图谱上下文。若后续宿主接上一个会抛错或挂起的 codeEntityGraph：抛错被静默吞掉无法定位；挂起则整个 analyze promptBuilder 卡住直到阶段超时(该 await 不受 memoryReadTimeoutMs 约束)。",
+      "suggestedFix": "若确认不再接线(与待决事项①图谱接线相关)：删除 §9 段与参数说明，并把系统提示 :121 的 codeEntityGraph 去掉(参数位保留以免改函数签名)。若保留：改为 `catch (err: unknown)` + reportMemoryRead/诊断(phase、err.name)，并用 readMemoryValue 包装以共享 deadline/abort；abort 短路处补一条 `reportMemoryRead(..., {phase:'session', status:'aborted', reason:'prompt-build-aborted'})`。不改公开面。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U42-F8",
+      "file": "src/agent/prompts/insightAnalyst.ts",
+      "line": 146,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "ANALYST_TOOLS/EVOLVER_TOOLS 无任何消费者且已与真实工具集漂移",
+      "evidence": "insightAnalyst.ts:146 `export const ANALYST_TOOLS = ['code', 'graph', 'terminal', 'memory', 'meta'];`、insightEvolver.ts:113 `export const EVOLVER_TOOLS = ['code', 'graph', 'knowledge'];`。rg：src、test(除签名文件)、../Alembic/lib|bin 均无引用；真实工具面由 src/tools/runtime/toolsets/GenerateAnalyze.ts(memory: save/recall/note_finding/get_previous_evidence、terminal: exec)与阶段 additionalTools(evolve 阶段经 getGenerateStageTerminalTools 追加 terminal)决定；注释「Analyst 可用工具白名单」与实际不符(EVOLVER_TOOLS 缺 terminal)。",
+      "failureScenario": "下一个调用方(或宿主)若按名字信任这两个「白名单」来配置阶段工具，会得到与运行时真实工具集不一致的结果(例如 evolve 阶段漏掉 terminal、analyze 阶段多出未授权的 meta)。当前无运行时影响。",
+      "suggestedFix": "依赖待决事项②(公开面收窄)：若决定收窄，删除两常量(及 insightProducer 的 PRODUCER_TOOLS)并更新签名文件；在决定前，至少把注释改为「历史公开常量，非运行时白名单，真实工具集见 tools/runtime/toolsets」。删除属 public-api 变更。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U42-F9",
+      "file": "src/agent/prompts/insightAnalyst.ts",
+      "line": 165,
+      "severity": "low",
+      "category": "duplication",
+      "title": "静态 ANALYST_BUDGET 与 computeAnalystBudget 对同一 24 轮基线用两套每轮 token 估算",
+      "evidence": "insightAnalyst.ts:162-171 静态值按 `24 × 24_000 × 0.6`(345,600 input / 466,560 total)；analystBudgetForIterations :244 `const cwBudget = contextWindowBudget || 15_000;`，故 computeAnalystBudget(≤40 文件) 不传窗口时为 24×9000=216,000 input。注释 :162 称「默认基于中等上下文模型(~24k budget)」，:187-188 又称「未提供时使用保守的 15000 token/轮」。insightPreset.ts:57-61 用静态值作 analyze 阶段兜底，只有带 _computedBudget 的路径才被动态值覆盖。",
+      "failureScenario": "直接以 insight preset 运行(无 _computedBudget，例如非宿主 bootstrap 的 profile 调用)时 session 输入上限是 345.6k，而同规模经宿主计算(contextWindow 缺省)是 216k；同一「基线 24 轮」在两条路径上的压缩触发点相差 60%，排查预算相关的压缩/截断问题时口径不一。",
+      "suggestedFix": "让 ANALYST_BUDGET 的 session 字段由 analystBudgetForIterations(24) 的同一公式派生(或把默认每轮预算抽成一个常量供两处共用)，并统一注释。改变的是静态兜底数值(公开常量值变化、名与种类不变)，需在回填中说明。",
+      "confidence": "medium",
+      "scope": "public-api"
+    },
+    {
+      "id": "U42-F10",
+      "file": "src/agent/prompts/insightEvolver.ts",
+      "line": 138,
+      "severity": "low",
+      "category": "test-gap",
+      "title": "buildEvolverPrompt 渲染内容与 computeAnalystBudget 档位、rescan 小节均无断言",
+      "evidence": "rg test/：buildEvolverPrompt 只在 test/contract-surface.test.ts:172 断言 `typeof === 'function'`；auditHint/sourceRefs 截断/终端小节无测试(F1 的百分比错误因此未被发现)。computeAnalystBudget 仅在 generate-analyze-budget.test.ts 注释中出现，档位(24/32/40)与 session token 数学无断言；buildAnalystPrompt 的 §10a verify-only 分支与 §10b 衰退清单无断言。",
+      "failureScenario": "Core 审计证据字段语义、宿主 rescan 上下文形状或预算公式发生变化时，提示渲染错误(如 F1/F2)只能在真机挖掘质量下降后才被发现。",
+      "suggestedFix": "新增 prompt 单测：①buildEvolverPrompt 以 Core 形状(计数)的 auditHint 渲染不出现 >100% 或 NaN；②impactEvidence 渲染(F2 修复后)；③computeAnalystBudget(0/40/70/100/150/500, 20000) 的 maxIterations/searchBudget/timeoutMs/session 值；④rescanContext verify-only 时出现「只验证」且不出现「专注发现...新模式」。纯测试新增，不改公开面。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U42-F11",
+      "file": "src/agent/prompts/index.ts",
+      "line": 1,
+      "severity": "low",
+      "category": "doc-drift",
+      "title": "facade 注释称迁移 11 个符号，实际再导出 10 个；insightGate 头注释重复列名",
+      "evidence": "index.ts:1 `// W6-d(A1):以下 11 个符号已段级迁往 ../evaluation/` 而 :7-16 实际列 10 个名字；insightGate.ts:7-8 `质量评估器(buildQualityScores/analysisQualityGate/applyDepthRetryGate/ applyDepthRetryGate 等)` 重复同名。上一轮台账(R06 index.ts reviewConclusion)已记录 11/10 不符但未修。",
+      "failureScenario": "维护者按注释去核对公开面名集(30)时会误以为漏了一个再导出，或误加一个 evaluation 内部符号到 ./prompts 公开面，触发签名门失败。",
+      "suggestedFix": "把注释改为「10 个符号」，insightGate 头注释去掉重复项。纯注释修改，不影响公开面。",
+      "confidence": "high",
+      "scope": "local"
+    }
+  ],
+  "crossFileNotes": [
+    "Evolver 预算错配(跨 evolutionPreset/AgentProfileCompiler，非本单元文件)：AgentProfileCompiler.resolvePolicyDeclarations 为 evolution-audit 按 Recipe 数算出 maxIterations=min(4n+10,120)、timeout 600s，但 PipelineStrategy 的阶段预算取 stage.budget(EVOLVER_BUDGET 20 轮 + evolutionPreset 180s、maxSubmits/softSubmitLimit 8)；增量 rescan 一次传入跨维度全部候选且 buildEvolverPrompt 不设上限，需靠 Evolution Gate 最多 8 次 decision-only retry 补齐。建议 evolutionPreset/AgentProfileCompiler 单元核对阶段预算与 policy 的优先级。",
+      "宿主 Alembic/lib/recipe-pipeline/generate/execution/RescanContext.ts:128-136 把 auditHint.verdict 只映射为 'decay'/'watch'(丢弃 Core 的 healthy/severe)，且 auditEvidence 缺失时给 `{}`(会被 buildEvolverPrompt 渲染成 NaN% 与 ❌)；Core 中 auditScore 与 auditEvidence 同源同在，当前不可达，但属宿主侧契约松散(cross-repo，只读记录)。",
+      "insightProducer.ts 中同样有 PRODUCER_TOOLS 死常量与 executionMode 类型副本(:242)，与 insightAnalyst 的 RescanContextLike 重复定义 rescan 上下文形状；可在 insightProducer 单元一并考虑把 rescan 上下文类型收敛为一个本地共享类型(不涉及公开面)。",
+      "会话记忆截断问题(F6)的根因在 src/agent/memory/SessionStore.ts 的段落顺序(尾部才是 crossRefs/反思)，修复可能落在 SessionStore 单元；buildAnalystPrompt 侧只需传 tokenBudget 或调整装配顺序。",
+      "buildRetryPrompt 的 REQUIRED/INSUFFICIENT_MEMORY_FINDING 两个分支只在门判 analysis_retry(分析不够充分)时到达；分析充分时同 reason 走 record_repair → buildRecordRepairPrompt。两套提示各自描述 note_finding 要求，后续修改 note_finding 契约时需同时更新 insightGate 两处与 insightAnalyst §5、ANALYST_SYSTEM_PROMPT、tools/runtime/toolsets/GenerateAnalyze.ts 的同类文案(note_finding 要求在 5 处重复)。",
+      "宿主生产代码对 @alembic/agent/prompts 的唯一用法是 computeAnalystBudget；ANALYST_TOOLS/EVOLVER_TOOLS/PRODUCER_TOOLS、buildRetryPrompt 等均无宿主消费者，可作为待决事项②(公开面收窄)的候选清单。"
+  ]
+}

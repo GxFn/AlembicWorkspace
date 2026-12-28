@@ -1,0 +1,126 @@
+{
+  "kind": "independent read-only cross review",
+  "status": "passed-with-scoped-observation",
+  "changedFilesReviewed": [
+    {
+      "path": "src/agent/memory/MemoryConsolidator.ts",
+      "sha256": "19fa11c42907860ea8cfe3dd400788cd3606a95eee5d18f33a9a648f77b4dd97"
+    },
+    {
+      "path": "src/agent/memory/EpisodicConsolidator.ts",
+      "sha256": "884cf47cf00fcf9b588ae126a01ab68a710612dcab3f8f784ad40fc5cd8fd22e"
+    },
+    {
+      "path": "src/agent/memory/PersistentMemory.ts",
+      "sha256": "57a43458c5e489636b9e8af7bad0af62621d891e1adafd75ea783f951ad95dc0"
+    },
+    {
+      "path": "src/agent/memory/SessionStore.ts",
+      "sha256": "4d942cab212f9442c6f7b51aedb39962ac5789f5738c24324322bfc489eed6c7"
+    },
+    {
+      "path": "src/agent/memory/SessionStoreSchema.ts",
+      "sha256": "fc81b2bfa15e82ce51e87cc7cff385e087b4745578ac548da8d30e4ed3dbf8f6"
+    }
+  ],
+  "validation": {
+    "config": "tmp/agent-context-review-2026-09-26/persistence-cross-probe.config.ts",
+    "probe": "tmp/agent-context-review-2026-09-26/persistence-cross-probe.test.ts",
+    "log": "tmp/agent-context-review-2026-09-26/persistence-cross-frozen.log",
+    "tests": 12,
+    "passed": 12,
+    "failed": 0,
+    "note": "Precise include replaces baseline include; no build, real memory SQLite DB and disposable FS, actual public Core WriteZone and WorkspaceResolver used.",
+    "initialLog": "tmp/agent-context-review-2026-09-26/persistence-cross-initial.log",
+    "initialResult": {
+      "passed": 9,
+      "failed": 3
+    },
+    "earlierGreenLog": "tmp/agent-context-review-2026-09-26/persistence-cross-final.log"
+  },
+  "findings": [
+    {
+      "id": "CROSS-PERSIST-01",
+      "severity": "P2",
+      "path": "src/agent/memory/SessionStore.ts",
+      "line": 209,
+      "title": "Stage the report before replacing its indexes",
+      "reproduction": "Valid existing report with evidence/crossRefs, then storeDimensionReport(dim,{findings:[null]}) from malformed host/model boundary. Method throws during finding normalization after deleting old derived evidence and refs.",
+      "impact": "Report survives but indexes no longer correspond to it; rejected update changes live session.",
+      "remedy": "Clone, validate, normalize and construct complete next report/evidence/crossrefs before mutating collections; rejected malformed input must leave current snapshot identical.",
+      "status": "resolved",
+      "verification": "Same original probe now passes. Re-read current diff confirms normalize/validate before index mutation and detached structuredClone return projections."
+    },
+    {
+      "id": "CROSS-PERSIST-02",
+      "severity": "P2",
+      "path": "src/agent/memory/SessionStore.ts",
+      "lines": [
+        573,
+        602
+      ],
+      "title": "Two public projection readers still leak live nested state",
+      "reproduction": "Mutate getDistilledForProducer().keyFindings[0].finding or referencedFiles; mutate buildContextSnapshot().previousDimensions[dim].summary/submittedCandidates[0].title. Stored current report/candidates mutate.",
+      "impact": "PERSIST-04 snapshot ownership fix remains incomplete at two sibling public getters.",
+      "remedy": "Detach these projections with the same owned snapshot rule already applied to toJSON/getDimensionReport; retain shape and content.",
+      "status": "resolved",
+      "verification": "Same original probe now passes. Re-read current diff confirms normalize/validate before index mutation and detached structuredClone return projections."
+    }
+  ],
+  "passedBehaviors": [
+    "Atomic successful bootstrap replacement preserves independent user-source rows.",
+    "Failure on the second replacement INSERT rolls back both old-row deletion and earlier successful insert.",
+    "Extraction failure leaves all previous rows unchanged.",
+    "Promise-rejecting optional logger is observed and does not erase actual successful receipt.",
+    "New report-derived index tags survive snapshot restore, while independent addEvidence and other dimensions survive replacement.",
+    "Legacy untagged report index ownership inferred for matching row; distinct independent evidence retained.",
+    "reportDimId internal index ownership is removed from getEvidenceForFile public return.",
+    "Both real public Core WriteZone and direct fs stage write fault leave prior checkpoint readable, throw error to caller and clean temporary stage.",
+    "Rename failure retains prior checkpoint, rejects to caller and removes stage."
+  ],
+  "boundaries": [
+    "Main default PersistentMemory consumer receives new clearPreviousBootstrap option through existing method without a Main change.",
+    "No schema or Core deterministic implementation moved.",
+    "No change to independent embedding profile/content hash behavior."
+  ],
+  "observations": [
+    {
+      "severity": "informational",
+      "area": "legacy custom semantic memory adapter",
+      "detail": "The public EpisodicConsolidator duck-type formerly performed clearBootstrapMemories itself; it now delegates clearPreviousBootstrap to consolidate. A preexisting third-party adapter ignoring new options could leave prior rows. No current production custom adapter found; Main uses actual PersistentMemory. Record the option semantic requirement in product docs/contract rather than claim all unknown adapters are automatically atomic."
+    }
+  ],
+  "changesByReviewer": "Only ignored probe/config/review artifacts; no product, tracked test, build or adjacent repo changes.",
+  "unresolvedActionableFindings": [],
+  "conversationSpotCheck": {
+    "file": "src/agent/context/ConversationStore.ts",
+    "sha256": "e20e96b43e02a35c99b2a262f8c1186643a5767dc5930f323ff01b45362c358e",
+    "scope": "Root-requested changed-code check only: same WriteZone read/write path, parseMessages shape validation and timestamp preservation, marker-aware bounded projection, summary failure outcome.",
+    "validation": {
+      "config": "tmp/agent-context-review-2026-09-26/conversation-persistence-cross-probe.config.ts",
+      "probe": "tmp/agent-context-review-2026-09-26/conversation-persistence-cross-probe.test.ts",
+      "log": "tmp/agent-context-review-2026-09-26/conversation-persistence-cross-final.log",
+      "passed": 3,
+      "failed": 0
+    },
+    "verified": [
+      "Successful summarize retains original four tail timestamps and metadata while assigning a fresh valid ISO timestamp only to the new summary.",
+      "Malformed JSON lines/null/invalid-content records are skipped with explicit diagnostic; adjacent valid messages remain readable.",
+      "Non-string provider summary returns false and changes neither conversation JSONL nor index."
+    ],
+    "staticConclusion": "No additional P1/P2 found in this bounded diff. Index and conversation-file failure fallback semantics otherwise remain pre-existing; this is not a claim that all persistent conversation writes are crash-atomic."
+  },
+  "legacyLedgerPathFollowup": {
+    "status": "passed",
+    "scope": "Read only the new legacy report-owned evidence path migration and reran original twelve cross probes plus the exact new production regression seam.",
+    "test": "test/memory-context.test.ts: migrates legacy ledger-label evidence indexes before replacing a restored report",
+    "log": "tmp/agent-context-review-2026-09-26/legacy-label-cross-frozen.log",
+    "result": {
+      "passed": 1,
+      "skipped": 83,
+      "failed": 0
+    },
+    "reviewConclusion": "A matching untagged old report entry is removed once from the old E-id=path key and copied to every parsed actual file path with report ownership. Nonmatching independent entries remain in their old array. Subsequent report replacement clears only report-owned migrated entries. No additional actionable P1/P2 found in this local change.",
+    "notRun": "No build or broader new-area audit."
+  }
+}

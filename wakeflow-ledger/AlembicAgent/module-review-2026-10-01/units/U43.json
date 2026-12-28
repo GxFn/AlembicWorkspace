@@ -1,0 +1,282 @@
+{
+  "unitId": "U43",
+  "moduleSummary": "U43 覆盖 src/agent/prompts 下 Producer 阶段的四个纯文本/纯函数提示词模块：insightProducer.ts（冷启动 Producer 系统提示、预算常量、v1/v2 用户提示构建、证据引用段 buildCodeContextSection）、producerFindings.ts（冷启动与 scan 共用的已确认/未核实发现投影）、producerRetry.ts（拒绝率重试提示）、scanPrompts.ts（scan extract/summarize 的 Produce 系统提示与 fallback）。它们不执行 I/O，正确性取决于提示文本与真实工具权限、Core 门禁（validateAgainst + 软硬分级）和 PipelineStrategy 重试语义是否一致。主要问题：(1) producerRetry 被 PipelineStrategy 的 fast-retry（超时且零工具调用）复用，此时 prev.produce 尚未写入且上下文被重置，重试提示宣称“0 个提交被拒绝”且不含任何发现/证据，Producer 重试在生产路径上失去全部素材；(2) 重试提示要求填写 content.pattern，而 Core 把 content.pattern 当逐字 snippet-match 探针（硬门），会引入新的 SNIPPET_MISMATCH；(3) buildCodeContextSection 1600 字符预算通常只渲染 2 个文件，其余证据文件被静默丢弃，与“至少引 3 个不同文件”的指令冲突；(4) scan extract 示例教模型写不带行号的 reasoning.sources（Core 明确列为 SOURCE_REF_LINE_MISSING 反例），scan 运行带 scan:<label> 维度作用域按 cold-start 档位判门，summarize 提示却要求单文件 pattern 而不提 scope: narrow；(5) 文档证据在 code context 中被标为“无行号、绝不可用作 sourceRefs”，与同一提示内检索画像契约“文档可为 retrieval-profile 提供 provenance”矛盾；另有若干软门被写成必拒、死公开导出、注释漂移等低级问题。",
+  "files": [
+    {
+      "path": "src/agent/prompts/insightProducer.ts",
+      "lines": 631,
+      "readCompletely": true,
+      "responsibility": "拥有冷启动（generateDimensionPipeline / insight preset）Producer 阶段的系统提示 PRODUCER_SYSTEM_PROMPT、预算常量 PRODUCER_BUDGET、用户提示构建（v1 buildProducerPrompt、v2 buildProducerPromptV2）以及把 EvidenceCollector 的 evidenceMap 渲染为可逐字复制 path:起-止 引用与短代码片段的 buildCodeContextSection（scan 也复用）。不拥有门禁判定（Core validateAgainst + Agent knowledge handler）、工具权限（GenerateProduce capability）、重试调度（PipelineStrategy）与拒绝率门控（gateEvaluators）。",
+      "interface": [
+        {
+          "name": "PRODUCER_SYSTEM_PROMPT",
+          "kind": "const string",
+          "contract": "Producer 阶段 systemPromptOverride，完全替换 capability promptFragment；声明只把 Analyst 已确认结构化发现转为候选、禁补读源码、门禁硬约束清单。纯文本，无抛错。"
+        },
+        {
+          "name": "PRODUCER_TOOLS",
+          "kind": "const string[]",
+          "contract": "['code','knowledge','meta']，名义上的 Producer 工具白名单；仓内与宿主均无消费方，与真实 GenerateProduce allowedTools（knowledge.submit/memory.recall/evidence.get,search/meta.review）不一致。"
+        },
+        {
+          "name": "PRODUCER_BUDGET",
+          "kind": "const object",
+          "contract": "{maxIterations:24, searchBudget:4, searchBudgetGrace:3, maxSubmits:10, softSubmitLimit:10, idleRoundsToExit:3}；insight preset produce stage 展开为 budget，rescan 时 AgentStageFactoryRegistry 覆盖 maxSubmits/softSubmitLimit，PipelineStrategy 再按 findings 放大 maxSubmits。"
+        },
+        {
+          "name": "buildProducerPrompt",
+          "kind": "function",
+          "contract": "(analysisReport{analysisText,referencedFiles}, dimConfig, projectInfo) => string。v1 提示：原文分析+维度约束+Core 渲染的 STYLE_GUIDE/字段合同/提交要求/检索画像契约；整段 Set 去重。无抛错（输入缺字段时 TypeError）。仓内无生产消费方，仅 contract-surface 测试断言其为函数。"
+        },
+        {
+          "name": "buildProducerPromptV2",
+          "kind": "function",
+          "contract": "(artifact, dimConfig, projectInfo, rescanContext?, panorama?, toolPolicyHints?, evidenceStarters?, existingDimensionTitles?) => string。按 §摘要/§发现/§代码证据/§graphRefs/§统计证据/§负空间/§引用文件/§维度约束/§写作指南/§工具边界/§全景/§rescan/§衰退/§查重视野 组装；各节有静默截断（graph 8、starters 6、负空间 5、引用文件 15、existingRecipes 8、occupiedTriggers 15、decaying 5、existingDimensionTitles 15、摘要 2200 字符）。依赖 artifact 非空（quality_gate degrade 为终态，生产路径不会传空）。"
+        },
+        {
+          "name": "buildCodeContextSection",
+          "kind": "function",
+          "contract": "(evidenceMap, knownSummaries?) => string|null。按片段数降序渲染每个非文档条目的前 3 个 path:start-end 引用与每片段 ≤220 字符逐字前缀代码；文档路径或无片段条目降级为“背景文件”；总预算 1600 字符，超出即 break，剩余条目不渲染也不提示。空 map 返回 null。"
+        }
+      ],
+      "consumers": [
+        "src/agent/profiles/presets/insightPreset.ts（produce stage 的 systemPrompt=PRODUCER_SYSTEM_PROMPT、budget 展开 PRODUCER_BUDGET、promptBuilder=buildProducerPromptV2）",
+        "src/agent/evaluation/stageBuilders.ts（scan produce 的 buildScanProducerPrompt 复用 buildCodeContextSection，不传 knownSummaries）",
+        "src/agent/prompts/index.ts（export * 进入 @alembic/agent/prompts 公开子路径）",
+        "../Alembic/lib、../Alembic/bin：无直接 import；宿主通过 generate / module-mining profile 间接走 insight preset"
+      ],
+      "dependencies": [
+        "@alembic/core/knowledge（renderGuidance、describeSubmitToolFields，模块加载时求值）",
+        "src/tools/runtime/recipeProductionContract.ts（RECIPE_PRODUCTION_PROFILE_PROMPT）",
+        "src/agent/evidence/EvidenceCollector.ts（EvidenceEntry 类型、isDocEvidencePath）",
+        "src/agent/prompts/producerFindings.ts（buildProducerFindingsSection）"
+      ],
+      "failureHandling": "纯函数，无 I/O、无取消语义。所有截断（摘要 2200、证据 1600、各列表 slice）静默发生，不打日志、不在提示中告知被省略条目数；STYLE_GUIDE 与字段合同在模块加载时由 Core 渲染，Core 抛错会使整个 prompts 模块导入失败。evidenceStarters.data 走 JSON.stringify，无 try/catch（宿主数据为普通对象，当前不触发）。",
+      "testCoverage": "test/llm-input-layering.test.ts（v2 分节、系统提示字段、检索画像契约一致性、代码片段 ≤220/预算 1600 注释、发现去重）；test/recipe-authoring-inprocess-flatten.test.ts（evidence 段进入 v2 提示、过门禁硬约束文本、path:起-止 引用）；test/evidence-collector-fidelity.test.ts（工具返回→EvidenceCollector→buildCodeContextSection→照抄构造候选闭环）；test/contract-surface.test.ts（buildProducerPrompt 为函数）。缺口：无用例覆盖 ≥3 个满额文件时预算截断导致第 3 个文件消失；无用例覆盖文档条目带行号时与检索画像契约的冲突；PRODUCER_TOOLS 与真实 allowedTools 无一致性断言。",
+      "layerFit": "放在 src/agent/prompts 合适（agent → tools/shared + Core 包子路径，符合分层契约）。但 buildCodeContextSection 已被 scan 与冷启动共用，语义上更像 producerFindings.ts 那样的共享投影，放在 insightProducer.ts 里导致 scan 侧依赖 insight 专属文件；PRODUCER_TOOLS 与 buildProducerPrompt(v1) 是无消费方的历史残留。",
+      "verdict": "needs-fix"
+    },
+    {
+      "path": "src/agent/prompts/producerFindings.ts",
+      "lines": 43,
+      "readCompletely": true,
+      "responsibility": "把 Analyst findings 投影为 Producer 提示中的“关键发现（已确认）/未核实线索”两段：按 evidence 中是否含 [unverified: 或 (unverified: 标记分流，已确认按 importance 降序并按 (finding,evidence) 去重。冷启动与 scan 共用。不拥有 verified 判定本身（由 memory.note_finding 写入标记）。",
+      "interface": [
+        {
+          "name": "buildProducerFindingsSection",
+          "kind": "function",
+          "contract": "(findings: readonly {finding, evidence?, importance?}[]) => string|null。空数组返回 null；否则总是返回带“已确认”标题的段，即使所有发现都被判为未核实（此时已确认区为空，结尾仍声明“上述已确认发现是唯一候选义务”）。importance 缺省按 5。"
+        }
+      ],
+      "consumers": [
+        "src/agent/prompts/insightProducer.ts（buildProducerPromptV2 §3）",
+        "src/agent/evaluation/stageBuilders.ts（scan buildScanProducerPrompt）",
+        "宿主无直接使用（未经 prompts/index 再导出）"
+      ],
+      "dependencies": [
+        "无（纯函数）；隐式依赖 src/tools/runtime/handlers/memory.ts 写入的 unverified 标记文本格式"
+      ],
+      "failureHandling": "纯函数；未核实判定靠正则匹配自由文本标记，标记文本与判定语义的耦合没有类型约束。",
+      "testCoverage": "test/llm-input-layering.test.ts:1453（scan 阶段提示不把 [unverified: …] 发现提升为已确认）、1362/1416（去重保留更具体的发现）。缺口：无用例覆盖无台账运行写入的 \"(unverified: no evidence ledger in this run)\" 是否应被判为未核实（memory.ts 注释说无台账不参与判定）。",
+      "layerFit": "合适：作为冷启动与 scan 共享的提示投影单独成文件，层次清楚（layer-contract 中依赖为空）。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/prompts/producerRetry.ts",
+      "lines": 16,
+      "readCompletely": true,
+      "responsibility": "为 Producer 阶段的重试构建修复提示：从上一轮 toolCalls 统计未持久化的 knowledge.submit 次数，并给出字段清单。scan 与 insight 共用。不拥有重试触发条件（gateEvaluators.producerRejectionGateEvaluator 与 PipelineStrategy fast-retry）与上下文保留策略。",
+      "interface": [
+        {
+          "name": "buildProducerRetryPrompt",
+          "kind": "function",
+          "contract": "(source?: {toolCalls?: readonly unknown[]}) => string。rejected = isKnowledgeSubmit && !hasPersistedCandidate 的数量；返回固定 7 条字段清单。不接收 reason、原始阶段提示或证据；source 缺失时 rejected=0 仍返回“你的 0 个提交被拒绝了”。"
+        }
+      ],
+      "consumers": [
+        "src/agent/profiles/presets/insightPreset.ts（produce.retryPromptBuilder，传 prev.produce）",
+        "src/agent/evaluation/stageBuilders.ts（scan produce.retryPromptBuilder，传 prev.produce）",
+        "间接：src/agent/strategies/PipelineStrategy.ts:1082-1090 fast-retry 也调用 retryPromptBuilder（此时 phaseResults.produce 未写入）",
+        "宿主无直接使用"
+      ],
+      "dependencies": [
+        "src/agent/utils/toolOutcomes.ts（hasPersistedCandidate、isKnowledgeSubmit）"
+      ],
+      "failureHandling": "纯函数，无错误路径；无法区分“拒绝率重试”和“超时零工具 fast-retry”，后者被渲染成拒绝重试且不携带任何任务素材。",
+      "testCoverage": "test/agent-surface-floor.test.ts:1018-1031（generate 与 scan 两条管线 retryPromptBuilder 计数为 2、含 evidenceRefs/无台账）；test/analysis-quality-gates.test.ts:198-230（scan 重试按真实回执计数）。缺口：无 fast-retry（prev.produce 缺失）用例；无断言字段清单与 Core 字段合同/软硬分级一致。",
+      "layerFit": "位置合适；但字段清单是手写的第二份合同，未复用 insightProducer.ts 中由 Core describeSubmitToolFields 渲染的 PRODUCER_SUBMIT_FIELD_CONTRACT，形成重复与漂移。",
+      "verdict": "needs-fix"
+    },
+    {
+      "path": "src/agent/prompts/scanPrompts.ts",
+      "lines": 104,
+      "readCompletely": true,
+      "responsibility": "持有 scanKnowledge 两种任务（extract 多文件、summarize 单文件/代码片段）的 Produce 阶段系统提示文本与解析失败时的 fallback 结果工厂。不拥有 scan 管线阶段构建（evaluation/stageBuilders.ts）与工具权限（ScanProduce capability：code.read、knowledge.submit、memory.recall）。",
+      "interface": [
+        {
+          "name": "SCAN_TASK_CONFIGS",
+          "kind": "const object",
+          "contract": "{extract:{producePrompt, fallback(label)}, summarize:{producePrompt, fallback(label)}}；producePrompt 作为 scan produce stage 的 systemPrompt（完全替换 capability 片段）；fallback 返回 {targetName,extracted:0,recipes:[]}，由 ScanRunProjection 在解析失败时合并。"
+        },
+        {
+          "name": "default (SCAN_TASK_CONFIGS)",
+          "kind": "default export",
+          "contract": "与命名导出同一对象；仓内无默认导入，prompts/index 的 export * 不转发默认导出。"
+        }
+      ],
+      "consumers": [
+        "src/agent/profiles/AgentStageFactoryRegistry.ts（scanPipeline 工厂取 producePrompt）",
+        "src/agent/runs/scan/ScanAgentRun.ts（校验 task 合法性并取 fallback）",
+        "src/agent/prompts/index.ts（公开子路径再导出）",
+        "../Alembic/lib/http/routes/ai.ts:425（POST /api/v1/ai/summarize → runScanAgentTask task=summarize，粘贴代码 name='code'）",
+        "../Alembic/lib/http/routes/extract.ts:37、../Alembic/lib/service/module/ModuleService.ts:993（task=extract）"
+      ],
+      "dependencies": [
+        "src/tools/runtime/recipeProductionContract.ts（RECIPE_PRODUCTION_PROFILE_PROMPT）"
+      ],
+      "failureHandling": "纯配置，无运行时错误路径。提示不渲染 Core renderGuidance 门禁规则，scan 运行实际按 cold-start 档位判门（ScanAgentRun 的 scopeId=scan:<label> 进入 sharedState._dimensionScopeId → knowledge input effectiveDimensionId → resolveAuthoringProfile=cold-start），提示与门禁不同源。",
+      "testCoverage": "test/llm-input-layering.test.ts:411-440（scan 两个 producePrompt 与冷启动共享检索画像契约）；test/ExplorationStrategies.test.ts:881（遍历 producePrompt）；test/scan-run-projection.test.ts（fallback 投影）。缺口：无断言 scan 提示的来源示例带行号；无 summarize 单文件 pattern 候选过 cold-start 3-file 下限的用例。",
+      "layerFit": "放在 src/agent/prompts 合适；文件头注释已说明阶段构建迁往 evaluation/stageBuilders.ts，本文件只剩文本配置。",
+      "verdict": "needs-fix"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U43-F1",
+      "file": "src/agent/prompts/producerRetry.ts",
+      "line": 4,
+      "severity": "high",
+      "category": "correctness",
+      "title": "fast-retry（超时零工具）复用拒绝重试提示：宣称“0 个提交被拒绝”且不含任何发现与证据",
+      "evidence": "producerRetry.ts:4-8 `export function buildProducerRetryPrompt(source?: { toolCalls?: readonly unknown[] }): string { const rejected = (source?.toolCalls || []).filter(...).length; return `你的 ${rejected} 个提交被拒绝了。请根据拒绝原因改进后重新提交…`;`。调用方 PipelineStrategy.ts:1082-1090 `const prompt = fastRetry ? stage.retryPromptBuilder ? stage.retryPromptBuilder({ reason: 'Stage hard timeout with 0 tool calls', artifact: null }, message.content, phaseResults) : stagePrompt : …`，且 1099-1100 `if (ctxWin && (fastRetry || …)) { ctxWin.resetForNewStage(); }`；phaseResults[stage.name] 要到 1154 才写入，所以 insightPreset.ts:140 / stageBuilders.ts:175 传入的 prev.produce 为 undefined。",
+      "failureScenario": "冷启动 produce 阶段（PRODUCER_TIMEOUT_MS=900s）或 scan produce 首轮模型调用超时且未发起任何工具调用（attempt.ts:220 canFastRetry 条件成立）→ PipelineStrategy 以 retryBudget（insight 5 轮/300s）fast-retry，上下文窗口被重置，用户提示变成“你的 0 个提交被拒绝了。请根据拒绝原因改进后重新提交…”加 7 条字段清单；Analyst 结构化发现、evidence refs、维度约束全部缺失，PRODUCER_SYSTEM_PROMPT 也不提示 memory.recall。Producer 要么零提交，要么在无证据下凭空编造候选并被门禁全拒，本该挽救超时的 fast-retry 实际必然失败。",
+      "suggestedFix": "区分两种重试：(a) 在 buildProducerRetryPrompt 增加参数（原阶段提示 stagePrompt 与 retryCtx.reason），rejected===0 或 reason 为超时时直接返回原阶段提示（可前置一句“上一轮超时未调用工具，请直接开始提交”）；(b) PipelineStrategy fast-retry 分支把已构建的 stagePrompt 而非 message.content 传给 retryPromptBuilder，或对 produce 这类“拒绝专用”重试提示的阶段直接复用 stagePrompt。补一条 fast-retry 用例断言提示含“关键发现”与 evidence refs。不改变公开面（buildProducerRetryPrompt 不在 451 绑定内，签名可加可选参数）；宿主可见行为是超时后的重试能真正产出候选。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U43-F2",
+      "file": "src/agent/prompts/producerRetry.ts",
+      "line": 9,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "重试提示要求填写 content.pattern，但 Core 把 content.pattern 当逐字 snippet-match 硬门探针",
+      "evidence": "producerRetry.ts:9 `1. content 必须是对象: { markdown: \"...\", rationale: \"...\", pattern: \"...\" }`；Core gateRules.ts:205-210 `collectCodeEvidence` 取 `[stringValue(item.coreCode), stringValue(content?.pattern)]`，guidanceText（:414）`coreCode / content.pattern must match a cited source line range verbatim`；SNIPPET_MISMATCH 不在 styleWaiver.ts 的软规则集合中；Agent input/recipeProductionAdapter 不剥离 content.pattern。另 :10 把软规则（STAGE3_MARKDOWN_TOO_SHORT）写成硬要求，:15 必填清单漏掉 schema 必填的 whenClause（llm-input-layering.test.ts:395 required 含 whenClause）。",
+      "failureScenario": "拒绝率门控（rejected>success 且 ≥2）触发 Producer 重试 → 模型按提示在 content 中补一个 pattern 字段（通常是改写或提炼的代码骨架，而非逐字源码）→ in-process 门禁 snippet-match 判 SNIPPET_MISMATCH（硬拒），原本只因软规则或证据问题被拒的候选在重试中又多一个硬违规，重试轮次（insight 仅 5 轮）被浪费，rejection_gate 结论更差。",
+      "suggestedFix": "从清单删除 content.pattern（或明确“pattern 可选，填写时必须逐字复制已给出的合格代码片段，与 coreCode 同规则”）；字段清单改为复用 insightProducer.ts 的 PRODUCER_SUBMIT_FIELD_CONTRACT（Core describeSubmitToolFields 单源）而非手写第二份合同，补上 whenClause/dontClause，并把长度/对比示例标为建议项。纯提示文本修改，不改变公开面。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U43-F3",
+      "file": "src/agent/prompts/insightProducer.ts",
+      "line": 581,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "证据引用段 1600 字符预算通常只容下 2 个文件，其余证据文件被静默丢弃，与“至少引 3 个不同文件”指令冲突",
+      "evidence": "insightProducer.ts:570 `const BUDGET = 1600;`，:580-583 `for (const entry of sortedEntries) { if (totalChars >= BUDGET) { break; }`，:613-621 每个片段追加 `    可复制 coreCode(来源 …): ${code}`（code 截至 220 字符）；被 break 跳过的条目既不进 parts 也不进 backgroundFiles。同一段 :567 指令 `rule/pattern 至少引 3 个不同文件`，系统提示 :105 `evidence refs 已给多个，选最相关的 3+ 个`。EvidenceCollector 每文件最多 3 片段、每片段最多 30 行（EvidenceCollector.ts:23,26）。按本函数逻辑复刻的探针：5 个文件各 3 个 12 行片段 → 只渲染 2 个文件。",
+      "failureScenario": "Analyst 用 code.read 读满 3 个片段的文件 ≥3 个（冷启动常态）→ 排序后前两个文件占满预算，第 3 个及之后的文件引用与可复制 coreCode 全部消失且无任何“另有 N 个文件”提示 → Producer 只能在 2 个文件里凑 rule/pattern 证据：要么触发 INSUFFICIENT_EVIDENCE（硬门），要么从 referencedFiles 裸路径/记忆中手写引用触发 SOURCE_REF_LINE_MISSING/NOT_FOUND；scan 路径（stageBuilders 同样调用本函数）同样受影响。台账在场时模型仍可从发现证据串里的 E-id 补足，但系统提示要求从本段逐字复制，指令与可见素材不符。",
+      "suggestedFix": "先为每个非文档条目渲染一行引用（只含 path:start-end 列表，成本低），再用剩余预算按条目轮转注入代码片段（每文件先 1 片段，再第 2 片段），保证引用覆盖所有条目；预算耗尽时在段尾追加“另有 N 个证据文件因预算未展开代码：path1, path2…”。补一条 ≥3 个满额文件的单测断言三个文件引用均出现。纯提示构建修改，buildCodeContextSection 签名不变，不改变公开面；宿主可见行为是候选证据更完整。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U43-F4",
+      "file": "src/agent/prompts/scanPrompts.ts",
+      "line": 33,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "scan extract 提示的来源示例是不带行号的裸路径，正是 Core 记录的 SOURCE_REF_LINE_MISSING 反例",
+      "evidence": "scanPrompts.ts:33 `3. 标注相关文件的完整相对路径 + 行号 (reasoning.sources，如 [\"Packages/ModuleName/Sources/.../FileName.swift\"])`；Core examples/index.ts:9 记载旧示例失败原因 `SOURCE_REF_LINE_MISSING (reasoning.sources were bare filenames with no line)`；gateRules.ts:817-829 sourceRef 不匹配 SOURCE_REF_RE 即 `SOURCE_REF_LINE_MISSING`，该码不是软规则。scan 运行 ScanAgentRun→SystemRunContextFactory.ts:42 `scopeId = scan:${label}` 进入 sharedState._dimensionScopeId，knowledge/input.ts:221-222 取其作 effectiveDimensionId，recipeAuthoringGate.ts:157 resolveAuthoringProfile 因此判 cold-start 全量门禁。",
+      "failureScenario": "宿主 POST /extract 或 ModuleService 触发 scan extract → 模型照抄系统提示示例格式把 reasoning.sources 写成 [\"Sources/App/Feature.swift\"]（无台账 E-id 或 E-id 只有 search 类条目需手填 sources 时）→ in-process 门禁硬拒 SOURCE_REF_LINE_MISSING；scan 提示又不渲染 Core renderGuidance 的门禁清单，模型无从得知 3-file 下限与 path:start-end 规则，只能靠拒绝消息反推。",
+      "suggestedFix": "把示例改为带行区间的形态（如 [\"Packages/ModuleName/Sources/.../FileName.swift:42-58\"]），并像冷启动一样在 scan 提示末尾拼接 renderGuidance('in-process', undefined, 'cold-start').text（或按 scan 实际档位渲染），让提示与门禁同源。纯文本修改，SCAN_TASK_CONFIGS 形状不变，不改变公开面。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U43-F5",
+      "file": "src/agent/prompts/scanPrompts.ts",
+      "line": 95,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "summarize（单文件/代码片段）提示要求优先 pattern，但 cold-start 门禁对 rule/pattern 要求 ≥3 个不同文件，提示从不提 scope: narrow",
+      "evidence": "scanPrompts.ts:75 `这是单文件/代码片段的深度分析，提交一个（或少量）高质量的知识候选`，:93 `单文件通常提交 1 个候选`，:95 `kind 选择: 优先 pattern（代码模式）或 fact（技术事实）`；Core gateRules.ts:402 `Rule/pattern candidates need ≥3 distinct source files (unless scope: narrow/file-local/local-only)`，:888 `requiresMultiFileEvidence(item) && distinctFiles.size < EVIDENCE_FLOOR.ruleFiles` → INSUFFICIENT_EVIDENCE（非软规则）。scan 运行按 cold-start 判门（见 F4 证据链）。宿主 ../Alembic/lib/http/routes/ai.ts:425-431 以 `files: [{ name: 'code', content: code, language }]` 调 summarize。",
+      "failureScenario": "Dashboard 调 POST /api/v1/ai/summarize 提交一段代码 → 模型按提示提交 kind=pattern、单文件来源的候选 → 门禁硬拒 INSUFFICIENT_EVIDENCE（提示里没有 scope: \"narrow\" 逃逸口）→ 再触发拒绝率重试；对粘贴代码（name='code'，项目内不存在该文件）来源还会 SOURCE_REF_NOT_FOUND，summarize 实际上几乎无法落库任何候选。",
+      "suggestedFix": "summarize 提示明确：单文件模式/规则必须在 params 中声明 scope: \"narrow\"，否则改用 kind=fact；来源必须是项目内真实文件的 path:start-end。至于 /summarize 对“项目外粘贴代码”是否应走 knowledge.submit 落库，属于宿主路由与 scan 任务语义的决定（cross-repo，需用户决定 summarize 的产出形态：入库候选还是仅返回摘要），本仓不应擅自改宿主。提示修改不改变公开面。",
+      "confidence": "medium",
+      "scope": "cross-repo"
+    },
+    {
+      "id": "U43-F6",
+      "file": "src/agent/prompts/insightProducer.ts",
+      "line": 587,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "文档证据被整体降级为“无行号、绝不可用作 sourceRefs”，与同一提示内检索画像契约允许文档精确引用作 provenance 矛盾",
+      "evidence": "insightProducer.ts:587-590 `if (isDocEvidencePath(entry.filePath)) { backgroundFiles.push(entry.filePath); continue; }`（即使条目带 path:start-end 片段也丢弃行区间），:624-627 `背景文件(无行号证据，绝不可用作 sourceRefs/(来源:))`；同一 Producer 提示还拼接了 RECIPE_PRODUCTION_PROFILE_PROMPT（recipeProductionContract.ts:4 `…or to an exact bounded file:start-end citation already present in reasoning.sources. Documentation may ground retrieval-profile facts when that citation is project-local and exact.`）与系统提示 :110 `精确 bounded 文档引用可为 retrieval profile 事实提供 provenance`；llm-input-layering.test.ts:378-380 断言提示含 `Documentation may ground retrieval-profile facts` 且系统提示不含 `绝不可作为候选证据来源`。",
+      "failureScenario": "Analyst 用 code.read 读取了 docs/architecture.md:10-30 作为某检索画像事实的依据 → Producer 提示里该文件只以“无行号证据、绝不可用作 sourceRefs”出现，行区间被丢弃 → 模型要么放弃文档 provenance（检索画像缺 provenanceRefs，Core 评估 readiness 不足），要么手写行号（可能越界被拒）。同一份提示对同一类证据给出相反规则，且“无行号”对带区间的文档条目是错误陈述。",
+      "suggestedFix": "文档条目保留 path:start-end 引用但单独成节，标注“仅可作 retrieval-profile provenance 写入 reasoning.sources，不可作 coreCode，也不计入 rule/pattern 的代码证据”；只有确实无片段的条目才写“无行号”。保持 isDocEvidencePath 的 coreCode 排除不变。纯提示修改，不改变公开面。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U43-F7",
+      "file": "src/agent/prompts/producerFindings.ts",
+      "line": 9,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "未核实判定正则把“无台账运行”标记也算作 unverified，与 memory.note_finding 的“无台账不参与判定”语义不符",
+      "evidence": "producerFindings.ts:8-9 `const unverified = (finding) => /[[(]unverified:/i.test(finding.evidence || '');`；src/tools/runtime/handlers/memory.ts:169 无台账分支写入 `${refs.join('; ')} (unverified: no evidence ledger in this run)`，而同文件 :127-130 注释 `无台账运行保持 undefined（不参与判定）`。",
+      "failureScenario": "任一不带维度作用域的 insight 管线运行（openLoopEvidence 在 dimensionId 缺失时返回 null，loopLedger.ts:34-36）中 Analyst 正常 note_finding → 每条发现都带 \"(unverified: no evidence ledger…)\" → buildProducerFindingsSection 把全部发现放进“未核实线索（不得作为候选的唯一证据）”，已确认区为空，结尾仍声明“已确认发现是唯一候选义务” → Producer 候选义务为零。当前 generate/scan/module-mining 生产路径都带作用域，故影响有限，但下一个无作用域调用方会踩。",
+      "suggestedFix": "让判定只认台账校验失败的标记（例如只匹配 `[unverified:` 方括号形态），或更好地在 finding 结构上携带 verified: boolean|undefined 字段替代自由文本正则；同时在 memory.ts 把无台账标记改成不与之冲突的措辞。补用例覆盖无台账标记。不改变公开面。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U43-F8",
+      "file": "src/agent/prompts/insightProducer.ts",
+      "line": 103,
+      "severity": "low",
+      "category": "doc-drift",
+      "title": "系统提示把祈使动词等软规则写成“不满足必被拒”，与 2026-07-04 软硬分级后的实际门禁不符",
+      "evidence": "insightProducer.ts:103 `🚨 过门禁硬约束（不满足必被拒，白白浪费提交轮次…）`，:108 `doClause 必须以英文祈使动词开头…（否则 DO_CLAUSE_NON_IMPERATIVE）`；Core styleWaiver.ts:16-23 软规则含 `_NON_IMPERATIVE` 后缀、CONTENT_CONTRAST_MISSING、STAGE3_MARKDOWN_TOO_SHORT；Agent knowledge/authoring.ts:309-327 全软违规时转为 reasoning.styleAdvisories 放行。",
+      "failureScenario": "Producer 为满足被错误标注为“必拒”的风格项反复改写 doClause/正文，消耗有限的 24 轮与 900s 预算；与 GenerateProduce capability 片段（“建议——不阻断提交”）口径相反，排查模型行为时文案与门禁语义不一致。",
+      "suggestedFix": "把清单拆成“硬门（来源行号、3 文件下限、coreCode 逐字、graphRefs 不可编造）”与“风格建议（祈使动词、对比示例、长度——不阻断，会作为 advisory 记录）”两组。纯文本修改，PRODUCER_SYSTEM_PROMPT 是公开常量但仅改值不改名/种类，不属于公开面签名变更。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U43-F9",
+      "file": "src/agent/prompts/insightProducer.ts",
+      "line": 122,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "PRODUCER_TOOLS、buildProducerPrompt(v1) 与 scanPrompts 默认导出无消费方，且 PRODUCER_TOOLS 内容与真实工具权限漂移",
+      "evidence": "insightProducer.ts:122 `export const PRODUCER_TOOLS = ['code', 'knowledge', 'meta'];`（系统提示 :93 明令不调用 code.read；真实 GenerateProduce.ts allowedTools 为 knowledge.submit/memory.recall/evidence.get,search/meta.review）；:198 buildProducerPrompt 仅 test/contract-surface.test.ts:173 断言为函数，src 与 ../Alembic/lib、bin 均无调用；v1 不渲染结构化发现，与系统提示“唯一候选义务来自结构化发现”冲突。scanPrompts.ts:104 `export default SCAN_TASK_CONFIGS;` 无默认导入，prompts/index 的 export * 不转发默认导出。两者均在 config/agent-public-api-signatures.json（:1270、:1306）。",
+      "failureScenario": "外部消费者若按 PRODUCER_TOOLS 配置 Producer 工具，会开放被禁止的 code 工具并缺失 evidence/memory 自救通道；若调用 buildProducerPrompt(v1)，提示声明“只按结构化发现提交”却不提供任何结构化发现，产出为零。当前无调用方触发，属于下一个调用方会踩的陷阱。",
+      "suggestedFix": "依赖待用户决定事项②（公开面收窄）：若收窄，删除 PRODUCER_TOOLS、buildProducerPrompt 与 scanPrompts 默认导出并同步签名清单；若保留，至少把 PRODUCER_TOOLS 改为从 GenerateProduce 的 allowedTools 派生或标注 @deprecated，并在 buildProducerPrompt 文档注明不适用于结构化发现契约。删除属于 public-api 变更，宿主生产代码未使用，不影响宿主行为。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U43-F10",
+      "file": "src/agent/prompts/insightProducer.ts",
+      "line": 551,
+      "severity": "low",
+      "category": "doc-drift",
+      "title": "buildCodeContextSection 文档注释称“不再注入代码正文/Producer 不补读源码”，与实现和 scan 复用场景不符",
+      "evidence": "insightProducer.ts:551-553 `Package N 将 Producer 证据所有权收敛为 refs-first：这里不再注入大段代码正文。Producer 不再补读源码`；实现 :613-621 对每条目前 3 个片段注入 ≤220 字符代码正文；scan 复用方（stageBuilders.ts:250）的 Producer 持有 code.read（ScanProduce allowedTools），scanPrompts.ts:47 允许补读已定位文件。文件头 :8-9 仍写 `Prompt 构建器 (v1 + v2)`、`被 PipelineStrategy 的 bootstrap preset 直接引用`（实际由 insightPreset 与 scan stageBuilders 引用）。",
+      "failureScenario": "维护者依注释判断“本段不含代码”而在别处重复注入代码片段或调整预算，导致 token 膨胀或删除 coreCode 照抄素材（SNIPPET_MISMATCH 回归）。",
+      "suggestedFix": "改写注释为：渲染全部非文档条目的 path:start-end 引用，并在 1600 字符预算内注入每片段 ≤220 字符逐字前缀供 coreCode 照抄；冷启动与 scan 共用，是否允许补读由各自系统提示决定。纯注释修改。",
+      "confidence": "high",
+      "scope": "local"
+    }
+  ],
+  "crossFileNotes": [
+    "提交字段合同存在三份：insightProducer.ts 的 PRODUCER_SUBMIT_FIELD_CONTRACT（Core describeSubmitToolFields 单源）、producerRetry.ts 手写清单、scanPrompts.ts 两段手写要求；后两者已漂移（content.pattern、漏 whenClause、裸路径示例、软规则写成必填）。建议 scan 系统提示与重试提示统一复用 Core 渲染的字段合同与 renderGuidance 门禁文本。",
+    "buildCodeContextSection 被冷启动与 scan 共用，但定义在 insight 专属的 insightProducer.ts；可仿照 producerFindings.ts 抽到共享投影文件（如 producerEvidence.ts），并让 stageBuilders.ts 的 scan 提示也传入 knownSummaries 以与冷启动一致（当前 scan 调用不传，摘要与发现文本会重复）。",
+    "scan 管线的 Produce 门禁档位：ScanAgentRun 设 scopeId=scan:<label>，经 sharedState._dimensionScopeId 进入 knowledge input 的 effectiveDimensionId，Core resolveAuthoringProfile 因此判 cold-start（含 3-file 下限）；而 scanPrompts.ts 与 stageBuilders.ts 的 scan 提示均未渲染门禁清单。这一档位是否本意属于 knowledge handler / SystemRunContextFactory 单元的边界判断，需与 U-stageBuilders、U-knowledge handler 审阅交叉确认。",
+    "PipelineStrategy fast-retry（PipelineStrategy.ts:1082-1100）把 retryPromptBuilder 当作通用重试提示且重置上下文窗口，而 insight/scan 的 produce retryPromptBuilder 都是“拒绝专用”提示；同样问题也影响 insight analyze 阶段的 retryPromptBuilder（prevAnalysis 为空时只剩“上述分析未通过质量检查: Stage hard timeout…”）。修复点应在 PipelineStrategy 单元统一决定（fast-retry 应复用已构建的 stagePrompt）。",
+    "PRODUCER_SYSTEM_PROMPT 作为 systemPromptOverride 完全替换 GenerateProduce.promptFragment（AgentRuntime.ts:673），因此 GenerateProduce 片段中的 memory.recall / evidence.get 自救工作流与“风格项不阻断”说明对冷启动 Producer 不可见；两份文案口径不同，建议确定一份权威并让另一份引用或删除。"
+  ]
+}

@@ -1,0 +1,455 @@
+diff --git a/src/core/discovery/SpmDiscoverer.ts b/src/core/discovery/SpmDiscoverer.ts
+index 96da9ce..ded0b98 100644
+--- a/src/core/discovery/SpmDiscoverer.ts
++++ b/src/core/discovery/SpmDiscoverer.ts
+@@ -116,11 +116,20 @@ export class SpmDiscoverer extends ProjectDiscoverer {
+     return targets;
+   }
+ 
+-  async getTargetFiles(target: string | { name: string }) {
++  async getTargetFiles(target: string | { name: string; metadata?: Record<string, unknown> }) {
+     const targetName = typeof target === 'string' ? target : target.name;
++    // 主包和本地子包可以各声明一个同名 target（都叫 XTests）。listTargets 给出的 target 带着它所在的
++    // 清单路径，用它认准是哪个包里的那一个；只给名字时沿用"第一个声明了这个名字的包"。
++    const declaredIn =
++      typeof target === 'string' || typeof target.metadata?.packagePath !== 'string'
++        ? undefined
++        : target.metadata.packagePath;
+ 
+     let sourcesDir: string | null = null;
+     for (const { pkgPath, parsed } of this.#parsedPackages) {
++      if (declaredIn && pkgPath !== declaredIn) {
++        continue;
++      }
+       const matchTarget = parsed.targets?.find((t: { name: string }) => t.name === targetName);
+       if (matchTarget) {
+         const pkgDir = dirname(pkgPath);
+diff --git a/src/service/project-context/foundation/nodePorts.ts b/src/service/project-context/foundation/nodePorts.ts
+index 036e422..f0101fd 100644
+--- a/src/service/project-context/foundation/nodePorts.ts
++++ b/src/service/project-context/foundation/nodePorts.ts
+@@ -30,6 +30,7 @@ import { LanguageService } from '../../../shared/LanguageService.js';
+ import type { ProjectSourceReader } from '../../../types/projectSourceReader.js';
+ import type { ProjectContextHandlerExecutionContext } from '../interface/contracts.js';
+ import { ProjectContext, supportsProjectContextSourceReader } from '../ProjectContextService.js';
++import { ownerOfPath } from '../shared/map-repo/index.js';
+ import {
+   readSourceControlRootScope,
+   readSourceFolderScope,
+@@ -418,6 +419,7 @@ export class NodeProjectContextFoundationHostPorts implements ProjectContextFoun
+     const includeExtensions = new Set(
+       input.policy.includeExtensions.map((value) => value.toLowerCase())
+     );
++    const partition = await this.#readModulePartition(root, input.signal);
+     const pending = [root];
+     const descriptors: ProjectContextFoundationFileDescriptor[] = [];
+     while (pending.length > 0) {
+@@ -449,7 +451,9 @@ export class NodeProjectContextFoundationHostPorts implements ProjectContextFoun
+           continue;
+         }
+         const stat = await fs.stat(absolutePath);
+-        const ownerModuleIds = inferOwnerModuleIds(relativePath);
++        const ownerModuleIds = partition
++          ? partitionOwnerModuleIds(partition, relativePath)
++          : inferOwnerModuleIds(relativePath);
+         descriptors.push({
+           relativePath,
+           language: LanguageService.inferLang(relativePath),
+@@ -494,6 +498,44 @@ export class NodeProjectContextFoundationHostPorts implements ProjectContextFoun
+     }));
+   }
+ 
++  /**
++   * 仓库的模块划分（repo 查询给出的那一份）。清单里每个源码文件的所属模块由它决定；
++   * 取不到划分时（查询失败、仓库里没有可划分的源码）退回按路径形状推断，并记一条日志。
++   */
++  async #readModulePartition(
++    root: string,
++    signal?: AbortSignal
++  ): Promise<InventoryModulePartition[] | undefined> {
++    try {
++      const envelope = await this.#projectContext.execute(
++        {
++          kind: 'repo',
++          project: { projectRoot: root, source: 'certified-project-facts-inventory' },
++          scope: { projectRoot: root },
++          payload: { includeMapSummary: false },
++        },
++        signal ? { signal } : undefined
++      );
++      const modules = (envelope.data as { modules?: InventoryModulePartition[] }).modules;
++      if (modules && modules.length > 0) {
++        return modules;
++      }
++      Logger.getInstance().debug('ProjectContext inventory owners fall back to path shape', {
++        reason: 'repo-module-partition-empty',
++      });
++      return undefined;
++    } catch (error) {
++      if (signal?.aborted) {
++        throw error;
++      }
++      Logger.getInstance().debug('ProjectContext inventory owners fall back to path shape', {
++        reason: 'repo-module-partition-unavailable',
++        error: error instanceof Error ? error.message : String(error),
++      });
++      return undefined;
++    }
++  }
++
+   async readFile(input: {
+     repository: ProjectContextFoundationRepositoryInput;
+     relativePath: string;
+@@ -998,9 +1040,13 @@ function createCompleteModuleSeeds(
+ ): ProjectFactsJson[] {
+   const byOwner = new Map<string, Set<string>>();
+   for (const file of files) {
++    // 严格 V2 的计划把"没有声明为证"的归属从 ownerModuleIds 里拿掉了，它们仍记在 ownersV2 里：
++    // 模块种子用清单行自己的归属，只有清单行完全不带归属信息时才按路径形状推断。
+     const owners = file.ownerModuleIds?.length
+       ? file.ownerModuleIds
+-      : inferOwnerModuleIds(file.relativePath);
++      : file.ownersV2
++        ? file.ownersV2.map((owner) => owner.ownerModuleId)
++        : inferOwnerModuleIds(file.relativePath);
+     for (const owner of owners) {
+       const ownedFiles = byOwner.get(owner) ?? new Set<string>();
+       ownedFiles.add(file.relativePath);
+@@ -1017,7 +1063,9 @@ function createCompleteModuleSeeds(
+           ? ownerPath
+           : undefined;
+       const moduleName =
+-        owner === 'root' ? repoId : path.posix.basename(modulePath ?? ownerPath) || repoId;
++        owner === 'root' || modulePath === '.'
++          ? repoId
++          : path.posix.basename(modulePath ?? ownerPath) || repoId;
+       const ownershipBindings = dependencyOwnership?.entries
+         .filter((entry) => entry.repoId === repoId && entry.ownerModuleId === owner)
+         .map((entry) => ({
+@@ -2011,6 +2059,48 @@ function findFirstStringByKey(value: ProjectFactsJson, key: string): string | un
+   return result;
+ }
+ 
++interface InventoryModulePartition {
++  path: string;
++  kind: string;
++  targetKind?: string;
++}
++
++const OWNED_SOURCE_EXTENSIONS = new Set([
++  '.ts',
++  '.tsx',
++  '.js',
++  '.jsx',
++  '.mjs',
++  '.cjs',
++  '.swift',
++  '.m',
++  '.mm',
++  '.h',
++  '.kt',
++  '.kts',
++  '.java',
++  '.py',
++  '.go',
++  '.rs',
++  '.dart',
++]);
++
++/** 源码文件归到路径前缀最长的那个模块；配置、文档、资源文件没有所属模块。 */
++function partitionOwnerModuleIds(
++  partition: readonly InventoryModulePartition[],
++  relativePath: string
++): string[] {
++  if (!OWNED_SOURCE_EXTENSIONS.has(path.posix.extname(relativePath).toLowerCase())) {
++    return [];
++  }
++  const owner = ownerOfPath(partition, relativePath);
++  if (!owner) {
++    return [];
++  }
++  const prefix = owner.targetKind && /test/i.test(owner.targetKind) ? 'test' : 'module';
++  return [`${prefix}:${owner.path}`];
++}
++
+ function inferOwnerModuleIds(relativePath: string): string[] {
+   const parts = relativePath.split('/');
+   const extension = path.posix.extname(relativePath).toLowerCase();
+diff --git a/src/service/project-context/repo/repo.ts b/src/service/project-context/repo/repo.ts
+index d92ca57..9ddaafd 100644
+--- a/src/service/project-context/repo/repo.ts
++++ b/src/service/project-context/repo/repo.ts
+@@ -40,6 +40,7 @@ import {
+   readSourceText,
+   sourceExists,
+ } from '../../../infrastructure/io/ProjectSourceReader.js';
++import Logger from '../../../infrastructure/logging/Logger.js';
+ import { LanguageService } from '../../../shared/LanguageService.js';
+ import { resolveProjectScopeForFolder } from '../../../shared/ProjectScope.js';
+ import type {
+@@ -192,6 +193,8 @@ interface SourceFileFact {
+   filePath: string;
+   language: string;
+   targetName?: string;
++  /** 文件所属构建目标的身份：名字在仓库里唯一时就是名字，否则是"名字@声明它的清单所在目录"。 */
++  targetKey?: string;
+ }
+ 
+ type PackageJsonRecord = Record<string, unknown>;
+@@ -382,11 +385,31 @@ async function collectRepoSourceFacts(input: {
+           sourceRoots,
+         });
+   errors.push(...fallbackFiles.errors);
++  if (discovery.files.length === 0) {
++    return { discovery, errors, sourceFiles: fallbackFiles.files, sourceRoots };
++  }
++
++  // 发现层只列"声明过的构建目标"目录下的文件。应用壳、清单文件、没有声明成目标的测试目录
++  // 同样是这个仓库的源码：把它们补进来（不带目标），交给模块划分归到所在的目录。
++  const untargeted = await collectUntargetedSourceFiles({
++    context: input.context,
++    known: discovery.files,
++    maxFiles: input.maxFiles ?? DEFAULT_MAX_FILES,
++    repo: input.repo,
++  });
++  errors.push(...untargeted.errors);
++  if (untargeted.files.length > 0) {
++    Logger.getInstance().debug('[RepoContext] source files outside declared targets were added', {
++      declaredTargetFiles: discovery.files.length,
++      discovererId: discovery.discovererId ?? null,
++      untargetedFiles: untargeted.files.length,
++    });
++  }
+ 
+   return {
+     discovery,
+     errors,
+-    sourceFiles: discovery.files.length > 0 ? discovery.files : fallbackFiles.files,
++    sourceFiles: [...discovery.files, ...untargeted.files],
+     sourceRoots,
+   };
+ }
+@@ -691,13 +714,14 @@ async function collectDiscoveryFacts(input: {
+   const dependencyGraph = await readDiscovererDependencyGraph(selected, errors, input.context);
+   const sourceFiles: SourceFileFact[] = [];
+   let truncated = false;
++  const targetKeys = createTargetKeys(input.repo, targets);
+   for (const target of targets) {
+     throwIfProjectContextAborted(input.context);
+     const files = await readTargetFiles(selected, target, errors, input.context);
+     throwIfProjectContextAborted(input.context);
+     for (const file of files) {
+       throwIfProjectContextAborted(input.context);
+-      const sourceFile = normalizeDiscoveredFile(input.repo, target, file);
++      const sourceFile = normalizeDiscoveredFile(input.repo, target, file, targetKeys.get(target));
+       if (!sourceFile) {
+         continue;
+       }
+@@ -879,10 +903,38 @@ async function readTargetFiles(
+   }
+ }
+ 
++/**
++ * 每个 target 的身份。名字在仓库里唯一时就是名字；两个清单各声明了一个同名 target 时，
++ * 加上清单所在的目录区分开，否则它们的文件会被并成一个模块。
++ */
++function createTargetKeys(
++  repo: RepoIdentity,
++  targets: readonly DiscoveredTarget[]
++): Map<DiscoveredTarget, string> {
++  const nameCounts = new Map<string, number>();
++  for (const target of targets) {
++    nameCounts.set(target.name, (nameCounts.get(target.name) ?? 0) + 1);
++  }
++  const keys = new Map<DiscoveredTarget, string>();
++  for (const target of targets) {
++    if ((nameCounts.get(target.name) ?? 0) <= 1) {
++      keys.set(target, target.name);
++      continue;
++    }
++    const manifestPath = readString(readRecord(target.metadata)?.packagePath);
++    const declaredIn = manifestPath
++      ? normalizeRelativePath(path.relative(repo.absoluteRoot, path.dirname(manifestPath))) || '.'
++      : (normalizeTargetPath(repo, target) ?? '.');
++    keys.set(target, `${target.name}@${declaredIn}`);
++  }
++  return keys;
++}
++
+ function normalizeDiscoveredFile(
+   repo: RepoIdentity,
+   target: DiscoveredTarget,
+-  file: DiscoveredFile
++  file: DiscoveredFile,
++  targetKey: string | undefined
+ ): SourceFileFact | undefined {
+   const absolutePath = path.resolve(file.path);
+   const relativePath = path.relative(repo.absoluteRoot, absolutePath);
+@@ -896,12 +948,14 @@ function normalizeDiscoveredFile(
+       filePath: normalizeRelativePath(path.join(targetRoot, targetRelativePath)),
+       language: normalizeLanguage(file.language, targetRelativePath),
+       targetName: target.name,
++      ...(targetKey ? { targetKey } : {}),
+     };
+   }
+   return {
+     filePath: normalizeRelativePath(relativePath),
+     language: normalizeLanguage(file.language, relativePath),
+     targetName: target.name,
++    ...(targetKey ? { targetKey } : {}),
+   };
+ }
+ 
+@@ -939,6 +993,64 @@ async function createSourceRootSummaries(input: {
+   );
+ }
+ 
++/** 用源码语言写的构建清单。它们声明模块，自己不是哪个模块的源码；config 与本地包的引用里已经记着它们。 */
++const BUILD_MANIFEST_FILE_NAMES = new Set([
++  'Package.swift',
++  'build.gradle.kts',
++  'settings.gradle.kts',
++  'setup.py',
++]);
++
++function isBuildManifest(fileName: string): boolean {
++  return BUILD_MANIFEST_FILE_NAMES.has(fileName);
++}
++
++/**
++ * 仓库里不属于任何已声明目标的源码文件。总数（连同已知文件）不超过 maxFiles；到了上限就停，
++ * 并给出与目标文件收集相同的截断诊断。
++ */
++async function collectUntargetedSourceFiles(input: {
++  repo: RepoIdentity;
++  known: readonly SourceFileFact[];
++  maxFiles: number;
++  context?: Ctx;
++}): Promise<{ files: SourceFileFact[]; errors: ProjectContextQueryError[] }> {
++  const knownPaths = new Set(input.known.map((file) => file.filePath));
++  const remaining = input.maxFiles - knownPaths.size;
++  if (remaining <= 0) {
++    return { errors: [], files: [] };
++  }
++  const scanned: SourceFileFact[] = [];
++  await collectSourceFilesUnder({
++    absoluteRoot: input.repo.absoluteRoot,
++    context: input.context,
++    files: scanned,
++    // 扫描会先遇到已知文件；上限按"已知 + 新增"算，所以这里放宽到两者之和。
++    maxFiles: input.maxFiles + knownPaths.size,
++    repoRoot: input.repo.absoluteRoot,
++    sourceReader: input.repo.sourceReader,
++  });
++  const files = dedupeSourceFiles(scanned)
++    .filter(
++      (file) =>
++        !knownPaths.has(file.filePath) && !isBuildManifest(path.posix.basename(file.filePath))
++    )
++    .sort((left, right) => left.filePath.localeCompare(right.filePath));
++  if (files.length <= remaining) {
++    return { errors: [], files };
++  }
++  return {
++    errors: [
++      createQueryError({
++        code: 'query-unavailable',
++        message: `repo source file collection was truncated at ${input.maxFiles} files.`,
++        retryable: false,
++      }),
++    ],
++    files: files.slice(0, remaining),
++  };
++}
++
+ async function collectFallbackSourceFiles(input: {
+   repo: RepoIdentity;
+   sourceRoots: readonly PathSummary[];
+@@ -1101,12 +1213,17 @@ function createTargetSummaries(input: {
+   repo: RepoIdentity;
+   sourceFiles: readonly SourceFileFact[];
+ }): TargetSummary[] {
++  const targetKeys = createTargetKeys(input.repo, input.discovery.targets);
+   return input.discovery.targets
+     .map((target) => {
+       const targetPath = normalizeTargetPath(input.repo, target) ?? '.';
++      const targetKey = targetKeys.get(target) ?? target.name;
+       const metadata = createMetadata({
+         discovererId: input.discovery.discovererId ?? null,
+-        fileCount: input.sourceFiles.filter((file) => file.targetName === target.name).length,
++        // 按 target 的身份数：两个同名 target 各数各的文件。
++        fileCount: input.sourceFiles.filter(
++          (file) => (file.targetKey ?? file.targetName) === targetKey
++        ).length,
+         framework: readString(target.framework),
+         language: readString(target.language),
+         source: 'project-context-repo-target',
+diff --git a/src/service/project-context/shared/map-repo/modulePartition.ts b/src/service/project-context/shared/map-repo/modulePartition.ts
+index ca497e6..e8dc54c 100644
+--- a/src/service/project-context/shared/map-repo/modulePartition.ts
++++ b/src/service/project-context/shared/map-repo/modulePartition.ts
+@@ -26,16 +26,23 @@ export interface RepoModulePartition {
+  * 输出按路径排序；同一个目录不会出现两次，所以"最长路径前缀"能把每个文件唯一地归到一个模块。
+  */
+ export function partitionRepoModules(input: {
+-  files: readonly { filePath: string; targetName?: string }[];
++  /**
++   * targetKey 是文件所属构建目标的身份；不给时用 targetName。两个包各有一个同名 target 时，
++   * 名字相同而身份不同，各自成为一个模块。
++   */
++  files: readonly { filePath: string; targetName?: string; targetKey?: string }[];
+   targets: readonly { name: string; kind?: string }[];
+   /** 源码根目录（如 `src`、`Sources`、`packages/app/src`）。 */
+   sourceRoots: readonly string[];
+ }): RepoModulePartition[] {
+-  const byTarget = new Map<string, string[]>();
++  const byTarget = new Map<string, { targetName: string; files: string[] }>();
+   const untargeted: string[] = [];
+   for (const file of input.files) {
+     if (file.targetName) {
+-      byTarget.set(file.targetName, [...(byTarget.get(file.targetName) ?? []), file.filePath]);
++      const key = file.targetKey ?? file.targetName;
++      const group = byTarget.get(key) ?? { targetName: file.targetName, files: [] };
++      group.files.push(file.filePath);
++      byTarget.set(key, group);
+     } else {
+       untargeted.push(file.filePath);
+     }
+@@ -53,7 +60,7 @@ export function partitionRepoModules(input: {
+ 
+   if (byTarget.size > 1) {
+     const kinds = new Map(input.targets.map((target) => [target.name, target.kind]));
+-    for (const [targetName, files] of [...byTarget].sort(([left], [right]) =>
++    for (const [, { targetName, files }] of [...byTarget].sort(([left], [right]) =>
+       left.localeCompare(right)
+     )) {
+       const targetKind = kinds.get(targetName);
+@@ -77,11 +84,27 @@ export function partitionRepoModules(input: {
+       add(module);
+     }
+   }
+-  return [...modules.values()]
++  return disambiguateDirectoryModuleNames([...modules.values()])
+     .map((module) => ({ ...module, files: [...new Set(module.files)].sort() }))
+     .sort((left, right) => left.path.localeCompare(right.path));
+ }
+ 
++/**
++ * 目录模块（area / root）的名字取自目录名，可能与某个构建目标重名——包目录 `Packages/Kit`
++ * 下直接放着的文件会得到一个也叫 `Kit` 的模块。import 是按名字找模块的，重名会让
++ * `import Kit` 找到两个候选。构建目标的名字是声明出来的，保留；与它重名的目录模块改用目录路径当名字。
++ */
++function disambiguateDirectoryModuleNames(modules: RepoModulePartition[]): RepoModulePartition[] {
++  const targetNames = new Set(
++    modules.filter((module) => module.kind === 'target').map((module) => module.name)
++  );
++  return modules.map((module) =>
++    module.kind !== 'target' && targetNames.has(module.name) && module.path !== '.'
++      ? { ...module, name: module.path }
++      : module
++  );
++}
++
+ /** 文件所属的模块：路径前缀最长的那个；没有任何模块的目录包住它时返回 undefined。 */
+ export function ownerOfPath<T extends { path: string }>(
+   modules: readonly T[],

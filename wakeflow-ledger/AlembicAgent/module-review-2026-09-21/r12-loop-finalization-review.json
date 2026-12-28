@@ -1,0 +1,236 @@
+{
+  "schemaVersion": 1,
+  "baseline": "99ee1412d6343e68715d11d86547aaa6522c183a",
+  "scope": {
+    "readOnly": true,
+    "noProductEdits": true,
+    "noFormalTestEdits": true,
+    "noBuild": true,
+    "noCommit": true,
+    "noSpawn": true,
+    "noNeighborWrites": true,
+    "noRealProvider": true
+  },
+  "outcome": "confirmed-runtime-finalization-fixes-verified-legacy-retry-preserved",
+  "files": [
+    {
+      "path": "src/agent/runtime/AgentRuntime.ts",
+      "baselineSha256": "3413e6b8767576fe247a89b9ccc048dd9a3cdca908de214d4b16bd23379b256f",
+      "observedSha256": "3413e6b8767576fe247a89b9ccc048dd9a3cdca908de214d4b16bd23379b256f",
+      "scope": "loop/trace/finalization and real stage/service consuming paths"
+    },
+    {
+      "path": "src/agent/runtime/LoopContext.ts",
+      "baselineSha256": "15cbc0b97bc19b7344af19be186762ff91cea2e1558228889a78f77a2aad55b6",
+      "observedSha256": "15cbc0b97bc19b7344af19be186762ff91cea2e1558228889a78f77a2aad55b6",
+      "scope": "loop/trace/finalization and real stage/service consuming paths"
+    },
+    {
+      "path": "src/agent/runtime/ExitController.ts",
+      "baselineSha256": "b23b004b8d4d4824cd1a752a3a783ed1b0de604d81c11962bed6e6ef9da89d54",
+      "observedSha256": "b23b004b8d4d4824cd1a752a3a783ed1b0de604d81c11962bed6e6ef9da89d54",
+      "scope": "loop/trace/finalization and real stage/service consuming paths"
+    },
+    {
+      "path": "src/agent/runtime/forcedSummary.ts",
+      "baselineSha256": "4744b32eabb30e61c6916478b514d8ea4a178bb00ffb6130f30962158cc077e2",
+      "observedSha256": "4744b32eabb30e61c6916478b514d8ea4a178bb00ffb6130f30962158cc077e2",
+      "scope": "loop/trace/finalization and real stage/service consuming paths"
+    },
+    {
+      "path": "src/agent/memory/ActiveContext.ts",
+      "baselineSha256": "14d1a6ca89e9114f377b59499ff34efa0f2ce44a67721d6f6c46376d42098248",
+      "observedSha256": "14d1a6ca89e9114f377b59499ff34efa0f2ce44a67721d6f6c46376d42098248",
+      "scope": "loop/trace/finalization and real stage/service consuming paths"
+    },
+    {
+      "path": "src/agent/context/ExplorationTracker.ts",
+      "baselineSha256": "e22c996b01e4ae5d5c247327a128ac104610edc72c70e9446b83858294f82dde",
+      "observedSha256": "e22c996b01e4ae5d5c247327a128ac104610edc72c70e9446b83858294f82dde",
+      "scope": "loop/trace/finalization and real stage/service consuming paths"
+    },
+    {
+      "path": "src/agent/strategies/pipeline/attempt.ts",
+      "baselineSha256": "20e3692a08b8c35321cebab94ffea529b325f0a3ea412bbb320f4a9c1301c8fe",
+      "observedSha256": "20e3692a08b8c35321cebab94ffea529b325f0a3ea412bbb320f4a9c1301c8fe",
+      "scope": "loop/trace/finalization and real stage/service consuming paths"
+    },
+    {
+      "path": "src/agent/strategies/PipelineStrategy.ts",
+      "baselineSha256": "06bb84ef8790953cf3a5f3fe859696298b152ac521f03ed528d0639452ac8202",
+      "observedSha256": "06bb84ef8790953cf3a5f3fe859696298b152ac521f03ed528d0639452ac8202",
+      "scope": "loop/trace/finalization and real stage/service consuming paths"
+    },
+    {
+      "path": "src/agent/service/AgentService.ts",
+      "baselineSha256": "936b5359d37c129f05ddcd32a94d0706369a20b4e888442cb2b9073a7574362b",
+      "observedSha256": "936b5359d37c129f05ddcd32a94d0706369a20b4e888442cb2b9073a7574362b",
+      "scope": "loop/trace/finalization and real stage/service consuming paths"
+    }
+  ],
+  "branchMap": [
+    {
+      "branch": "pre-iteration exit",
+      "flow": "iteration++ -> trace.startRound -> iteration:before -> ExitController -> break -> finalize",
+      "traceState": "No explicit endRound on this branch; final round remains open."
+    },
+    {
+      "branch": "LLM null (terminal empty/error/input rejection/late cancel)",
+      "flow": "same entered round -> #callLLM returns null -> break -> finalize",
+      "traceState": "No explicit endRound; last round omitted from ActiveContext closed-round stats/thoughts."
+    },
+    {
+      "branch": "CONTINUE (retry/toolChoice no-text violation)",
+      "flow": "#callLLM returns CONTINUE -> loop continue -> next startRound implicitly closes previous round",
+      "traceState": "Implicit safety close eventually occurs only if next round starts; terminal retry round still remains open on null."
+    },
+    {
+      "branch": "normal tool round",
+      "flow": "tool receipts+PCV -> messages -> tracker plan/endRound -> trace summary/endRound -> Capability.onAfterStep -> state/exit -> iteration:after",
+      "traceState": "Explicitly closes before capability callback; preserve this ordering."
+    },
+    {
+      "branch": "partial tool cancellation",
+      "flow": "after confirmed earlier receipt, pre-next-tool abort returns true -> iteration:after -> finalize",
+      "traceState": "Tool round footer is skipped; no trace close on early return."
+    },
+    {
+      "branch": "normal text",
+      "flow": "setThought/plan -> iteration:after -> text routing; tracker.endRound except grounding block -> branch-specific endRound -> continue/finalize",
+      "traceState": "Existing text paths close; iteration hook currently occurs before close and must not be moved silently."
+    },
+    {
+      "branch": "uncaught pipeline/policy/trace error",
+      "flow": "perform loop rejects; Runtime.execute binds authorized failure snapshot, Service returns error",
+      "traceState": "No finalize and no trace close, despite R11 preserving confirmed receipts."
+    }
+  ],
+  "findings": [
+    {
+      "id": "R12-FINAL-1",
+      "severity": "P2",
+      "title": "Scan synthetic completion is chosen before stop/summary suppression",
+      "file": "src/agent/runtime/AgentRuntime.ts",
+      "line": 1980,
+      "proof": "Pre-aborted real scan tracker yields [scan complete:0] without provider; scan that hits10ms stage budget after one confirmed receipt yields [scan complete:1].",
+      "fix": "Evaluate existing suppression first; only choose scan synthetic success when no stop/suppression applies. Keep no-extra-summary optimization for normal scan and keep all confirmed toolCalls.",
+      "finalStatus": "fixed-by-parent-and-independent-GREEN"
+    },
+    {
+      "id": "R12-FINAL-2",
+      "severity": "P2",
+      "title": "Inner loop timeout lacks explicit stage terminal flags and becomes Service success",
+      "files": [
+        "src/agent/runtime/LoopContext.ts",
+        "src/agent/runtime/AgentRuntime.ts",
+        "src/agent/strategies/pipeline/attempt.ts",
+        "src/agent/service/AgentService.ts"
+      ],
+      "proof": "Real Runtime + PipelineStrategy scan stage + AgentService: host returns created receipt, clock exceeds inner10ms budget but outer10s remains live; stage returns nonempty scan reply with no timedOut flag, Pipeline outcome completed and Service recoveredTimeouts discards stage_timeout, reporting success.",
+      "fix": "Return existing StageResult timedOut/aborted terminal facts from this loop independently of visible reply. Let attempt/Pipeline/Service consume those facts; do not parse human reply strings or change budget thresholds. Changing scan reply text alone cannot close this path.",
+      "finalStatus": "fixed-by-parent-and-independent-GREEN"
+    },
+    {
+      "id": "R12-FINAL-3",
+      "severity": "P2",
+      "title": "Entered trace rounds remain open at exit/error/forced-summary boundary",
+      "files": [
+        "src/agent/runtime/AgentRuntime.ts",
+        "src/agent/memory/ActiveContext.ts"
+      ],
+      "proof": "Real ActiveContext still reports currentIteration1 to agent:finalize after pre-cancel; actual Service error after confirmed tool observation leaves round1/thought unclosed; after3 empty responses the single fourth forced-summary provider call still sees open round3.",
+      "fix": "Own a once-only close operation for every successfully opened round. Preserve existing normal tool/text close positions and add finally fallback for pre-exit/null/CONTINUE/error. Close before finalization observers and forced summary; on error retain original failure/receipts and do not manufacture finalize or successful iteration hooks.",
+      "finalStatus": "fixed-by-parent-and-independent-GREEN"
+    }
+  ],
+  "validation": {
+    "command": "Node22 vitest run --config tmp/agent-loop-lifecycle-2026-09-26/loop-finalization.vitest.config.ts --reporter verbose",
+    "files": 1,
+    "tests": 6,
+    "failed": 6,
+    "meaning": "six confirmed RED defects grouped into3 causes",
+    "log": "loop-finalization-red-confirmed.log",
+    "logSha256": "67b60f6533953456cee59d7bc4e171983f6d9dea9953ce8ab4fc6bb4de9580d7",
+    "probe": "loop-finalization.probe.test.ts",
+    "configuration": "base spread + exact include replacement; real ActiveContext/ExplorationTracker/Runtime/Service/Pipeline with controlled provider/host",
+    "harnessCorrection": "Initial empty-retry fixture returned text on3rd regular provider call, incorrectly labelled it summary. Corrected fixture gives3 empty outputs then a4th actual forced-summary call; log contains ForcedSummary producer invocation. Only corrected six RED cases counted."
+  },
+  "minimalBoundaries": {
+    "roundOwnership": "A small Runtime-owned once-only trace closer (or narrow internal trace lifecycle helper) closes exactly once per opened round. Do not pass whole LoopContext/Runtime into a new god helper; a trace start/end port plus iteration and close state is sufficient.",
+    "preserveHookSemantics": "trace pairing is distinct from iteration Hook delivery. iteration:after is currently emitted only for processed tool/text results, not every pre-exit/null/error/CONTINUE path. Do not add successful iteration-after/finalize events merely to balance trace.",
+    "normalOrdering": "Do not remove all branch endRound calls and defer close after Capability.onAfterStep. Use the same close operation at current sites and finally fallback; do not double-call public endRound on normal paths, including compatible trace ports.",
+    "finalizationDecision": "An internal pure decision can consume lastReply presence, scan/hasTracker/isSystem, actual persisted count, and a typed stop/suppression fact snapshot. It returns keep/stopped/scan-complete/summary/fallback plus existing terminal flags. Runtime owns applying diagnostics, calling the model once, usage accounting and final hook.",
+    "noNewFramework": "Keep ExitController precedence and unused public compatibility methods intact. No new public exports, status enum, clock controller, generic observer or continuation engine.",
+    "resultContract": "Use already supported StageResult timedOut/aborted booleans when applicable; no new policy threshold or text-derived status classification. Public facade export counts stay unchanged."
+  },
+  "orderingToRetain": [
+    "startRound remains associated with the entered iteration and before iteration:before, unless root establishes an explicit compatibility change.",
+    "tracker.endRound stays on finished tools/effective text; no phase advancement for retry/error/early cancellation.",
+    "Capability.onBeforeStep only after exit admission; onAfterStep only completed tool-round footer.",
+    "Normal text iteration:after still precedes tracker/text routing; normal tool iteration:after still follows processToolCalls.",
+    "All confirmed receipt/usage history fromR11 survives failures and terminal reply changes.",
+    "Suppression prevents extra summary; ordinary scan emits no forced summary; other eligible paths call forcedSummary at most once.",
+    "agent:finalize receives settled reply only after owned trace is closed; error path closes trace and rethrows without running summary/finalize."
+  ],
+  "formalOwners": [
+    {
+      "file": "test/AgentRuntime.test.ts",
+      "cases": [
+        "pre-aborted scan reply + no provider",
+        "inner scan timeout reply + confirmed receipt + no forced summary",
+        "real trace pre-exit close/finalize observation",
+        "empty retries then a single forced summary sees closed trace"
+      ]
+    },
+    {
+      "file": "test/agent-lifecycle.test.ts",
+      "cases": [
+        "real PipelineStrategy -> Service stage timeout status remains timeout",
+        "default-after error keeps actual receipt and closed ActiveContext partial thought"
+      ]
+    }
+  ],
+  "preserveTests": [
+    "Existing summary suppression for input-too-large, abort, timeout, record repair/gates",
+    "Normal scan optimization and independent embedding/provider budgets",
+    "R11 default-after/partial receipts and stop-no-replay cases",
+    "R09/R10 nudge semantic/Hook/event order and developer/provider text isolation",
+    "Current tracker grace/tick/rollback semantics; no mechanical removal of compatibility tests"
+  ],
+  "noExtraScope": "No new findings promoted about arbitrary public historical collector reuse, optional capability observer exceptions, or unsupported trace objects; target reproduced Runtime/Service and typed attempt paths and preserve budget/clock semantics.",
+  "completion": "Independent cross-review complete: six valid original Runtime/Service RED are GREEN; five lifecycle-order/error controls plus four typed/legacy/history controls are GREEN; three filtered formal compatibility cases GREEN. Original status-unification recommendation withdrawn. No running processes.",
+  "noCommitReason": "Only ignored probe/log/report written.",
+  "followupValidation": {
+    "command": "Node22 vitest run --config tmp/agent-loop-lifecycle-2026-09-26/stage-terminal.vitest.config.ts --reporter verbose",
+    "files": 1,
+    "tests": 4,
+    "failed": 2,
+    "passed": 2,
+    "log": "stage-terminal-red.log",
+    "logSha256": "a4f75ad7de24d4eba2a7b96b772245186efdb257cb4dfbcb99a4ae3ab3592077",
+    "probe": "stage-terminal.probe.test.ts",
+    "controls": [
+      "host timedOut with confirmed-zero partial remains fast-retryable",
+      "fresh attempt diagnostics overrides historical collector supplied in both options and runLoop input; no inherited current cancelReason/timedOutStages"
+    ],
+    "actualHistoryBoundary": "runStageAttempt always constructs a new collector and overrides runLoop input.diagnostics. Pipeline builds attemptContext using scope.diagnostics. Global stage history merges only after attempt. Read-only Main lib scan found no DiagnosticsCollector input reuse; diagnostics matches are output projections or unrelated domain records. No concrete actual caller contamination found.",
+    "limit": "Public explicit reuse of one collector is supported input but no existing real caller was found; do not add unrelated history-reset architecture.",
+    "dynamicComplete": true,
+    "classification": "Historical 2 RED are invalid expectations against the documented compatibility contract; excluded from confirmed defects. Corrected 4 compatibility/diagnostic controls now GREEN."
+  },
+  "withdrawnFindings": [
+    {
+      "id": "R12-FINAL-4",
+      "previousClassification": "P2",
+      "finalClassification": "withdrawn-invalid-compatibility-assumption",
+      "reason": "The two failed followup assertions assumed a resolved old-host timedOut:true with toolCalls:[] and absent partial means unknown side effects. Existing documented compatibility explicitly treats that returned shape as zero-tool timeout eligible for bounded fast retry. Unknown history hard timeouts or explicit partial uncertainty remain protected. The failure log records a reviewer hypothesis, not a product defect.",
+      "evidence": [
+        "docs/execution-lifecycle.md legacy zero-tool timeout paragraph",
+        "test/pipeline-outcome-abandoned.test.ts: counts the cost of a returned timed-out attempt before successful fast retry",
+        "test/agent-lifecycle.test.ts: distinguishes terminal timeout from recovered timeout in fanout item summary matrix"
+      ],
+      "decision": "Keep attempt.status and old-host retry policy unchanged in R12. If transport/control status unification is desired later, it needs an explicit compatibility decision and an independent plan; not necessary for the Runtime terminal flags fix."
+    }
+  ],
+  "finalReport": "loop-finalization-final-review.json"
+}

@@ -1,0 +1,233 @@
+{
+  "unitId": "U31",
+  "moduleSummary": "U31 只含 src/agent/strategies/PipelineStrategy.ts（1605 行，已分四段完整读完）。它是 Agent 侧顺序多阶段策略：按 stages 数组依次执行阶段（经 pipeline/attempt.ts 的 runStageAttempt 包住准备与 reactLoop），在 gate 阶段调用 evaluator 并按动作（pass / analysis_retry / retry / record_repair / summary_rewrite / degrade / 严格链 typed return）推进状态机，最后把 phases._pipelineOutcome、累计 toolCalls/tokenUsage/iterations 与诊断交给 AgentRuntime。生产调用链是 Alembic 宿主 → AgentService(generate-dimension / module-mining profile) → AgentStageFactoryRegistry 拼装 insight/evolution/strict 阶段 → resolveStrategy → PipelineStrategy.execute。宿主不直接 import 本类，只读 phases.analyze/quality_gate/produce/record_repair 与 diagnostics，不读 _pipelineOutcome。用 scratchpad 里的只读 vitest 探针（u31probe/u31.probe.ts，5/5 复现）确认了四个生产可达的错误结果：一是增量重扫的 createBudget 提交上限被覆盖率放大逻辑抬高；二是进化门重试耗尽后整维度跳过 analyze/produce，宿主却看到成功；三是超时阶段经 summary_rewrite/record_repair 救回后下游照跑，结局必判 failed；四是 fast retry 丢掉已构建的阶段提示。此外还有微阶段会话预算口径错配、重试耗尽无诊断、gateArtifact 取「最近任意门产物」的契约漂移等问题。现有 4 个相关测试文件（38 条）在本机通过。",
+  "files": [
+    {
+      "path": "src/agent/strategies/PipelineStrategy.ts",
+      "readCompletely": true,
+      "lines": 1605,
+      "responsibility": "拥有顺序阶段执行状态机，包括：阶段间 ContextWindow/ExplorationTracker 隔离、门控动作分派（legacy repair/rewrite/retry/degrade 与严格链 fail-closed typed return）、record_repair 与 summary_rewrite 微阶段、per-attempt 期限与 fast retry、producer 预算放大、阶段资源（sharedState/PCV 映射/sourceIdentities）投影到 reactLoop，以及最终 _pipelineOutcome 投影。它不拥有：gate 判定逻辑（evaluation/gateEvaluators、qualityGates）、提示文本（prompts/*）、严格链契约与哈希（production/StrictProductionPipeline）、单次 attempt 的超时/partial 归集（pipeline/attempt.ts）、运行级超时与取消边界（AgentRuntime.execute）。",
+      "interface": [
+        {
+          "name": "PipelineStrategy",
+          "kind": "class（公开：@alembic/agent 与 @alembic/agent/agent 两个子路径）",
+          "contract": "constructor({ stages?: PipelineStage[] = [], maxRetries?: number = 1 })。stages 按引用持有、不拷贝。maxRetries 是 gate 未配置 maxRetries 时的全局兜底重试次数。"
+        },
+        {
+          "name": "PipelineStrategy#name",
+          "kind": "getter",
+          "contract": "固定返回 'pipeline'。"
+        },
+        {
+          "name": "PipelineStrategy#execute(runtime, message, opts?)",
+          "kind": "async method",
+          "contract": "输入：PipelineRuntime（至少有 reactLoop；bus/toolCallHistory 可选，用于原生观测）、AgentMessage、opts（strategyContext/systemRunContext/abortSignal/diagnostics，以及平铺的 contextWindow/trace/memoryCoordinator/sharedState/source）。输出：{ reply（最后一个主执行阶段的回复）, toolCalls/tokenUsage/iterations（含所有尝试与微阶段的累计）, phases（各阶段最终回执、各 gate 判定、下划线内部键，以及 _pipelineOutcome={outcome: completed|abandoned|failed|aborted, stage?, action?, reason?, submitRepairs?, recipeReadiness?}）, degraded, timedOut?, outcome, diagnostics }。取消：父 signal 或阶段自停时停止后续阶段，outcome=aborted，不抛错。抛错：阶段 attempt 返回 error、gate evaluator 抛错或返回非对象、严格链配置/epoch/transition/工具权限违规时直接抛 Error。此时 phases 与 _pipelineOutcome 丢失，只剩 AgentRuntime 用 toolCallHistory 拼的快照。部分结果：每次 attempt 的成本都入总账；phases[stage] 只表示该阶段最后一次尝试。副作用：会在宿主传入的 sharedState 上预建 _sessionCounters，并可能把 strategyContext.trace 别名到 activeContext。"
+        }
+      ],
+      "consumers": [
+        "src/agent/profiles/presets/index.ts（resolveStrategy 遇到 type='pipeline' 时 new PipelineStrategy；insight/evolution preset 和 AgentStageFactoryRegistry 拼出的阶段都从这里进入）",
+        "src/agent/index.ts（公开再导出，@alembic/agent 根 facade 与 ./agent 子路径）",
+        "src/agent/runtime/AgentRuntime.ts:405-408（取消时把 phases._pipelineOutcome.outcome 改写为 aborted）",
+        "src/agent/service/AgentService.ts:317-357（inferRunStatus 读 _pipelineOutcome.outcome 和 phases[stage].timedOut 推导 run status）",
+        "src/agent/coordination/AgentRunCoordinator.ts:531-560（collectAbandonedUnits 读 outcome==='abandoned' 聚合 abandonedDimensions/abandonedModules）",
+        "scripts/eval-mining.mjs:381（读 phases._strictRoleRouteReceipt）",
+        "../Alembic/lib：没有直接 import。宿主经 AgentService 间接使用：AgentRunProjections.ts:123-330 读 phases.analyze/quality_gate/produce 和 diagnostics.timedOutStages/gateFailures；PcvStageNodeMap.ts:437 读 phases.quality_gate_record_repair（本文件微阶段命名的宿主可见契约）",
+        "../Alembic/bin：无"
+      ],
+      "dependencies": [
+        "@alembic/core/knowledge（DIMENSION_COMPLETION_FLOOR，record_repair 的 findings 底线）",
+        "@alembic/core/logging（Logger 单例，懒加载）",
+        "#shared/operation.js（runOperation：gate evaluator 的取消边界）",
+        "../context/ExplorationTracker.js（按阶段 resolve tracker）",
+        "../production/StrictProductionPipeline.js（严格链 epoch 快照、typed gate return、阶段工具校验）",
+        "../prompts/insightGate.js（record_repair / summary_rewrite 微阶段提示）",
+        "../runtime/AgentEventBus.js、DiagnosticsCollector.js、SystemRunContext.js、AgentMessage 类型",
+        "./pipeline/attempt.js（runStageAttempt：单次尝试的期限、取消、partial 与观测）、./pipeline/contracts.js、./Strategy.js"
+      ],
+      "failureHandling": "阶段级：runStageAttempt 用 budget.timeoutMs+60s 作为硬期限，返回 timedOut/aborted/partial。status=error 时本文件 rethrow（Error 实例或包成 Error）。aborted 置 ctx.cancelled 后停止后续阶段。timedOut 只发 pipeline_stage_timeout 进度事件，不中止管线，下游照跑，但最终 outcome 判 failed（见 U31-F03）。首个尝试超时且确认零工具时，用 retryBudget 做一次 fast retry（见 U31-F04）。gate 级：evaluator 在 runOperation 下运行，只受父 signal 约束，没有独立超时；aborted 映射为 cancelled，其余非 ok 状态直接抛出。degrade 类动作经 #storeGateResult 首个捕获 abandonInfo，并置 degraded 后 break。retry 次数按 gate 名计数，耗尽时置 retryExhausted 并 break（skipOnFail=false 时 continue），不打日志或诊断（见 U31-F07）。未知动作同理。严格链：第一个非通过门立即写 typed return 并 strictFailed=true，配置、transition 或 epoch 异常时抛错。取消：循环顶部、每次 gate 评估后、每次微阶段后都检查父 signal 与 ctx.cancelled。抛错路径不写 _pipelineOutcome。",
+      "testCoverage": "相关测试：test/pipeline-outcome-abandoned.test.ts（outcome 投影、degrade/record_repair/retry_exhausted、rewrite 失败转 analysis_retry、fast retry 成本累计、before/during 取消、会话计数盒）；test/pipeline-context-projection.test.ts（平铺资源投影与 sharedState 引用保持）；test/agent-lifecycle.test.ts（:213 内层超时、:1055 门挂起时取消、:1101 最终超时尝试与 fast retry 恢复、:1313/:1349/:1475 嵌套 pipeline）；test/evidence-recording-phase-chain.test.ts（:466 record_repair 微阶段、:596 预算压制）；test/strict-production-chain.test.ts 与 test/strict-iterative-analysis.test.ts（严格链 typed return、角色回执、analysis epoch 重试）；test/generate-evolution-handoff.test.ts（进化门按名交接）；test/agent-surface-floor.test.ts:598（QualityGatePolicy→pipeline pass 契约）。本机 4 个核心文件 38/38 通过。缺口：rescan createBudget 与覆盖率放大的交互；gate 触发的 produce 重试预算；fast retry 搭配 retryPromptBuilder 时的提示内容；超时阶段经 summary_rewrite/record_repair/pass 后的 outcome；多阶段（evolve→evolution_gate→analyze…）中前缀门耗尽对下游的影响；微阶段会话预算与 sessionPressure；gate evaluator 抛错时的诊断。另外，pipeline-outcome-abandoned.test.ts:184 仍传已删除的 skipOnDegrade 字段（18dba34 后成为无效残留）。",
+      "layerFit": "目录与分层合适（agent 层策略，只依赖 agent 内部模块、#shared 与 @alembic/core 包子路径，没有越层）。但它承担了超出通用顺序策略的领域知识：按阶段名嗅探（'produce'/'producer' 放大预算并选 producer tracker，名字含 'quality' 才别名 activeContext，'analyze'/'produce' 校验严格角色）、insight 专属的 note_finding/memory/evidence 工具名判定，以及 record_repair/summary_rewrite 微阶段的固定预算与系统提示，同时内嵌 legacy 链与 strict 链两套门控语义。这属于待决事项④（阶段策略对象收敛）的范围。在该决定之前不宜擅自拆分，但上述名字嗅探是 F01/F05/F08 等问题的共同根源。",
+      "verdict": "needs-fix"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U31-F01",
+      "file": "src/agent/strategies/PipelineStrategy.ts",
+      "line": 187,
+      "severity": "high",
+      "category": "correctness",
+      "title": "producer 覆盖率放大会抬高增量重扫 createBudget 的提交上限",
+      "evidence": "L181-188：`const targetSubmits = producerStructuredFindingTarget(gateArtifact); ... const baseMaxSubmits = Number((budget as { maxSubmits?: unknown } | undefined)?.maxSubmits) || 10; const scaledMaxSubmits = Math.max(baseMaxSubmits, targetSubmits + 4);`，L197-201 返回 `{ ...(budget || {}), targetSubmits, maxSubmits: scaledMaxSubmits, ... }`。AgentStageFactoryRegistry.ts:171-180 在 rescanCreateBudget>0 时把 produce budget 设为 `maxSubmits: rescanCreateBudget, softSubmitLimit: rescanCreateBudget`。宿主 RescanContext.ts:103 下发每维度 createBudget。ExplorationStrategies.ts:316-322 的 PRODUCE→SUMMARIZE 转换只看 maxSubmits 与 targetProducerSubmitCount=min(maxSubmits,targetSubmits)，softSubmitLimit 在 hasRemainingProducerSubmits 为真时不起作用。src 内 createBudget 没有其他强制点（rg 只命中 Factory）。",
+      "failureScenario": "增量重扫中某维度 executionDecision.createBudget=2，Analyst 记录了 10 条 findings。Factory 给 produce 设 maxSubmits=2，本函数放大成 maxSubmits=14、targetSubmits=10。tracker 的 nudge 持续要求「已提交 X/10，继续提交」，直到提交约 10 条才转 SUMMARIZE，重扫计划的新建配额被突破约 5 倍。探针 P1 复现：budgetOverride={maxSubmits:14,targetSubmits:10,softSubmitLimit:2}。",
+      "suggestedFix": "让显式的上限保持硬上限。最小改法是由 Factory 在 rescan 场景给 budget 加一个内部标记（例如 submitCap: rescanCreateBudget，需登记 implicit key），本函数检测到后令 `targetSubmits = Math.min(targetSubmits, submitCap)`，`maxSubmits = submitCap`，并只放大时间预算。也可以由本函数在 stage.budget 明确给出 maxSubmits 且来源为 rescan 时不放大。这会恢复重扫配额，减少重扫产出数量，属于宿主可见行为修正，不改公开面。需补一条 rescan createBudget + findings>createBudget 的回归测试。",
+      "confidence": "high",
+      "scope": "cross-layer"
+    },
+    {
+      "id": "U31-F02",
+      "file": "src/agent/strategies/PipelineStrategy.ts",
+      "line": 671,
+      "severity": "high",
+      "category": "correctness",
+      "title": "进化门重试耗尽后默认 break，整维度跳过 analyze/produce，宿主看到的是成功",
+      "evidence": "L663-674：`ctx.retryExhausted = true; ... if (stage.skipOnFail !== false) { return 'break'; } return 'continue';`。AgentStageFactoryRegistry.ts:188-205 在 hasExistingRecipes && !prescreenDone 时拼出 `[evolve, evolution_gate, analyze, quality_gate, produce, rejection_gate]`，presetEvolutionGate（evolutionPreset.ts:75-81）配置 maxRetries:8 且没有 skipOnFail。宿主 DimensionRuntimeBuilder.ts:136 `prescreenDone: rescanContext?.evolutionPrescreen !== undefined`，说明该路径生产可达。",
+      "failureScenario": "重扫维度有既有 Recipe 且未做 prescreen。Evolver 经 8 轮 decision-only 补写后仍有 Recipe 未决策，evolution_gate 第 9 次判 retry，计数耗尽后 break，analyze/quality_gate/produce 全部不执行。结果是 reply=evolve 的回复，degraded=false，outcome=abandoned。AgentService.inferRunStatus 对 abandoned 返回 success（有 reply）。宿主 resolveGenerateDimensionRunIssue 中 quality_gate 阶段不存在、gateFailures 只有 action='retry'，因而返回 null，维度被当成正常完成、0 分析、0 候选。探针 P5 复现：只调用 evolve 3 次，phases.analyze 为 undefined，diagnostics.warnings 为空。",
+      "suggestedFix": "前缀门的耗尽不应终止主体分析。方案一：AgentStageFactoryRegistry 在把 evolution 阶段作为前缀拼入时给 presetEvolutionGate 加 `skipOnFail: false`，使耗尽只记 abandonInfo 并继续 analyze。方案二：在本文件中由 gate 配置声明「耗尽是否终止」，默认值不变。两者都改变宿主可见行为（维度会继续挖掘）。如果产品意图是「进化未完成就不挖新候选」，则至少要让该结局进入宿主可读面（见 U31-F07）。需用户确认哪种语义。",
+      "confidence": "medium",
+      "scope": "cross-layer"
+    },
+    {
+      "id": "U31-F03",
+      "file": "src/agent/strategies/PipelineStrategy.ts",
+      "line": 392,
+      "severity": "high",
+      "category": "correctness",
+      "title": "超时阶段经 rewrite/repair/pass 救回后下游照跑，outcome 却必判 failed",
+      "evidence": "L392-395：`const timedOut = this.#stages.some((stage) => !stage.gate && (ctx.phaseResults[stage.name] as StageResult | undefined)?.timedOut === true);`，L400-406 `ctx.strictFailed || timedOut ? 'failed'`。L601-603 summary_rewrite 写回 `phaseResults[sourceName] = { ...source, reply: newReply };` 保留了 source.timedOut/partial。L1135-1141 阶段超时只发进度事件，主循环 L371 继续执行后续阶段。qualityGates.ts:247-249 注释说明 summary_rewrite 的典型场景正是「analyze 被超时打断，findings 都在 memory 里但总结文本没写出来」。AgentRuntime.ts:2072-2073 在 stage_timeout 时给 reactLoop 结果加 timedOut:true。",
+      "failureScenario": "analyze 在 480s 软超时退出（带非空中间文本，timedOut:true），quality_gate 判 summary_rewrite 或直接 pass（或判 record_repair 后补写成功）。随后 produce 完整运行并通过 knowledge.submit 持久化候选。但 phases.analyze.timedOut 仍为 true，outcome=failed。AgentService 的 recoveredTimeouts 要求 outcome==='completed'，因而判 status=timeout。宿主 DimensionResultConsumer 在 runIssue 为 timeout 时令 effectiveCandidateCount=0，候选已入库但维度被计为超时、0 有效候选。探针 P4 复现：3 次 reactLoop（analyze、rewrite、produce）后 outcome=failed，phases.analyze 含 timedOut:true。",
+      "suggestedFix": "统一「阶段最终回执超时」的语义，二选一。(a) 超时是终态：在 #executeStage 后若最终回执 timedOut 且没有可恢复路径，就像 strictFailed 一样停止后续执行阶段，避免白跑 produce 与持久化。(b) 允许门修复：summary_rewrite/record_repair 成功且门 pass 后，把源阶段回执标记为 `{ ...source, timedOut: false, recoveredFromTimeout: true }`（保留 partial 和 diagnostics.timedOutStages 作审计）。AgentService.recoveredTimeouts 已能识别「最终回执未超时且有 reply」。两者都改变宿主可见 status，需要用户决定。补一条超时 analyze + rewrite/pass 的回归测试。",
+      "confidence": "medium",
+      "scope": "cross-layer"
+    },
+    {
+      "id": "U31-F04",
+      "file": "src/agent/strategies/PipelineStrategy.ts",
+      "line": 1082,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "fast retry 有 retryPromptBuilder 时丢弃已构建的阶段提示",
+      "evidence": "L1082-1090：`const prompt = fastRetry ? stage.retryPromptBuilder ? stage.retryPromptBuilder({ reason: 'Stage hard timeout with 0 tool calls', artifact: null }, message.content, phaseResults) : stagePrompt : await this.#buildStagePrompt(...)`；L1099-1100 fastRetry 时 `ctxWin.resetForNewStage()`。insightPreset.ts:116-125 produce 同时有 retryBudget 和 retryPromptBuilder，后者返回 `buildProducerRetryPrompt(prev.produce)`。首个尝试时 phaseResults.produce 尚未写入（L1154 在尝试之后才赋值），producerRetry.ts:5-8 因此生成「你的 0 个提交被拒绝了…」。",
+      "failureScenario": "insight produce 首次尝试超时且确认零工具（例如 provider 长时间无响应），L1146 触发 fast retry。新提示只剩「你的 0 个提交被拒绝了。请根据拒绝原因改进后重新提交…」，不含 gateArtifact 的 findings、维度配置和证据，ContextWindow 也已清空。Producer 无从知道要提交什么，重试要么空转，要么凭空编造。探针 P3 复现：第二次 reactLoop 的 prompt 只有 retryPromptBuilder 的输出。",
+      "suggestedFix": "fast retry 是超时重跑，不是门控拒绝重试，应复用 stagePrompt（已在首个尝试里缓存），只在其后追加超时提示，例如 `${stagePrompt}\\n\\n⚠️ 上一次尝试超时且未调用工具，请直接开始调用工具。`。不要调用面向拒绝原因的 retryPromptBuilder。如果需要定制，就为 PipelineStage 增加独立的 timeoutRetryPromptBuilder。这只改内部行为，不改公开面。补一条带 retryPromptBuilder 的 fast retry 测试。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U31-F05",
+      "file": "src/agent/strategies/PipelineStrategy.ts",
+      "line": 1048,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "gate 触发的 produce 重试预算被覆盖率放大，违背「缩减预算」意图",
+      "evidence": "L1048-1058：`const configuredBudget = isRetry && stage.retryBudget ? stage.retryBudget : stage.budget || computedBudget || undefined; ... const effectiveBudget = withProducerCoverageBudget(stage, configuredBudget ? { ...configuredBudget } : undefined, ctx.gateArtifact, strictProduction);`。L193-196 把 timeoutMs 放大为 `Math.min(1_800_000, Math.max(baseTimeoutMs, scaledMaxSubmits * 90_000))`。insightPreset.ts:115 的注释写的是「拒绝率过高时: 缩减预算」：`retryBudget: { maxIterations: 5, temperature: 0.3, timeoutMs: PRODUCER_RETRY_TIMEOUT_MS }`（300s）。而 fast retry 路径（L1059、L1151）用的是未放大的 retryBudget，两条重试路径口径不一致。",
+      "failureScenario": "rejection_gate 判 retry，produce 以 retryBudget 重跑。quality_gate artifact 有 20 条 findings，于是重试 timeoutMs 从 300s 被放大到 1,800s（硬期限 1,860s），并带 targetSubmits=20，tracker 继续催促提交全部 findings，而不是只修被拒的条目。探针 P2 复现：retry budgetOverride.timeoutMs=1800000。",
+      "suggestedFix": "在 withProducerCoverageBudget 调用处区分重试，`isRetry` 时不放大（或只在 retryBudget 自身未给 timeoutMs 时放大），让 retryBudget 保持声明值，与 fast retry 口径一致。只影响内部预算，不改公开面。补测试。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U31-F06",
+      "file": "src/agent/strategies/PipelineStrategy.ts",
+      "line": 845,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "微阶段 12k/24k 会话预算与运行级累计用量口径错配，并把 sessionPressure 泄漏到后续阶段",
+      "evidence": "L840-847 record_repair 的 `maxSessionInputTokens: 12_000, maxSessionTokens: 16_000`；L892-899 summary_rewrite 的 `maxSessionInputTokens: 24_000, maxSessionTokens: 30_000`。AgentRuntime.ts:819-821 中 BudgetController 用 `maxSessionInputTokens: budget.maxSessionInputTokens` 和 `cumulativeUsage: this.tokenUsage`（运行级累计，仅在 execute 入口 L312 清零；BudgetController.ts:12 注明「跨 stage 共享」）。BudgetController.ts:206-214 调用 `setSessionPressure(usedInputTokens / max)`，ContextWindow.ts:829-830 将其钳到 1，ContextWindow.ts:905-907 用 sessionPressure 压低工具结果配额。resetForNewStage（ContextWindow.ts:960-966）不清 sessionPressure。PRODUCER_BUDGET 没有 maxSessionInputTokens，produce 阶段因 hasSessionBudget=false 在 BudgetController.ts:195-197 提前返回，不会重算压力。",
+      "failureScenario": "analyze 已用约 200k input tokens，quality_gate 判 record_repair。微阶段一开始比值约为 200k/12k，sessionPressure=1，工具结果配额降到最低档（400 字符 / 2 matches），每轮都触发激进压缩。repair 阶段用 evidence.get 取回的证据被截断。之后 gate pass、produce 共用同一个 ContextWindow，produce 没有会话预算，不会重算压力，于是整个 produce 阶段的工具结果（含 knowledge.submit 拒绝原因）也被截到 400 字符，Producer 难以按拒绝原因修正。",
+      "suggestedFix": "两处配合修改。(1) 本文件：微阶段不要设运行级口径下必然超限的会话预算。可以删掉这两个字段（微阶段已有 maxIterations/timeoutMs/maxTokens 约束），或改为基于 ctx.totalTokenUsage.input 加小增量的运行级值。(2) ContextWindow.resetForNewStage 重置 sessionPressure，或由本文件在 resetForNewStage 后调用 setSessionPressure(0)。这属于跨文件修正，需同时改 ContextWindow 所在单元。不改公开面，会改变微阶段和 produce 的工具结果截断（宿主可见的产出质量）。",
+      "confidence": "medium",
+      "scope": "cross-layer"
+    },
+    {
+      "id": "U31-F07",
+      "file": "src/agent/strategies/PipelineStrategy.ts",
+      "line": 663,
+      "severity": "medium",
+      "category": "observability",
+      "title": "重试耗尽与未知动作终止下游时没有日志和诊断，宿主可读面看不到",
+      "evidence": "L663-674 retry 耗尽只写 `ctx.retryExhausted = true` 和 `ctx.abandonInfo`，然后 `return 'break'`。L679-687 未知动作同样只写 abandonInfo 后 break。两处都没有 _pipelineLogger 输出、没有 ctx.diagnostics.warn、没有 bus 事件。diagnostics.gateFailures 只有 #storeGateResult 记录的耗尽前动作（例如 'retry'/'analysis_retry'）。宿主 AgentRunProjections.ts 只读 diagnostics 和 phases[quality_gate]，不读 _pipelineOutcome（rg 在 ../Alembic/lib 无命中）。仓库规则要求跳过、短路、重试和错误归类必须有可定位的日志或诊断事件。",
+      "failureScenario": "U31-F02 的进化门耗尽、rejection_gate 耗尽或自定义门返回拼错的动作（例如 'analysis-retry'）时，下游阶段被跳过。日志只有前面各阶段的 done 行。诊断 warnings 为空（探针 P5 中 warnings=[]），gateFailures 显示的是 'retry' 而不是「已耗尽并终止」，宿主和运维无法定位为什么维度没有 analyze/produce。",
+      "suggestedFix": "在这两个分支调用 `ctx.diagnostics.warn({ code: 'pipeline_gate_retry_exhausted' | 'pipeline_gate_unknown_action', stage, message: 动作/次数/是否跳过下游 })`，打 info 或 warn 日志，并发布 PROGRESS 事件 {type:'quality_gate', action:'retry_exhausted'}。也可以复用 recordGateFailure(stage, 'retry_exhausted', reason)，让宿主现有的 gateFailures 读取面可见。这是加性的诊断扩展，不改公开 API。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U31-F08",
+      "file": "src/agent/strategies/PipelineStrategy.ts",
+      "line": 800,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "Producer 的分析产物取自「任意门最近一次的真值 artifact」，没有按阶段名交接",
+      "evidence": "L800-802 `if (gateResult.artifact) { ctx.gateArtifact = gateResult.artifact; }`（任何门、任何动作都会覆盖，falsy 不覆盖）。L1056 producer 预算放大读 `ctx.gateArtifact`，L1225 promptBuilder 注入 `gateArtifact: ctx.gateArtifact`，insightPreset.ts:96 把它当作「来自 quality_gate 的 AnalysisArtifact」。be847e5/2c8ad74 已把进化结果改为按阶段名读取（readEvolutionGateArtifact），理由正是「最近一个门产物的形状取决于上一个门是谁」，而 producer 仍沿用旧模式。",
+      "failureScenario": "目前 rejection_gate 不返回 artifact，所以产物侥幸仍是 quality_gate 的。一旦给 rejection_gate 或任何位于 quality_gate 与 produce 之间、或 produce 重试之前的门加上 artifact（例如拒绝统计），produce 重试的 withProducerCoverageBudget 就会读到没有 findings 的对象而停止放大，promptBuilder 也会把无关对象当作分析产物。另一种情况是 quality_gate 返回 pass 但没有 artifact（例如 legacy 阈值评估器），此时 producer 会拿到更早的 evolution_gate 产物。",
+      "suggestedFix": "仿照 readEvolutionGateArtifact，在 PipelineStage 上声明 producer 的分析来源门名（例如 analysisGate: 'quality_gate'），或由 promptBuilder 按名从 phaseResults[gate].artifact 读取。ctx.gateArtifact 只保留给严格链 resultArtifact 这类显式投影。改动涉及 insightPreset、stageBuilders 中 promptBuilder 的入参约定，属于内部契约调整，不改公开导出名。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U31-F09",
+      "file": "src/agent/strategies/PipelineStrategy.ts",
+      "line": 1467,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "sourceIdentities 的 7 个别名和 stageNodeMap 的 3 个别名在生产中没有写入方",
+      "evidence": "L1462-1475 依次读 `messageContext?.sourceIdentities ?? messageContext?.projectScopeSourceIdentities ?? strategyContext.sourceIdentities ?? strategyContext.projectScopeSourceIdentities ?? baseSharedState?._sourceIdentities ?? baseSharedState?.sourceIdentities ?? baseSharedState?.projectScopeSourceIdentities`，以及 `stageNodeMap` 的三处读取。rg 显示宿主 ../Alembic/lib 只写 projectScopeSourceIdentityMap / _projectScopeSourceIdentityMap 与 pcv* 别名，没有写这些键。src 内也没有写入方，只有 test/evidence-recording-phase-chain.test.ts:436 与 test/AgentRuntime.test.ts:866 写入。",
+      "failureScenario": "生产中 sourceIdentities 恒为 null，L1476-1494 的 sharedState 浅拷贝分支和 L1503 的上下文投影永远不生效，PCV 记录器在本链路上拿不到来源身份。读者会误以为宿主已接线。001241e 清理「无人写入的别名读取」时这里被遗漏。",
+      "suggestedFix": "依赖待决事项③（单宿主假设与旧宿主兼容分支）：如果确认只有 Alembic 一个宿主，就删掉无人写入的别名，只保留一个规范键，或改读宿主实际写入的 projectScopeSourceIdentityMap（需与 PcvNodeEvidenceRecorder 对齐）。在决定之前保持不动，只在 implicit-keys 中标注 unwiredReason。删除会改变公开 strategyContext 的可接受键集合，按 public-api 处理。",
+      "confidence": "high",
+      "scope": "cross-repo"
+    },
+    {
+      "id": "U31-F10",
+      "file": "src/agent/strategies/PipelineStrategy.ts",
+      "line": 1390,
+      "severity": "low",
+      "category": "doc-drift",
+      "title": "严格链回执的声明强于实际检查：loop 回执不校验连续性，路由回执硬编码 legacy=0",
+      "evidence": "L1390-1424 #appendStrictAnalysisLoopReceipt 只追加 epochs 并覆盖 `limits: transition.limits`，不检查上一条的 nextEpoch/afterSnapshotHash 是否等于本条的 before。config/implicit-keys.json 对 _strictAnalysisLoopReceipt 的描述却是「PipelineStrategy 追加并校验连续性」。L1360-1361 `legacyAnalystCalls: 0, legacyProducerCalls: 0` 是常量，而 #validateStrictRoleRoute（L1333-1341）只校验名为 'analyze'/'produce' 的阶段；本文件其他逻辑（L175、L1268）同样把 'producer' 当作 producer。",
+      "failureScenario": "宿主端口返回的 transition 若跳过一个 epoch，或重复同一个 before，回执照收，审计方（eval-mining.mjs:381 等）会以为循环连续。如果严格链里出现名为 'producer' 而没有角色标记的阶段，它不会被拦截，回执仍报 legacyProducerCalls=0。当前严格阶段由工厂以固定名生成，所以未触发。",
+      "suggestedFix": "在追加前断言 `previous.epochs.at(-1)?.nextEpoch === transition.before.epoch`，且 afterSnapshotHash 与 beforeSnapshotHash 衔接，不满足就抛 STRICT_ANALYSIS_LOOP_DISCONTINUOUS；#validateStrictRoleRoute 把 'producer' 也纳入。或者，如果不打算校验，就修正 implicit-keys 的描述。严格契约归属依赖待决事项⑤，可先只修描述。不改公开面。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U31-F11",
+      "file": "src/agent/strategies/PipelineStrategy.ts",
+      "line": 749,
+      "severity": "low",
+      "category": "observability",
+      "title": "gate evaluator 抛错时没有门名诊断，phases 与 outcome 一并丢失",
+      "evidence": "L749-753：`if (evaluation.status !== 'ok') { throw evaluation.error instanceof Error ? evaluation.error : new Error('Pipeline gate evaluation failed'); }`，L755-757 返回非对象时抛 'Pipeline gate returned no decision'。抛错前没有 ctx.diagnostics.warn 或日志。阶段错误由 attempt.ts 的 pipeline_attempt_interrupted 带 stage 记录，gate 错误没有对应记录。抛出后 execute 不写 _pipelineOutcome，AgentRuntime 只用 toolCallHistory 做快照。",
+      "failureScenario": "insightGateEvaluator 内部（例如 buildAnalysisArtifact 或 Core 深度审查）抛错，运行以 error 结束。错误信息不含是哪个门、源阶段是谁，diagnostics 里也没有门级记录。宿主只看到原始异常消息，难以区分是 quality_gate 还是 rejection_gate 失败。",
+      "suggestedFix": "抛出前调用 `ctx.diagnostics.warn({ code: 'pipeline_gate_evaluation_failed', stage: stage.name, message })` 并 recordGateFailure(stage.name, 'evaluation_error', msg)。重新抛出时用 `new Error(\\`Pipeline gate \"${stage.name}\" evaluation failed: ${msg}\\`, { cause: err })` 包装（保留原 Error 作为 cause）。这是加性诊断，错误消息文本会变化，属于宿主可见的诊断变化，不改公开 API。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U31-F12",
+      "file": "src/agent/strategies/PipelineStrategy.ts",
+      "line": 10,
+      "severity": "low",
+      "category": "doc-drift",
+      "title": "模块头与 #processGate 注释仍描述旧三态和旧来源",
+      "evidence": "L4 `从 strategies.js 提取的独立模块。`；L11 `Gate 支持自定义 evaluator 函数 (三态: pass/retry/degrade)`；L434 `@returns break/continue 或 retry 回退索引 (i-1)`。实际动作集合是 pass/analysis_retry/retry/record_repair/summary_rewrite/degrade/reject/严格链 typed return，回退索引是 `previousStageIndex - 1`/`prevIdx - 1`（L506、L657）。头注释也没有提到 strict 链、微阶段和 _pipelineOutcome 契约。",
+      "failureScenario": "新维护者按头注释理解门控只有三态，可能在新增门动作时漏掉 record_repair/summary_rewrite 的终态语义，或误判回退索引含义。",
+      "suggestedFix": "按当前实现重写模块头：列出动作表、终态与非终态、skipOnFail 语义、严格链 fail-closed、微阶段与 _pipelineOutcome 投影，删掉 strategies.js 来源说明；把 #processGate 的 @returns 改为「'break'|'continue'|目标阶段索引-1」。只改注释。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U31-F13",
+      "file": "src/agent/strategies/PipelineStrategy.ts",
+      "line": 1146,
+      "severity": "low",
+      "category": "test-gap",
+      "title": "多条生产可达的状态机分支没有测试锁定",
+      "evidence": "test/ 中没有用例覆盖以下场景：rescan budget.maxSubmits 与覆盖率放大的交互（F01）；多阶段前缀门（evolve→evolution_gate→analyze）耗尽对下游的影响（F02）；超时阶段经 summary_rewrite/record_repair/pass 后的 outcome（F03）；带 retryPromptBuilder 的 fast retry 提示内容（F04，现有用例 pipeline-outcome-abandoned.test.ts:73 的阶段没有 retryPromptBuilder）；gate 触发的 produce 重试预算（F05）。另外 pipeline-outcome-abandoned.test.ts:184 仍传 18dba34 已删除的 `skipOnDegrade: false`，是无效残留。",
+      "failureScenario": "上述缺陷均能通过现有 38 条相关测试（本机已跑通），修复或回归时没有护栏。skipOnDegrade 残留会让读者以为该开关仍有效。",
+      "suggestedFix": "把 scratchpad 探针 u31probe/u31.probe.ts 的 P1-P5 场景转成正式回归用例（修复后按新语义断言），放到 test/pipeline-outcome-abandoned.test.ts 或新建 test/pipeline-budget-and-retry.test.ts；同时删掉 :184 的 skipOnDegrade。只改测试。",
+      "confidence": "high",
+      "scope": "module"
+    }
+  ],
+  "crossFileNotes": [
+    "PipelineStrategy 与 AgentStageFactoryRegistry 对 produce 预算有两层互相覆盖的写入：Factory 写 rescan maxSubmits，Pipeline 再按 findings 放大（F01）。建议把「谁拥有提交上限」收敛到一处，Factory 声明硬上限，Pipeline 只放大软目标与时间。",
+    "超时语义分散在三处且相互矛盾：attempt.ts 产出 timedOut，PipelineStrategy 用「最终回执 timedOut 即 failed」但不终止下游（F03），AgentService.inferRunStatus 用 recoveredTimeouts 推导，宿主 AgentRunProjections 只要 diagnostics.timedOutStages 非空就判 timeout（与 AgentService 的恢复判定也不一致）。建议用户决定统一的「阶段超时是否可被门修复」规则后，一次性对齐四处。",
+    "_pipelineOutcome 是 Agent 内部 Service/Coordinator 的读取面，但宿主只读 diagnostics.gateFailures 与 phases.quality_gate。abandoned/retry_exhausted 这类结局要被宿主看到，要么进入 diagnostics（F07），要么宿主改读 _pipelineOutcome（跨仓，需授权）。",
+    "ContextWindow.resetForNewStage 不清 sessionPressure，BudgetController 对无会话预算阶段直接返回、不重算，二者合起来导致压力跨阶段泄漏（F06）。修复点主要在 ContextWindow/BudgetController 所在单元，本文件只需去掉微阶段不合理的会话预算。",
+    "名字嗅探（'produce'/'producer'、含 'quality'、'analyze'）同时出现在本文件、ExplorationTracker 策略选择、严格角色校验和宿主 PcvStageNodeMap（phases.quality_gate_record_repair）。微阶段命名 `${gate}_record_repair` 已是宿主可见契约，任何阶段策略对象化（待决事项④）都要保留这一命名。",
+    "record_repair 与 summary_rewrite 两个微阶段几乎是同型代码（快照/恢复 lastExecutedStageName、固定预算、disableTracker、系统提示），可在决定④时合并成一个「gate 修复微阶段」描述。summary_rewrite 后再判 record_repair 会落入通用 break 分支，按当前 qualityGates 的 findings 阈值不可达，合并时应显式处理。",
+    "test/pipeline-outcome-abandoned.test.ts:184 残留 skipOnDegrade（18dba34 已删）；只读探针位于 scratchpad/u31probe（vitest 自定义 config，未写入仓库）。"
+  ]
+}

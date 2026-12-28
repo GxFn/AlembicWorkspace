@@ -1,0 +1,429 @@
+{
+  "unitId": "U18",
+  "moduleSummary": "U18 覆盖 knowledge 工具的只读查询（search/prime/detail）、提交编排（submission → authoring → Core gateway → submissionResult）、会话计数盒与来源投影辅助，以及 toolsets 下的 Capability 基类、注册表和 7 个场景能力。整体结构清楚：Core 持有写入与门禁裁决，Agent 侧只做编排、取消检查和诊断。主要问题集中在提交结果契约：Core RecipeProductionResult 的 merged/pendingSemanticReview/supersedeProposal 三个字段被丢弃或折叠成无日志的 ok 'processed'，进化门禁因此在 Core 没有证明的情况下把 supersedes 提交计为 evolved；create 期间取消的已提交写入不使用与 manage 一致的 KNOWLEDGE_MUTATION_COMPLETED_AFTER_ABORT 诊断。toolsets 层有死能力（scan_analyze、system_interaction、strictColdStart 分支）、ScanProduce 缺少拒绝提示所指向的 evidence 工具，以及若干静默降级/静默 catch 的仓库规则问题。本单元相关的 6 个测试文件共 313 条用例全部通过（npx vitest run）。",
+  "files": [
+    {
+      "path": "src/tools/runtime/handlers/knowledge/queries.ts",
+      "lines": 288,
+      "readCompletely": true,
+      "responsibility": "实现 knowledge.search / prime / detail 三个只读动作：校验最小参数、经宿主注入的 KnowledgeSearchPort 与 KnowledgeReadPort 读取，并投影为有界 DTO（preview 截断、prime 的 do/dont/sources 紧凑包）。它不拥有搜索排序、生命周期过滤或仓储实现，这些归宿主 adapter 和 Core。",
+      "interface": [
+        { "name": "handleSearch", "kind": "async function", "contract": "(params{query,kind?,limit?,category?}, ctx) → ToolResult。query 为空时 fail；没有 searchEngine 时 fail；limit 上限为 50；取消时返回 abortedKnowledgeResult 的 fail；端口异常折叠为 fail('Search failed: …')。返回 {count, items[{id,title,kind,score,preview}]}。" },
+        { "name": "handlePrime", "kind": "async function", "contract": "(params{taskGoal,keywords?,limit?}, ctx) → ToolResult。taskGoal 为空时 fail；limit 夹在 1..10；以 limit*2 搜索 kind='all'，按分数取前 limit 条，逐条 getById 补详情；单条详情失败时降级为 diagnosticWarnings 并标 degraded；没有注入 reader 时走 search-only（无降级标记）；注入了 reader 但缺少 getById 时返回 port-unavailable。取消会丢弃已收集的部分结果并返回 fail。" },
+        { "name": "handleDetail", "kind": "async function", "contract": "(params{id}, ctx) → ToolResult。优先使用 knowledgeRead（undefined 时回落到 knowledgeRepo）；端口不可用时返回结构化 port-unavailable；返回 null 时为 fail('Recipe not found')；成功时原样返回 recipe DTO。" }
+      ],
+      "consumers": [
+        "src/tools/runtime/handlers/knowledge.ts（handle 路由 search/prime/detail）",
+        "src/tools/runtime/registry.ts（经 handleKnowledge 注册为 knowledge.search/prime/detail）",
+        "../Alembic/lib/injection/modules/AgentModule.ts + ../Alembic/lib/tools/ToolContextFactory.ts（宿主经 ToolRouterAdapter 执行；searchEngine 由 createKnowledgeSearchAdapter 注入，knowledgeRead 由 createKnowledgeServiceAdapter 注入）"
+      ],
+      "dependencies": ["#shared/operation.js（runOperation）", "#tools/kernel/knowledge.js", "#tools/kernel/registry.js", "./contracts.js", "./operation.js（abortedKnowledgeResult）"],
+      "failureHandling": "端口调用通过 runOperation 包装（没有 timeoutMs，只响应取消）。取消后检查 abortedKnowledgeResult。非 ok 状态转为 Error 后由外层 catch 折叠成 fail 字符串。prime 的单条详情失败降级为 diagnosticWarnings。search-only prime 降级时没有诊断。",
+      "testCoverage": "test/tool-system.test.ts 覆盖 prime 读口补详情、search-only prime、详情失败诊断；test/tool-runtime-contract.test.ts 覆盖 detail/prime 的端口选择；test/tool-availability.test.ts 覆盖 supportedKinds 与 schema 收窄。缺口：search 的 limit 负数/非字符串 query、prime 静默 search-only 的可观测性。",
+      "layerFit": "合适：位于 tools/runtime/handlers/knowledge，只依赖 kernel 端口与 shared。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/tools/runtime/handlers/knowledge/sessionState.ts",
+      "lines": 70,
+      "readCompletely": true,
+      "responsibility": "提供跨工具调用、跨阶段浅拷贝都稳定的会话计数盒 sharedState._sessionCounters，并提供按标题的尝试计数读写（使用 defineProperty 以兼容 __proto__ 之类的标题）和 submit 修复层命中计数。它不决定止损阈值，也不负责把计数投影到结果（那是 authoring.ts 和 PipelineStrategy 的职责）。",
+      "interface": [
+        { "name": "readTitleAttempt", "kind": "function", "contract": "(attempts, title) → number；只读 own property，非数字时为 0。" },
+        { "name": "writeTitleAttempt", "kind": "function", "contract": "(attempts, title, count) → void；用 defineProperty 写可枚举数据属性，避免原型污染。" },
+        { "name": "sessionCounterBox", "kind": "function", "contract": "(runtime) → Record|null；runtime.sharedState 不是普通对象时返回 null（调用方静默跳过计数）；不存在时懒建 _sessionCounters 并保持引用。" },
+        { "name": "bumpSubmitRepairStat", "kind": "function", "contract": "(runtime, key) → void；对 box.submitRepairStats[key] 自增，没有盒时静默跳过。" }
+      ],
+      "consumers": [
+        "src/tools/runtime/handlers/knowledge/authoring.ts（标题硬止损、waiver 上限、风格修复预算、拒绝止损 streak/total、修复层计数）",
+        "src/tools/runtime/handlers/knowledge/submissionResult.ts（recipeReadinessReports 写入）",
+        "src/agent/strategies/PipelineStrategy.ts（readSubmitRepairStats / readRecipeReadinessReports 读取并投影进 _pipelineOutcome）",
+        "scripts/lib/mining-eval-core.mjs（汇总 submitRepairs）"
+      ],
+      "dependencies": ["./input.js（numberValue）"],
+      "failureHandling": "形状不对时返回 null 或静默跳过，按设计不影响执行。",
+      "testCoverage": "test/pipeline-outcome-abandoned.test.ts（盒投影 submitRepairs）、test/mining-e2e-pipeline.test.ts（evidence_sanitized 跨调用累计）、test/recipe-production-profile-adapter.test.ts（_sessionCounters 引用身份）、test/pipeline-context-projection.test.ts。缺口：测试仍使用不存在的修复键 core_code_backfilled 作为样例数据。",
+      "layerFit": "合适。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/tools/runtime/handlers/knowledge/sources.ts",
+      "lines": 144,
+      "readCompletely": true,
+      "responsibility": "提供提交前与来源相关的三个辅助：用 Analyst 接地范围把裸路径 sourceRefs 规范化为 path:start-end（F4f）；门禁拒绝时读取首个可解析 ref 的真实有界代码作为修复提示（F4b）；以及对 prepared item 调用 in-process Core authoring 门禁的薄封装。它不改写 coreCode，也不裁决门禁。",
+      "interface": [
+        { "name": "normalizeBareSourceRefs", "kind": "function", "contract": "(item, sharedState) → item。对 sourceRefs 与 reasoning.sources 中没有 ':数字' 的 ref，用 sharedState._analystGroundedRanges[path][0] 补范围；没有改动时返回原对象，有改动时返回浅拷贝并打 info 日志。" },
+        { "name": "buildSnippetRepairHint", "kind": "function", "contract": "(sourceRefs, projectRoot) → string。从 sourceRefs 中找第一个可解析、在界内的 path:line[-end]，最多读取 12 行，返回中文提示加代码；失败时返回空串。" },
+        { "name": "evaluatePreparedItem", "kind": "function", "contract": "(prepared, ctx{projectRoot}, dimensionId?) → RecipeAuthoringViolation[]；直接委托 runInProcessRecipeAuthoringGate。" }
+      ],
+      "consumers": ["src/tools/runtime/handlers/knowledge/authoring.ts（F4f 预处理、F4b 拒绝提示、初次/图谱注入/风格修复后三次门禁）"],
+      "dependencies": ["node:fs", "node:path", "@alembic/core/logging", "#shared/projectPath.js", "../recipeAuthoringGate.js", "../recipeProductionAdapter.js（type）"],
+      "failureHandling": "readRefRangeCode 对每个 ref 使用裸 catch {} 静默换下一个，没有日志。normalizeBareSourceRefs 没有失败路径。",
+      "testCoverage": "test/recipe-authoring-inprocess-flatten.test.ts 覆盖裸 ref 的门禁行为；test/analysis-quality-gates.test.ts 覆盖 _analystGroundedRanges 的写入与清理。缺口：没有直接测试 normalizeBareSourceRefs 的多范围选择和 buildSnippetRepairHint 选中哪个 ref。",
+      "layerFit": "基本合适；readRefRangeCode 的路径归一化与越界判断和 recipeAuthoringGate.createInProcessSourceRefResolver 重复。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/tools/runtime/handlers/knowledge/submission.ts",
+      "lines": 155,
+      "readCompletely": true,
+      "responsibility": "knowledge.submit 的编排入口：检查 gateway 是否存在 → 廉价参数预检 → prepareSubmission（证据展开、门禁与修复）→ 写入前的最终取消检查 → Core RecipeProductionPort.createOrStage → 把 created/duplicates/rejected/blocked 映射为 ToolResult。它不实现门禁，也不实现查重或持久化。",
+      "interface": [
+        { "name": "handleSubmit", "kind": "async function", "contract": "(params, ctx) → ToolResult。没有 gateway、预检失败或 prepare 拒绝时返回 fail；created 时委托 completeCreatedSubmission（ok + status 'created'）；duplicates 时返回 ok{status:'duplicate_blocked', similar}；rejected/blocked 时返回 fail（coreCode 被移除时 fail 带结构化 data）；其他情况返回 ok{status:'processed', result}。调用 createOrStage 之后不再响应取消，会等待真实回执。" }
+      ],
+      "consumers": ["src/tools/runtime/handlers/knowledge.ts（submit 分支）", "src/agent/runtime/toolPipeline/submissionLedger.ts 与 src/agent/utils/toolOutcomes.ts（读取 status/id/lifecycle 判定是否已持久化，并据 params.supersedes 判定进化）", "宿主经 ToolRouterAdapter 执行"],
+      "dependencies": ["@alembic/core/knowledge（getSystemInjectedFields）", "@alembic/core/logging", "./authoring.js", "./contracts.js", "./input.js", "./operation.js", "./submissionResult.js"],
+      "failureHandling": "gateway 异常由外层 catch 打 warn 后返回 fail。duplicates/rejected/blocked 都打了 warn。merged、pendingSemanticReview、supersedeProposal 没有处理。",
+      "testCoverage": "test/recipe-production-profile-adapter.test.ts、test/recipe-authoring-inprocess-flatten.test.ts、test/tool-runtime-contract.test.ts 覆盖 created、rejected、unsafe coreCode、写入前取消。缺口：merged-only 结果、supersedes 的回执、createOrStage 期间取消。",
+      "layerFit": "合适。",
+      "verdict": "needs-fix"
+    },
+    {
+      "path": "src/tools/runtime/handlers/knowledge/submissionResult.ts",
+      "lines": 188,
+      "readCompletely": true,
+      "responsibility": "Core 确认 created 之后的收尾：读取 readiness（只读）、把 readiness 证据记入会话盒、保存 sessionStore 记录、从 created.raw 白名单投影 reviewer 字段，并保证任何附加失败都只降级为 diagnosticWarnings，不抹掉已持久化的身份。它没有 create/publish 权限。",
+      "interface": [
+        { "name": "completeCreatedSubmission", "kind": "async function", "contract": "({created, production, codeEvidence, item}, gateway{evaluateReadiness}, ctx{abortSignal,runtime,sessionStore}) → ToolResult。始终返回 ok{status:'created', id, candidateId, title, lifecycle, production, codeEvidence, readiness|readinessStatus:'unavailable', ...persisted review fields}；任何附加失败都写成 degraded diagnosticWarnings（KNOWLEDGE_READINESS_UNAVAILABLE / KNOWLEDGE_SUBMISSION_RECORD_FAILED / KNOWLEDGE_SESSION_SAVE_SKIPPED|FAILED / KNOWLEDGE_MUTATION_COMPLETED_AFTER_ABORT / KNOWLEDGE_CREATED_DETAILS_UNAVAILABLE）。" }
+      ],
+      "consumers": ["src/tools/runtime/handlers/knowledge/submission.ts（created 分支）", "src/agent/strategies/PipelineStrategy.ts（读取 recipeReadinessReports）", "src/agent/runtime/toolPipeline/submissionLedger.ts（读取 readiness/production/codeEvidence）"],
+      "dependencies": ["@alembic/core/logging", "#shared/observers.js", "#shared/operation.js", "#tools/kernel/registry.js", "../recipeProductionAdapter.js（type）", "./contracts.js", "./sessionState.js"],
+      "failureHandling": "所有附加步骤都包在 try/catch 中，记为 diagnosticWarnings；日志通过 observeSafely 隔离。取消的事实只在 sessionStore 存在时才部分体现。",
+      "testCoverage": "test/recipe-production-profile-adapter.test.ts 覆盖 readiness 失败、session 保存失败、raw 缺失或 getter 抛错。缺口：createOrStage 期间取消、没有 sessionStore 时的取消。",
+      "layerFit": "合适。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/tools/runtime/toolsets/Capability.ts",
+      "lines": 21,
+      "readCompletely": true,
+      "responsibility": "Capability 叶子基类：定义 name/promptFragment（子类必须实现，否则抛错）、tools、buildContext、onBeforeStep、onAfterStep 钩子的默认实现。它放在 tools 层，是为了打破 agent↔tools 的循环依赖。",
+      "interface": [
+        { "name": "Capability", "kind": "class", "contract": "name/promptFragment 的 getter 默认抛 Error；tools 默认为 []；buildContext 默认为 null；onBeforeStep/onAfterStep 默认为 no-op（AgentRuntime 会调用）。" }
+      ],
+      "consumers": ["src/agent/index.ts（公开再导出）", "src/agent/runtime/AgentRuntime.ts（instanceof、onBeforeStep/onAfterStep）", "src/agent/runtime/SystemPromptBuilder.ts（buildContext）", "src/agent/runtime/LoopContext.ts", "src/tools/runtime/toolsets/RuntimeCapability.ts"],
+      "dependencies": [],
+      "failureHandling": "子类没有实现时抛 Error。",
+      "testCoverage": "test/native-provider-sdk.test.ts、test/tool-schema-projection.test.ts、test/openai-sdk.test.ts 使用匿名子类。",
+      "layerFit": "合适（layer-contract AAO6 已记录）。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/tools/runtime/toolsets/CapabilityRegistry.ts",
+      "lines": 38,
+      "readCompletely": true,
+      "responsibility": "名称 → Capability 构造器的全局注册表，供 preset 和阶段按名称实例化能力。",
+      "interface": [
+        { "name": "CapabilityRegistry", "kind": "const object", "contract": "create(name, opts) 在名称未知时抛 Error('Unknown capability')，否则 new Cls(opts)；register(name, cls) 修改全局 Map；names 列出全部名称；_registry 公开可见。" }
+      ],
+      "consumers": ["src/agent/service/AgentRuntimeBuilder.ts（按 preset 创建，传入 container/projectBriefing/projectRoot）", "src/agent/runtime/AgentRuntime.ts:2273（阶段覆盖时创建，不传 opts）", "src/agent/index.ts（公开导出）", "test/tool-availability-prompt.test.ts"],
+      "dependencies": ["./Conversation.js", "./Evolution.js", "./GenerateAnalyze.js", "./GenerateProduce.js", "./ScanAnalyze.js", "./ScanProduce.js", "./System.js"],
+      "failureHandling": "未知名称时抛 Error。",
+      "testCoverage": "间接覆盖（tool-availability-prompt、agent-lifecycle）。register 与 names 没有测试。",
+      "layerFit": "合适；register 与 _registry 作为可变全局公开面没有消费者。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/tools/runtime/toolsets/Conversation.ts",
+      "lines": 80,
+      "readCompletely": true,
+      "responsibility": "chat 场景的能力：声明对话可用的工具动作，buildContext 注入 Recipe 生产契约、SOUL.md 和项目概况。它不持有记忆协调器（52f1fc3 已删除记忆钩子）。",
+      "interface": [
+        { "name": "Conversation", "kind": "class", "contract": "constructor({soulPath?, projectBriefing?}) 同步读取 SOUL.md，失败时静默为 null；allowedTools 为 code/knowledge(search,detail,submit)/graph/memory/meta；buildContext(context) 返回拼接后的字符串。" }
+      ],
+      "consumers": ["CapabilityRegistry 'conversation' → src/agent/profiles/presets/chatPreset.ts", "src/agent/index.ts（公开导出）"],
+      "dependencies": ["node:fs", "node:path", "../../../shared/packageAssets.js", "../recipeProductionContract.js", "./RuntimeCapability.js"],
+      "failureHandling": "读取 SOUL 失败时裸 catch 置为 null，没有日志。",
+      "testCoverage": "test/conversation-capability.test.ts、test/llm-input-layering.test.ts。缺口：显式 soulPath 缺失或不可读的情况。",
+      "layerFit": "合适。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/tools/runtime/toolsets/Evolution.ts",
+      "lines": 71,
+      "readCompletely": true,
+      "responsibility": "知识进化能力：声明只读取证工具、knowledge.manage（evolve/deprecate/skip_evolution），以及终端只读 bins allowlist 和进化工作流提示。",
+      "interface": [
+        { "name": "Evolution", "kind": "class", "contract": "allowedTools 为 code(search,read)/terminal(exec)/knowledge(search,detail,manage)/graph(query)；commandAllowlist 由 bins 加 intent 声明组成；promptFragment 为进化工作流加上自动生成的权限段。" }
+      ],
+      "consumers": ["CapabilityRegistry 'evolution_analysis' → src/agent/profiles/presets/evolutionPreset.ts", "src/agent/runtime/toolPipeline/accessGates.ts（按 loopCtx.capabilities[].commandAllowlist.bins 校验）"],
+      "dependencies": ["#tools/kernel/registry.js（type）", "./RuntimeCapability.js"],
+      "failureHandling": "无。",
+      "testCoverage": "test/runtime-terminal-safety.test.ts（toDef 加 router 的 allowlist）、test/runtime-efficiency.test.ts、test/tool-runtime-contract.test.ts。",
+      "layerFit": "合适。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/tools/runtime/toolsets/GenerateAnalyze.ts",
+      "lines": 51,
+      "readCompletely": true,
+      "responsibility": "冷启动和扫描 Analyze 阶段的能力：代码探索、终端、图谱、memory（note_finding 等）、evidence 只读、meta.plan，以及分析策略提示。",
+      "interface": [
+        { "name": "GenerateAnalyze", "kind": "class", "contract": "name 为 'code_analysis'；allowedTools 如上；promptFragment 为分析策略加权限段。" }
+      ],
+      "consumers": ["CapabilityRegistry 'code_analysis' → insightPreset、chatPreset、AgentStageFactoryRegistry scanPipeline.analyzeCaps", "src/tools/runtime/index.ts（公开导出）"],
+      "dependencies": ["./RuntimeCapability.js"],
+      "failureHandling": "无。",
+      "testCoverage": "test/tool-availability-prompt.test.ts。",
+      "layerFit": "合适。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/tools/runtime/toolsets/GenerateProduce.ts",
+      "lines": 85,
+      "readCompletely": true,
+      "responsibility": "冷启动 Produce 阶段的能力：knowledge.submit、memory.recall、evidence get/search、meta.review，加上候选写作的硬规则提示。保留一个 strictColdStart 构造分支（无工具的严格提案模式）。",
+      "interface": [
+        { "name": "GenerateProduce", "kind": "class", "contract": "constructor({strictColdStart?})；strictColdStart 时 allowedTools 为 {}，promptFragment 为严格提案文案；否则为常规生产工具和提示。" }
+      ],
+      "consumers": ["CapabilityRegistry 'knowledge_production' → insightPreset produce 阶段", "src/tools/runtime/index.ts（公开导出）"],
+      "dependencies": ["../recipeProductionContract.js", "./RuntimeCapability.js"],
+      "failureHandling": "无。",
+      "testCoverage": "test/SubmitEvidenceExpansion.test.ts（提示）、test/EvidenceToolAndQuota.test.ts（evidence 工具）、test/strict-production-chain.test.ts（strictColdStart 为 {}）。",
+      "layerFit": "合适；strictColdStart 分支在生产中不可达。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/tools/runtime/toolsets/RuntimeCapability.ts",
+      "lines": 72,
+      "readCompletely": true,
+      "responsibility": "声明式能力的抽象基类：子类给出 description 与 allowedTools；tools、promptFragment、toDef 由基类从 TOOL_REGISTRY 自动生成。",
+      "interface": [
+        { "name": "RuntimeCapability", "kind": "abstract class", "contract": "抽象成员为 description 和 allowedTools；commandAllowlist 默认为 undefined；tools 为 allowedTools 的键；promptFragment 由 normalizeToolActions 加 TOOL_REGISTRY 的摘要生成；toDef() 返回 CapabilityDef（目前只有测试调用）。" }
+      ],
+      "consumers": ["所有 toolsets 子类", "src/tools/runtime/index.ts（公开导出）", "test/runtime-terminal-safety.test.ts、test/tool-runtime-contract.test.ts（toDef）"],
+      "dependencies": ["#tools/kernel/registry.js", "#tools/kernel/toolSchema.js", "#tools/kernel/toolSelection.js", "../registry.js", "./Capability.js"],
+      "failureHandling": "TOOL_REGISTRY 中没有的工具会被 continue 跳过，没有诊断（只影响提示）。",
+      "testCoverage": "间接覆盖。",
+      "layerFit": "合适。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/tools/runtime/toolsets/ScanAnalyze.ts",
+      "lines": 38,
+      "readCompletely": true,
+      "responsibility": "增量扫描 Analyze 能力（名称 'scan_analyze'）。",
+      "interface": [
+        { "name": "ScanAnalyze", "kind": "class", "contract": "allowedTools 为 code/terminal/knowledge.search/graph.query/memory；promptFragment 为扫描分析规则。" }
+      ],
+      "consumers": ["只有 CapabilityRegistry 注册和 src/tools/runtime/index.ts 公开导出；没有 preset 或阶段使用 'scan_analyze'（scanPipeline 用的是 code_analysis），宿主也没有使用。"],
+      "dependencies": ["./RuntimeCapability.js"],
+      "failureHandling": "无。",
+      "testCoverage": "没有测试。",
+      "layerFit": "位置合适，但属于死能力。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/tools/runtime/toolsets/ScanProduce.ts",
+      "lines": 38,
+      "readCompletely": true,
+      "responsibility": "扫描 Produce 阶段的能力：code.read、knowledge.submit、memory.recall；带 strictColdStart 分支。",
+      "interface": [
+        { "name": "ScanProduce", "kind": "class", "contract": "constructor({strictColdStart?})；常规模式下 allowedTools 为 code.read/knowledge.submit/memory.recall，promptFragment 为自动生成的权限段。" }
+      ],
+      "consumers": ["CapabilityRegistry 'scan_production' → AgentStageFactoryRegistry scanPipeline.produceCaps", "src/tools/runtime/index.ts（公开导出）"],
+      "dependencies": ["./RuntimeCapability.js"],
+      "failureHandling": "无。",
+      "testCoverage": "test/ExplorationStrategies.test.ts、test/llm-input-layering.test.ts、test/strict-production-chain.test.ts。",
+      "layerFit": "合适；工具集与 submit 拒绝提示不一致。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/tools/runtime/toolsets/System.ts",
+      "lines": 23,
+      "readCompletely": true,
+      "responsibility": "全功能系统交互能力：code.write 加上不受 allowlist 限制的 terminal.exec。",
+      "interface": [
+        { "name": "System", "kind": "class", "contract": "名称为 'system_interaction'；allowedTools 为 code(含 write)/terminal.exec/graph.overview/meta.tools；没有 commandAllowlist。" }
+      ],
+      "consumers": ["只有 CapabilityRegistry 注册和 toolsets/index.ts barrel；没有 preset、阶段或宿主使用。"],
+      "dependencies": ["./RuntimeCapability.js"],
+      "failureHandling": "无。",
+      "testCoverage": "没有测试。",
+      "layerFit": "位置合适，但属于死能力，而且权限面最大。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/tools/runtime/toolsets/index.ts",
+      "lines": 13,
+      "readCompletely": true,
+      "responsibility": "toolsets 的 barrel，再导出 7 个能力类（不包括 Capability 和 CapabilityRegistry，二者从 agent/index.ts 导出）。",
+      "interface": [
+        { "name": "Conversation/Evolution/GenerateAnalyze/GenerateProduce/RuntimeCapability/ScanAnalyze/ScanProduce/System", "kind": "re-export", "contract": "公开面的一部分（tools 根 facade 与 tools/runtime 子路径）。" }
+      ],
+      "consumers": ["src/tools/index.ts（export *）", "src/tools/runtime/index.ts"],
+      "dependencies": ["各能力文件"],
+      "failureHandling": "无。",
+      "testCoverage": "public-api 签名快照。",
+      "layerFit": "合适。",
+      "verdict": "healthy"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U18-F1",
+      "file": "src/tools/runtime/handlers/knowledge/submission.ts",
+      "line": 148,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "Core 的 merged（整合提案）结果被折叠成没有日志的 ok 'processed'，pendingSemanticReview 被丢弃",
+      "evidence": "L82-83 注释称“gateway 层三类非 created 结果统一留痕”，但只处理了 created/duplicates/rejected/blocked；L148 `return ok({ status: 'processed', result, codeEvidence: preparedProduction.codeEvidence });`。Core RecipeProductionGateway.ts:974 在整合建议为非 create 且有提案网关时执行 `result.merged.push({... proposalId, targetRecipeId ...})`，CreateRecipeResult 还有 pendingSemanticReview 字段。",
+      "failureScenario": "Producer 提交了一个与已有 Recipe 高度重叠的候选，Core 整合建议为 merge/reorganize 并创建 proposal，返回 created=[]、merged=[1]。Agent 返回 ok=true、status='processed'，并把整个 RecipeProductionResult（含 consolidation advice）原样塞进 data，没有任何 warn 日志。GenerateProduce 提示只教了 created/duplicate_blocked 两种路由，模型无法判断候选已经转成了提案，往往会改写后重提或误报成功。复盘时 combined.log 也看不到这条候选的去向。",
+      "suggestedFix": "在 duplicates 分支之后增加 merged 分支：打 warn 日志（标题、dim、proposalId、targetRecipeId），返回 ok({status:'merged_into_proposal', proposalId, targetRecipeId, targetTitle, codeEvidence})，并在 GenerateProduce 提示中加一句路由说明。pendingSemanticReview 非空时附加到 data 或 diagnosticWarnings。最后的兜底分支改为 warn 加 fail 或 degraded，不再返回裸 ok。会改变工具结果的 status 取值（宿主可见的模型输入），不改变公开导出。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U18-F2",
+      "file": "src/tools/runtime/handlers/knowledge/submission.ts",
+      "line": 69,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "supersedes 提交丢弃 Core 的 supersedeProposal 回执，进化门禁在没有证明时把它计为 evolved",
+      "evidence": "L51 传入 `supersedes: pickString(params.supersedes)`；L69-79 created 分支只把 `created: result.created[0], production: result.production` 交给 completeCreatedSubmission，没有传 `result.supersedeProposal`。Core RecipeProductionGateway.ts:1122-1157 的 supersede 提案创建失败时只打 warn，supersedeProposal 保持 null。src/agent/utils/toolOutcomes.ts:154-156 `if (isPersistedSubmission(call)) { id = readToolObservation(call).params.supersedes; decision = 'evolved'; }`。",
+      "failureScenario": "进化或衰退流程中，Producer 按提示执行 knowledge.submit({..., supersedes:'R1'})。Core 创建了新 Recipe，但 proposalGateway.submit 抛错或没有返回 proposalId，supersedeProposal=null。Agent 返回 status='created'，evolutionGateEvaluator 和 collectSuccessfulEvolutionIds 把 R1 计为 evolved 并从 pendingIds 中移除。实际上旧 Recipe R1 没有任何废弃或替换提案，仍然有效，进化门禁据此给出错误的完成结论。",
+      "suggestedFix": "把 result.supersedeProposal 透传给 completeCreatedSubmission，写入返回 data（supersedeProposal: {proposalId} | null）。当 params.supersedes 非空而 supersedeProposal 为 null 时，追加 diagnosticWarning（如 KNOWLEDGE_SUPERSEDE_PROPOSAL_MISSING）并打 warn。另行（属 agent/utils 单元）让 collectEvolutionDecisions 要求回执中有 supersedeProposal 才计 evolved。返回字段是增量变化，不改变公开导出。",
+      "confidence": "high",
+      "scope": "cross-layer"
+    },
+    {
+      "id": "U18-F3",
+      "file": "src/tools/runtime/handlers/knowledge/submissionResult.ts",
+      "line": 87,
+      "severity": "medium",
+      "category": "cancellation-timeout",
+      "title": "createOrStage 期间取消时，已提交的写入没有统一标注 KNOWLEDGE_MUTATION_COMPLETED_AFTER_ABORT",
+      "evidence": "submission.ts L46 `// Core port 暂无取消参数；一旦调用就等待真实回执`。submissionResult.ts L45 `runOperation(() => gateway.evaluateReadiness(created.id), { abortSignal })` 在已取消时直接返回 aborted，被记为 `KNOWLEDGE_READINESS_UNAVAILABLE`。L87-91 已取消且有 sessionStore 时只记 `KNOWLEDGE_SESSION_SAVE_SKIPPED`。L106-111 只有 save 过程中发生取消才记 `KNOWLEDGE_MUTATION_COMPLETED_AFTER_ABORT`。management.ts 的所有写入都使用 operation.ts 的 completedMutationMeta 统一标注。",
+      "failureScenario": "阶段超时或用户取消恰好发生在 createOrStage 等待期间，Core 已落库为 pending。返回 ok/status='created'，诊断只有“readiness 不可用”和“session 保存跳过”；没有 sessionStore 的宿主则只有 readiness 一条。审计和复盘无法区分“取消后仍完成的写入”和“普通的 readiness 读取故障”；与 knowledge.manage 的同类语义也不一致。没有测试覆盖这一路径。",
+      "suggestedFix": "在 completeCreatedSubmission 入口（或 submission.ts created 分支调用前）检查 ctx.abortSignal?.aborted，若为真则合并 completedMutationMeta(ctx, 'submit') 的 diagnosticWarnings。readiness 在已取消时记为 KNOWLEDGE_READINESS_SKIPPED_AFTER_ABORT，而不是 UNAVAILABLE。在 recipe-production-profile-adapter.test.ts 中补一个 createOrStage 内触发 abort 的用例。只改变诊断字段，不改变公开面。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U18-F4",
+      "file": "src/tools/runtime/toolsets/ScanProduce.ts",
+      "line": 26,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "ScanProduce 没有开放 evidence.get/search，但 submit 拒绝提示要求模型调用 evidence.search",
+      "evidence": "ScanProduce L26-30 `code: ['read'], knowledge: ['submit'], memory: ['recall']`；GenerateProduce L30-31 带有 `evidence: ['get', 'search']`（自救通道）。submitEvidenceExpansion.ts:101 EVIDENCE_STALE 拒绝提示“先用 evidence.search/code.read 重采”，:510 提示“用 memory.recall … 或 evidence.search 查条目 id”。",
+      "failureScenario": "带维度台账的扫描 Produce 阶段（openLoopEvidence 存在 dimensionId 时）中，候选因 EVIDENCE_STALE 或 INSUFFICIENT_EVIDENCE 被拒，模型按提示调用 evidence.search，被 accessGates 判为不允许的动作，白白消耗一轮（scan produce 只有 12-24 轮、10 次提交）。和冷启动 Produce 相比少了一条自救通道。",
+      "suggestedFix": "给 ScanProduce 常规模式加上 `evidence: ['get', 'search']`，与 GenerateProduce 对齐；或者让拒绝提示按当前可用工具（ctx.toolRegistry 视图）生成。会改变 scan 阶段的工具 schema（宿主可见的模型输入），不改变导出。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U18-F5",
+      "file": "src/tools/runtime/handlers/knowledge/sessionState.ts",
+      "line": 52,
+      "severity": "low",
+      "category": "observability",
+      "title": "修复层计量漏掉了 F4f 裸路径规范化，注释列出的修复层与实际计数键不符",
+      "evidence": "sessionState.ts L52-57 注释列出“refs 回推/证据矫正/coreCode 回填/snippet 规范化/graph refs 注入/style waiver/风格修复子调用/advisory 降级”，并说明计量用于“按计量裁撤而非盲删”。authoring.ts 实际的 bump 键只有 evidence_refs_inferred、evidence_sanitized、unsafe_core_code_removed、graph_refs_injected、style_waiver、style_repair_subcall、style_advisories。sources.ts L107-113 的 normalizeBareSourceRefs 改写 refs 时只打 info，不计数；sources.ts L96-98 还从最多 3 个接地范围里固定取 `fileRanges[0]`。",
+      "failureScenario": "评估 harness（scripts/lib/mining-eval-core.mjs）算 repair-hit-rate 时，F4f 永远是 0，被误判为死枝；而它实际上在把裸路径改写成 Analyst 首个片段的行号（不一定与断言对应）。P2 收紧契约时可能删错层或保留错层。测试样例仍使用不存在的 core_code_backfilled 键，掩盖了漂移。",
+      "suggestedFix": "normalizeBareSourceRefs 改为返回 {item, changed}（或由 authoring.ts 比较引用），changed 时执行 bumpSubmitRepairStat(ctx.runtime, 'bare_refs_normalized')；更新 sessionState.ts 注释中的层清单；把测试样例键换成真实键。内部变化，不影响公开面。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U18-F6",
+      "file": "src/tools/runtime/handlers/knowledge/queries.ts",
+      "line": 134,
+      "severity": "low",
+      "category": "observability",
+      "title": "prime 的 search-only 降级没有 degraded 标记，guidance 仍要求遵循 do/dont",
+      "evidence": "L133 `// 未注入读取能力时保留 search-only prime`；L134 只在显式注入时报 unavailable；L162 `if (canRead) {...}` 为假时跳过详情，没有 diagnosticWarnings。L226-227 guidance 固定为 'Follow the doClause/dontClause conventions…'。宿主 ToolContextFactory.ts:146-149 在 knowledgeService 不满足 isKnowledgeService 时给出 `knowledgeRead: undefined`，handler 因此回落到 knowledgeRepo（宿主未注入）。",
+      "failureScenario": "宿主容器中的 knowledgeService 缺少 get/update/reject 中的任一方法（迁移期或测试宿主）。prime 返回 ok，knowledge 条目没有 trigger/doClause/dontClause，_meta 也没有 degraded；模型被告知“遵循 doClause/dontClause”却拿不到这些字段。日志和诊断里都没有降级痕迹。",
+      "suggestedFix": "search-only 分支追加 diagnosticWarning（KNOWLEDGE_PRIME_SEARCH_ONLY）并设置 degraded:true，guidance 改为 search-only 文案。这条与待定决定③（单宿主假设与旧宿主 knowledgeRepo 回落）相关：若决定移除旧宿主分支，可以直接要求 knowledgeRead。只改诊断，不改公开面。",
+      "confidence": "high",
+      "scope": "cross-repo"
+    },
+    {
+      "id": "U18-F7",
+      "file": "src/tools/runtime/handlers/knowledge/sources.ts",
+      "line": 124,
+      "severity": "low",
+      "category": "correctness",
+      "title": "F4b 修复提示展示的是第一个可读 ref，而不是触发违规的 ref，且忽略 reasoning.sources",
+      "evidence": "L28 `for (const ref of sourceRefs)` 返回首个可解析、在界内的范围；L124 `readRefRangeCode(sourceRefs, projectRoot)` 只接收 effectiveItem.sourceRefs（authoring.ts:336）。门禁的来源集合是 sourceRefs ∪ reasoning.sources（recipeProductionAdapter.ts:62）。",
+      "failureScenario": "候选的 sourceRefs=['a.ts:5-9','b.ts:900-910']，b.ts 只有 200 行，门禁报 SOURCE_REF_LINE_OUT_OF_RANGE(b.ts)。提示附上的却是 a.ts:5-9 的代码，模型很可能把无关的 a.ts 片段逐字贴进 coreCode 重提，触发 SNIPPET_MISMATCH 或断言漂移，消耗标题的 3 次尝试预算。",
+      "suggestedFix": "buildSnippetRepairHint 接收违规列表，优先选择违规 message 或 sourceRef 中出现的路径；没有可定位的违规 ref 时不输出代码，只输出路径提示。内部变化，不改公开面。",
+      "confidence": "medium",
+      "scope": "local"
+    },
+    {
+      "id": "U18-F8",
+      "file": "src/tools/runtime/toolsets/GenerateProduce.ts",
+      "line": 24,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "GenerateProduce/ScanProduce 的 strictColdStart 分支在生产中不可达，只有测试锁定",
+      "evidence": "GenerateProduce L11-13、L24-26、L37-40；ScanProduce L10-12、L23-25、L34-35。全仓只有 test/strict-production-chain.test.ts:619-620 传入 strictColdStart:true。CapabilityRegistry.create 收到的 AgentRuntimeBuilder.#getCapabilityOpts() 不含该键；严格链 StrictProductionStages.ts:44/78 用的是 `capabilities: [], additionalTools: []`。宿主 ../Alembic/lib 没有构造这两个类。",
+      "failureScenario": "有人以为严格链的“无工具”保证来自这里而修改该分支，严格链实际不受影响；或者严格链改为复用 knowledge_production 能力时忘记传 strictColdStart，测试仍然通过，形成虚假保证。",
+      "suggestedFix": "依赖待定决定④（旧 insight 链与 strict 链收敛）。若 strict 链确定以 capabilities:[] 表达，则删除两个构造分支，并把 strict-production-chain 测试改为断言阶段配置；构造签名属于公开导出类，删除属于 public-api 变更，需要更新签名快照。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U18-F9",
+      "file": "src/tools/runtime/toolsets/CapabilityRegistry.ts",
+      "line": 18,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "scan_analyze 与 system_interaction 没有任何 preset 或阶段使用；register 和 _registry 作为可变全局公开",
+      "evidence": "L18 `['scan_analyze', ScanAnalyze ...]`、L19 `['system_interaction', System ...]`；全仓 rg 显示这两个名称只出现在注册表中（scanPipeline 用的是 analyzeCaps:['code_analysis']，AgentStageFactoryRegistry.ts:80）。System.ts L15-21 开放 code.write 和没有 allowlist 的 terminal.exec。L31-33 `register` 修改模块级 Map，没有调用方。",
+      "failureScenario": "任何 profile override（AgentProfileCompiler 允许 skills → capabilities）写上 'system_interaction'，就会在没有命令 allowlist 的情况下获得写文件和终端权限，而这条路径没有测试。register 允许任意调用方在进程内全局替换能力类，影响所有并发运行。",
+      "suggestedFix": "依赖待定决定②（公开面收窄）。若收窄，从注册表和导出中删除 ScanAnalyze/System（或至少从注册表中移除 system_interaction），并把 register 和 _registry 改为私有。属于 public-api 变更，需要更新 config/agent-public-api-signatures.json。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U18-F10",
+      "file": "src/tools/runtime/toolsets/Conversation.ts",
+      "line": 42,
+      "severity": "low",
+      "category": "repo-rule",
+      "title": "SOUL.md 读取失败与 sources.ts 的 ref 读取失败都用裸 catch 静默吞掉",
+      "evidence": "Conversation.ts L38-44 `try { ... readFileSync(soulPath) } catch { this.#soulContent = null; }`，existsSync 为假时同样静默；sources.ts L67-69 `} catch { // 只读失败换下一个 ref }`。仓库规则要求 catch (err: unknown) 加类型守卫，并且 fallback 或跳过必须有日志或诊断。",
+      "failureScenario": "宿主传入显式 soulPath，但打包遗漏或权限不足，对话 Agent 在没有人格和约束的情况下运行，日志没有任何提示；修复提示读取 EACCES 时也没有痕迹。",
+      "suggestedFix": "改为 catch (err: unknown)，打 warn 日志（路径和错误信息）；显式 soulPath 不存在时也打 warn。内部变化，不改公开面。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U18-F11",
+      "file": "src/tools/runtime/handlers/knowledge/queries.ts",
+      "line": 55,
+      "severity": "low",
+      "category": "repo-rule",
+      "title": "search/detail 直接对模型参数做类型断言，没有归一化，limit 没有下界",
+      "evidence": "L55 `const query = params.query as string;`、L61 `Math.min((params.limit as number) || 10, 50)`、L248 `const id = params.id as string;`。同文件 prime 的 L117/L124 做了 typeof 检查和 Math.max(...,1)。",
+      "failureScenario": "模型传入 limit:-5 时，search 以负数 limit 调用宿主 service.search；传入 id:123 或 query:['a'] 时，非字符串直接进入宿主端口，得到宿主侧的类型错误或不可预期的结果，而不是清晰的参数错误。",
+      "suggestedFix": "与 prime 一致：typeof 检查加 trim，limit 用 Math.min(Math.max(Number.isFinite(n)?Math.floor(n):10,1),50)。只改变非法输入的错误形态。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U18-F12",
+      "file": "src/tools/runtime/toolsets/Evolution.ts",
+      "line": 29,
+      "severity": "low",
+      "category": "doc-drift",
+      "title": "commandAllowlist.intent 声明了 network:'none'/filesystem:'read-only'，但全仓没有任何地方消费或执行",
+      "evidence": "L29 `intent: { network: 'none', filesystem: 'read-only' }`；rg 显示没有任何代码读取 allowlist.intent（terminal.ts:86-87 与 accessGates.ts:162-165 只用 `.bins`）。允许的 `npm test`/`vitest run`/`npm run test:*` 可以访问网络并写入缓存或快照。",
+      "failureScenario": "审阅者或宿主据 intent 认为进化阶段的终端是断网且只读的，而 `npm run test:e2e` 一类脚本可以发起网络请求或写文件（-u 更新快照等），沙箱策略也没有接收这个 intent。",
+      "suggestedFix": "要么把 intent 传给 sandboxExecutor 并由沙箱执行（跨单元），要么删除该字段或改名为注释性的 declaredIntent，并在 TerminalCommandAllowlist 类型注释中说明“仅声明，不执行”。kernel 类型是公开面，删除字段属于 public-api 变更。",
+      "confidence": "high",
+      "scope": "module"
+    }
+  ],
+  "crossFileNotes": [
+    "submission.ts 与 submissionResult.ts 只消费 Core RecipeProductionResult 的 created/duplicates/rejected/blocked，merged/supersedeProposal/pendingSemanticReview 没有映射（F1/F2）；建议在 submission.ts 中集中做一个完整的结果到 ToolResult 的映射函数，并以 Core 类型穷举。",
+    "取消语义不一致：management.ts 使用 operation.ts 的 completedMutationMeta，submit 的 created 路径只在 sessionStore.save 中途取消时使用同一个 code（F3）。建议 submit 也走 completedMutationMeta。",
+    "sources.ts 的 readRefRangeCode 与 recipeAuthoringGate.createInProcessSourceRefResolver 重复实现了路径归一化、绝对路径/.. 拒绝和行号越界判断；建议把 resolver 的范围读取能力导出给修复提示复用，保证两者裁决一致。",
+    "sessionCounterBox 盒内的键（_submitTitleAttempts、_styleRepairAttempts、styleWaiverTotal、gateRejectStreak/Total、submitRepairStats、recipeReadinessReports）分散在 authoring.ts 和 submissionResult.ts 中写入、在 PipelineStrategy 中读取，没有统一的类型定义；config/implicit-keys.json 只登记了部分键。建议在 sessionState.ts 中定义 SessionCounters 接口和访问器。",
+    "toDef()/CapabilityDef.commandAllowlist 只在测试中经 ToolRouter({capability}) 使用；生产宿主 AgentModule 构造 ToolRouterAdapter 时不传 capability，终端 allowlist 实际只由 agent 层 accessGates 按 loopCtx.capabilities 执行。router 内的 commandAllowlist 分支对生产来说是第二条、未接线的执行路径。",
+    "GenerateProduce 的提示内嵌了大量 submit 路由规则（duplicate_blocked、supersedes、📎/🔧），与 submission.ts 返回的状态值形成隐式契约；状态取值变化（例如 F1 新增 merged 状态）需要同步修改提示，目前没有测试锁定两者一致。",
+    "AgentRuntime.#resolveCapabilities（AgentRuntime.ts:2273）调用 CapabilityRegistry.create(name) 时不传 opts，阶段覆盖时新建的 Conversation 会丢失 projectBriefing；与 AgentRuntimeBuilder 传 #getCapabilityOpts() 的行为不一致（属于 agent 层单元）。"
+  ]
+}

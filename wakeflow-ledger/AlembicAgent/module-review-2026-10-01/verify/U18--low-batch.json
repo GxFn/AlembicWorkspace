@@ -1,0 +1,76 @@
+{
+  "verdicts": [
+    {
+      "findingId": "U18-F4",
+      "verdict": "confirmed",
+      "reasoning": "ScanProduce 常规模式只开放 code.read/knowledge.submit/memory.recall。扫描运行确实会打开台账：ScanAgentRun 通过 systemRunContext 传入 scopeId，sharedState 带 _dimensionScopeId，openLoopEvidence 据此取 dimensionId，所以 scan produce 的 runtime 有 evidenceLedger。authoring.ts 遇到 INSUFFICIENT_EVIDENCE/SOURCE_REF_NOT_FOUND 时调用 buildEvidenceCandidatesHint（submitEvidenceExpansion.ts:510），提示里写“evidence.search 查条目 id”；EVIDENCE_STALE 的提示（:101）也写 evidence.search。scan 阶段没有 evidence 工具，提示指向的是不可用动作。GenerateProduce 开放了 evidence get/search，两者确实不一致。影响限于浪费轮次，严重度维持 low。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "两种做法任选其一：(a) 给 ScanProduce 常规模式加 evidence: ['get','search']，与 GenerateProduce 对齐，并在 scan 的 promptFragment 中说明自救通道；(b) 拒绝提示按当前运行允许的工具（ctx 中的 allowedToolActions 或 toolRegistry 视图）生成，没有 evidence 时只提 memory.recall/code.read。(a) 会改变 scan 阶段发给模型的工具 schema，需要补一条测试：scan_production 的 allowedTools 与拒绝提示里提到的工具一致。",
+      "behaviorChange": "visible"
+    },
+    {
+      "findingId": "U18-F5",
+      "verdict": "confirmed",
+      "reasoning": "sessionState.ts 注释列出的修复层包含 snippet 规范化/coreCode 回填，但 authoring.ts 实际只 bump 7 个键（evidence_refs_inferred、evidence_sanitized、unsafe_core_code_removed、graph_refs_injected、style_waiver、style_repair_subcall、style_advisories）。normalizeBareSourceRefs（sources.ts:79-114）在 changed 时只打 info，不计数。_analystGroundedRanges 由 gateEvaluators.ts:177 在生产路径写入，所以 F4f 可达，但计量上永远是 0。test/pipeline-outcome-abandoned.test.ts:251/266 和 test/mining-eval-harness.test.ts:172 用的是不存在的 core_code_backfilled 键，掩盖了漂移。注释所说“按计量裁撤”的用途会因此被误导。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "normalizeBareSourceRefs 已有内部 changed 标志；由 authoring.ts:184 比较返回值与输入（引用不等即 changed），或让函数返回 {item, changed}，changed 时调用 bumpSubmitRepairStat(ctx.runtime, 'bare_refs_normalized')。同步更新 sessionState.ts 注释的层清单，使其与真实键一一对应；测试样例键改为真实键（如 unsafe_core_code_removed）。fileRanges[0] 的取值逻辑可在同一处加注释说明为什么取第一段。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U18-F6",
+      "verdict": "confirmed",
+      "reasoning": "宿主 ToolContextFactory.ts:146-159 在 knowledgeService 不满足 isKnowledgeService 时，knowledgeRead 为 undefined，且没有注入 knowledgeRepo。handlePrime 此时 port='knowledgeRepo'、repo=undefined，canRead=false，L134 不返回 unavailable，进入 search-only：没有 diagnosticWarnings，没有 degraded，guidance 仍然要求“遵循 doClause/dontClause”。同一函数在详情读取失败时会报 KNOWLEDGE_PRIME_DETAIL_UNAVAILABLE，search-only 却完全静默，前后不一致。生产宿主正常时不触发，所以维持 low。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "search-only 分支追加 diagnosticWarning（code: KNOWLEDGE_PRIME_SEARCH_ONLY，stage: knowledge.prime），设置 degraded:true，guidance 改为不承诺 do/dont 字段的 search-only 文案。是否彻底删除 knowledgeRepo 回落、改为强制要求 knowledgeRead，依赖待定决定③（单宿主假设与旧宿主兼容分支），在决定之前只补诊断。",
+      "behaviorChange": "visible"
+    },
+    {
+      "findingId": "U18-F7",
+      "verdict": "confirmed",
+      "reasoning": "authoring.ts:336 只把 effectiveItem.sourceRefs 交给 buildSnippetRepairHint，readRefRangeCode 返回第一个可解析且在界内的 ref，与 gateViolations 中哪个 ref 违规无关，也不看 reasoning.sources。描述的场景成立：越界的 b.ts 会被跳过，提示里展示的是无关的 a.ts 片段。提示文案已写明“仅当它确实是本候选需要表达的 snippet 时才逐字重提”，降低了误导，但仍会诱导模型贴错片段。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "把 gateViolations 传给 buildSnippetRepairHint。从违规的 sourceRef/message 中提取路径，只在这些路径里挑可读范围；SNIPPET_MISMATCH 优先选对应来源。找不到能定位的违规 ref 时，不输出代码，只列出违规路径和文件实际行数（例如“b.ts 仅 200 行”）。候选集合按门禁口径取 sourceRefs ∪ reasoning.sources。补测试：两条 ref、第二条越界时，提示不包含第一条的代码。",
+      "behaviorChange": "visible"
+    },
+    {
+      "findingId": "U18-F8",
+      "verdict": "confirmed",
+      "reasoning": "rg 只在 test/strict-production-chain.test.ts:619-620 发现对两个类构造传入 strictColdStart:true（同文件 :302 和宿主中的 strictColdStart 是 analysisArtifact 参数和宿主配置的预算字段，与此无关）。CapabilityRegistry.create 从 builder 收到的 opts 不含该键；严格链阶段使用 capabilities:[]。宿主 lib 没有直接构造这两个类。因此该分支在生产中不可达，只有测试锁定，形成虚假保证。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "依赖待定决定④（旧 insight 链与 strict 链收敛）。若 strict 链确定以 capabilities:[] 表达，删除两个类的 strictColdStart 构造选项和对应 promptFragment 分支，把 strict-production-chain 测试改为断言严格阶段配置的 capabilities/additionalTools 为空；构造签名属于公开导出类，需要同步更新 config/agent-public-api-signatures.json。在决定之前可以先加注释，说明该分支没有生产调用方。",
+      "behaviorChange": "public-api"
+    },
+    {
+      "findingId": "U18-F9",
+      "verdict": "confirmed",
+      "reasoning": "scan_analyze 与 system_interaction 只在 CapabilityRegistry 和各自类的 name 中出现；scanPipeline 用 code_analysis，测试中出现的 'system_interaction' 只用于验证 profile/preset 的可变隔离，不会实际运行该能力。System 开放 code.write 与没有 commandAllowlist 的 terminal.exec；只要某个 profile 的 skills 写入 'system_interaction'，就会得到这些权限，且这条路径没有测试。终端在没有沙箱执行器时已拒绝执行（1cfe23a），实际风险取决于宿主沙箱，目前没有已知调用方，所以维持 low。register/_registry 是可变的模块级全局，没有调用方。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "依赖待定决定②（公开面收窄）。在决定之前，至少从注册表中移除 system_interaction（或给 System 加 commandAllowlist），并补测试：编译后的 profile 不能解析到 system_interaction。收窄时删除 ScanAnalyze/System 的注册和导出，把 register 和 _registry 改为模块私有。属于 public-api 变更，需要同步更新签名快照。",
+      "behaviorChange": "public-api"
+    },
+    {
+      "findingId": "U18-F10",
+      "verdict": "confirmed",
+      "reasoning": "两处裸 catch 都违反仓库规则。实际情况比描述更严重：PACKAGE_ROOT 解析到 @alembic/agent 包根，但 AlembicAgent 包内没有 SOUL.md（只有宿主 ../Alembic/SOUL.md 存在），全仓与宿主都没有传入 soulPath。因此生产中对话能力的 SOUL 人格永远是 null，并且被 existsSync 为假的分支静默吞掉，没有任何日志。sources.ts:67 的 catch 只影响修复提示，较轻。综合来看，对话人格在生产中静默缺失，属于“可观测性缺失使问题难以定位”，上调到 medium。",
+      "adjustedSeverity": "medium",
+      "fixGuidance": "Conversation：改为 catch (err: unknown)，读取失败时打 warn（路径和错误信息）；文件不存在时也打 warn 或 info，并区分显式 soulPath 和默认路径。还需要决定 SOUL.md 的归属（跨仓）：要么由宿主经 profile/opts 传入 soulPath，要么把 SOUL.md 移到 Agent 包内并加入 package.json files。sources.ts:67 改为 catch (err: unknown) 并打 debug 日志。补测试：默认路径缺失时产生诊断。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U18-F11",
+      "verdict": "confirmed",
+      "reasoning": "handleSearch L55/L61 和 handleDetail L248 直接对参数做类型断言。limit:-5 时 (-5)||10 仍为 -5，Math.min(-5,50) 得 -5，会原样传给 engine.search；query 或 id 不是字符串时（如数组或数字），能通过 !query 检查进入宿主端口。同文件 prime 有 typeof 检查和下界，说明这是遗漏，不是有意为之。违反“外部输入（AI 输出）先校验或归一化”的仓库规则。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "与 prime 保持一致：query 和 id 用 typeof === 'string' 再 trim，否则 fail；limit 用 Number.isFinite 判定后 Math.floor，并夹在 [1,50]（默认 10）；kind 和 category 同样做 typeof 检查。补测试：负数 limit、非字符串 query 和 id。",
+      "behaviorChange": "visible"
+    },
+    {
+      "findingId": "U18-F12",
+      "verdict": "confirmed",
+      "reasoning": "rg 显示 allowlist.intent 只在 Evolution.ts 定义、kernel 类型声明和 test/tool-runtime-contract.test.ts:559 断言中出现；terminal handler 和 accessGates 只消费 .bins，沙箱执行器不接收 intent。allowlist 中的 npm/vitest/node 可以联网并写文件（node 甚至能执行任意脚本），与“network none/read-only”的声明不符。测试锁定的是声明本身，不是执行效果，会给审阅者造成虚假保证。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "短期：在 TerminalCommandAllowlist.intent 的类型注释中写明“仅声明、当前不执行”，并在 Evolution 中注明实际约束只有 bins。长期二选一：(a) 把 intent 传给 sandboxExecutor 并由沙箱执行（跨单元，可能涉及宿主沙箱桥）；(b) 删除该字段或改名，这属于 kernel 类型的 public-api 变更，需要更新签名快照和 tool-runtime-contract 测试。另外建议评估是否从只读 allowlist 中移除 node。",
+      "behaviorChange": "internal"
+    }
+  ]
+}

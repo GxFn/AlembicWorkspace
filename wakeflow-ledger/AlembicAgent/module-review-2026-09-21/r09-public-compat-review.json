@@ -1,0 +1,181 @@
+{
+  "region": "R09",
+  "scope": "deferred-public-compatibility-and-live-view-audit",
+  "decision": "all-four-deferred-defects-fixed-and-verified; intentional-live-views-retained",
+  "head": "d0a6f8cb155d97b2e08c9c7ad47fc3bf40e4c03d",
+  "reviewedAt": "2026-09-26T22:29:30.764964+00:00",
+  "noCommitReason": "Root owns product/docs/tests/commits and complete build. Reviewer only wrote ignored baseline snapshots, controlled probes and reports. All dynamic probes ended before root fullcheck/build.",
+  "classification": "These four findings are previously recorded P3 public/legacy compatibility defects, now resolved with bounded contract repairs. They are not newly discovered active Main P1/P2 incidents. Absence of current Main callers did not justify leaving the reproducible helper errors indefinitely.",
+  "sourceSnapshot": [
+    {
+      "path": "src/tools/runtime/cache/SearchCache.ts",
+      "sha256": "345f6948e278cb2691b8d37121a4a5da105b9d8f4d00ed82844b5923c1ff0bfd"
+    },
+    {
+      "path": "src/tools/runtime/cache/DeltaCache.ts",
+      "sha256": "56efe9f0ff7b74945ee8b1ed102e8e817c6231592f8f349af411f37a82feeba6"
+    },
+    {
+      "path": "src/tools/kernel/decision.ts",
+      "sha256": "39c2e1594707a9b6661989a9512ebcfa757a3d37b4251306d0d6df3d64944ea0"
+    },
+    {
+      "path": "src/tools/catalog/schemaQuery.ts",
+      "sha256": "fe406df4edf7fd22a5df218619efadf5029ba9700fa3fa101ec0821149104cd2"
+    },
+    {
+      "path": "src/tools/kernel/toolSchema.ts",
+      "sha256": "880f99b3b3ef012045cee796f2933b1c17c28b4e3eff285e77451e514193b60e"
+    },
+    {
+      "path": "src/agent/context/ContextWindow.ts",
+      "sha256": "4c8009084794651a32e305a8558256fe00d64311d5767e7f37ca08e985d086a5"
+    },
+    {
+      "path": "src/agent/memory/ActiveContext.ts",
+      "sha256": "14d1a6ca89e9114f377b59499ff34efa0f2ce44a67721d6f6c46376d42098248"
+    },
+    {
+      "path": "src/agent/context/exploration/PlanTracker.ts",
+      "sha256": "1b3ef7ab1d4a38125966a238f1ad3982e133aa21c27ea62a3956ef7288ada52b"
+    },
+    {
+      "path": "src/agent/runtime/MessageAdapter.ts",
+      "sha256": "5b4da00e2d8f9075871e647f8567187c93d2fc9db711fc83f088ce98cc0529c3"
+    },
+    {
+      "path": "src/agent/runtime/AgentRuntime.ts",
+      "sha256": "1f161df33075cf8104f2eb2ce429e5d951a5095d4a3e69498f1e2d094d757236"
+    },
+    {
+      "path": "docs/tool-host-integration.md",
+      "sha256": "d54b3fb44694c2b43fcbbce121613facb51a14ca609cef1577f2d82d410f123b"
+    }
+  ],
+  "items": [
+    {
+      "id": "IO-12",
+      "previousPriority": "P3",
+      "status": "resolved",
+      "contract": "SearchCache.makeKey returns an opaque key for instance-local search cache storage; no persistent key-format contract or parser consumer found.",
+      "realUsage": "Actual code.search builds its own JSON key including project/generation/pattern/glob/regex/output bounds. Main constructs SearchCache(100) and does not call makeKey; the public runtime contract test does use the helper with get/set.",
+      "red": "makeKey(a|b,c,false) and makeKey(a,b|c,false) collide, permitting the second query to read the first cached result.",
+      "repair": "JSON.stringify([pattern,glob??emptyString,Boolean(regex)]); signature and opaque get/set usage retained.",
+      "compatibility": "Key bytes intentionally change, but valid callers treating keys as opaque continue to work; omitted glob and false/omitted regex equivalence remains. Existing long-lived cache instances should be cleared/recreated on upgrade, as documented; no durable store migration or Main change is needed."
+    },
+    {
+      "id": "IO-13",
+      "previousPriority": "P3",
+      "status": "resolved",
+      "contract": "Both caches own bounded entry counts; zero means cache disabled.",
+      "realUsage": "Main ToolScopeResources constructs DeltaCache(200) and SearchCache(100); in-repo positive integer callers remain valid.",
+      "red": "Negative DeltaCache capacity previously reaches eviction index overflow; NaN/Infinity admit unbounded retention. Constructors accepted negative, infinite, NaN, fractional and unsafe-integer capacities.",
+      "repair": "Both constructors reject !Number.isSafeInteger(maxEntries) or maxEntries<0 with RangeError before mutation.",
+      "compatibility": "Default, positive safe integers and zero behavior are retained. Invalid configuration now fails early rather than relying on accidental coercion, silent unlimited caching, or later TypeError; no advertised unlimited-capacity mode was removed."
+    },
+    {
+      "id": "R03-SEL-04",
+      "previousPriority": "P3",
+      "status": "resolved",
+      "contract": "allow/deny constructors identify the explicit verdict and stage; deny also owns its explicit reason. Extras add diagnostics/confirmation metadata.",
+      "realUsage": "No current Agent/Main execution caller of these convenience functions was found. The real Router builds/checks authorization independently.",
+      "red": "Contradictory extras could invert allowed, replace stage, and overwrite the explicit denial reason.",
+      "repair": "Spread extras first and write fixed allowed/stage/reason last. Existing function names/signatures and valid extra metadata remain.",
+      "compatibility": "This deliberately corrects behavior for contradictory extras, which the old broad Partial<ToolDecision> type admitted. The type signature remains source-compatible; docs direct former conflicting callers to the appropriate allow/deny constructor. No permission flow, new gate or public binding is introduced."
+    },
+    {
+      "id": "R03-CAT-OBS-01",
+      "previousPriority": "P3",
+      "status": "resolved",
+      "contract": "Modern querySchemas supports full/mixed/lightweight. The internal legacy adapter is best-effort across optional older methods, but should not select mixed when a suitable full method is available for an explicit full request.",
+      "realUsage": "Runtime currently requests mixed with a model identity; modern Main catalog handles full directly. No active Main full-mode outage is claimed.",
+      "red": "Both action-aware and ID/model legacy catalogs with full methods were routed to mixed. A mixed-only full fallback had no explicit requestedFull→selectedMixed diagnostic; onLegacy only named the method.",
+      "repair": "preferMixed preserves existing default/mixed precedence; explicit full chooses an applicable full action/model/generic method. Mixed-only legacy catalogs still return narrowed schemas and independently log legacy_mode_degraded through observeSafely; onLegacy keeps its actual method-name contract.",
+      "compatibility": "No full method is synthesized and no existing mixed-only capability is removed. Method applicability, including a model hint for the model-specific legacy method, follows existing legacy semantics. Current Runtime mixed behavior, selection snapshot and action narrowing remain unchanged."
+    }
+  ],
+  "intentionalViews": [
+    {
+      "id": "ContextWindow-raw-view",
+      "status": "retain",
+      "meaning": "ContextWindow.toMessages explicitly returns the original full history reference, distinct from toProjectedMessages which can collapse older rounds for model input.",
+      "actualConsumers": [
+        "ContextWindowMessageAdapter forwards this raw view",
+        "AgentRuntime capability onBeforeStep receives ctx.messages.toMessages()",
+        "ContextWindow L4 race tests intentionally mutate the raw view during awaited summarization and verify stale output is rejected"
+      ],
+      "reason": "Removing the raw history or silently replacing this documented mutable reference with a clone would change the capability/context contract. Provider projection and ordinary snapshots already have separate ownership/sanitization paths; raw history is not itself a new defect.",
+      "proof": "Controlled raw-view test confirms stable array identity, mutation visibility and unchanged uncollapsed projection."
+    },
+    {
+      "id": "ActiveContext-mutable-plan",
+      "status": "retain",
+      "meaning": "getPlanStepsMutable is the deliberate mutation seam for the owning exploration plan tracker; getPlan/getPlanHistory/getCurrentRoundActions are isolated observation snapshots.",
+      "actualConsumers": [
+        "ExplorationTracker.updatePlanProgress delegates to PlanTracker",
+        "PlanTracker gets mutable steps and marks matched successful read steps done",
+        "Later getPlan and LLM evidence context must see those actual status changes"
+      ],
+      "reason": "Returning copies from this method would break real plan completion. The R06 snapshot fixes correctly excluded this specifically named mutable port.",
+      "proof": "A real ActiveContext successful read→PlanTracker update changes authoritative step status to done; modifying the readonly getPlan snapshot does not undo it."
+    }
+  ],
+  "validation": [
+    {
+      "kind": "frozen-valid-baseline",
+      "command": "PATH=\"$PWD/tmp/npm-cache/_npx/52027bd8fc0022aa/node_modules/.bin:$PATH\" node node_modules/vitest/vitest.mjs run --config tmp/agent-public-review-2026-09-26/compat-baseline-probe.config.ts",
+      "log": "tmp/agent-public-review-2026-09-26/compat-baseline-red.log",
+      "exitCode": 1,
+      "tests": 23,
+      "failed": 18,
+      "passed": 5,
+      "baselineSources": "tmp/agent-public-review-2026-09-26/compat-baseline-source.json",
+      "meaning": "Four exact HEAD sources copied only into ignored tmp so root edits cannot contaminate RED. Shared selection/observer/view dependencies were unchanged for the tested seams."
+    },
+    {
+      "kind": "current-source-green",
+      "command": "PATH=\"$PWD/tmp/npm-cache/_npx/52027bd8fc0022aa/node_modules/.bin:$PATH\" node node_modules/vitest/vitest.mjs run --config tmp/agent-public-review-2026-09-26/compat-probe.config.ts",
+      "log": "tmp/agent-public-review-2026-09-26/compat-probe-green.log",
+      "exitCode": 0,
+      "tests": 23,
+      "passed": 23,
+      "failed": 0,
+      "meaning": "All four repairs plus omitted-key options, zero/positive capacity, mixed precedence/action narrowing, raw history and mutable-plan retained controls pass."
+    }
+  ],
+  "probeCorrection": "The earliest compat-probe-red.log had one it.each row that spread the ID array to a string. It is not used as authoritative RED. The corrected table wraps selection in an object; the frozen baseline rerun and current-source GREEN both use that valid fixture.",
+  "publicBoundary": "No function/class/export is deleted or added. Existing constructors/helper signatures and the15public-export/451binding boundary remain; implementation changes are documented contract repairs, not V1 retirement.",
+  "findingsRemaining": [],
+  "nextStep": "Root owns final complete build/check and commits. Update the old deferred ledger items to resolved using these proofs, retaining raw history/mutable plan as intentional documented seams.",
+  "limits": "No product/test/doc edit, neighbor write, build/fullcheck, real API/key call, branch, commit or controller mutation performed. No claim of current Main exploitation or outage for previously compatibility-only cases.",
+  "evidenceHashes": [
+    {
+      "path": "tmp/agent-public-review-2026-09-26/compat-baseline-source.json",
+      "sha256": "44043b73dee228fad5e81e77599d45b0e6cb7cc0b36774d8876cdb4e0ed18c19"
+    },
+    {
+      "path": "tmp/agent-public-review-2026-09-26/compat-baseline-probe.test.ts",
+      "sha256": "476d7af5091fb9e4fa9a0a311d7c1acbc02b2f951a9b3d293f92b5b55d2138fc"
+    },
+    {
+      "path": "tmp/agent-public-review-2026-09-26/compat-baseline-probe.config.ts",
+      "sha256": "d88684ac3584aa388b348469477678efa92b7481ea06834bed526d6d478d5d48"
+    },
+    {
+      "path": "tmp/agent-public-review-2026-09-26/compat-baseline-red.log",
+      "sha256": "99f47664d434695b1155af14bb449e086120f51c9e124f81264cd05f157e0d9c"
+    },
+    {
+      "path": "tmp/agent-public-review-2026-09-26/compat-probe.test.ts",
+      "sha256": "e048b9e1de07db2452c7b8270eee5ab8b4ccc47c5ebebeeffcea29ab4919ad09"
+    },
+    {
+      "path": "tmp/agent-public-review-2026-09-26/compat-probe.config.ts",
+      "sha256": "6c51514153b8bb809c57e5ae1d192855a475d25ce5167e7578d54e7f613ab7b2"
+    },
+    {
+      "path": "tmp/agent-public-review-2026-09-26/compat-probe-green.log",
+      "sha256": "feda269c467684e02b078397833d87675fa610257a3c24fccdaabe34bed42676"
+    }
+  ]
+}

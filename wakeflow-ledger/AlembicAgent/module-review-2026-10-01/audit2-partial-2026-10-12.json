@@ -1,0 +1,891 @@
+[
+ {
+  "key": "L1-P7",
+  "hash": "46f25bc",
+  "verdict": "sound",
+  "issues": [
+   {
+    "severity": "low",
+    "file": "test/runtime-terminal-safety.test.ts",
+    "claim": "The commit message says the change also fixes terminal misrejecting in-root names that start with '..', but no test covers that visible behavior change, so a regression back to `relative.startsWith('..')` would go unnoticed."
+   },
+   {
+    "severity": "low",
+    "file": "src/shared/projectPath.ts",
+    "claim": "The new error-classification branch turns a root realpath failure into 'path is outside project root'. It keeps the original error only on Error.cause, logs nothing and emits no diagnostic, and every caller drops cause. The comment's promise that cause lets you tell 'out of bounds' apart from 'root cannot be resolved' therefore never reaches the audit trail. The classification itself matches the old behavior (no regression); the gap is the claimed diagnostic."
+   }
+  ],
+  "summary": "Verdict: sound. The root cause in L1-I5 is that the lexical pre-check only knew lexicalRoot while successful results return a realpath; this commit removes it. resolveRootForLexicalRequest now also accepts requests lexically inside realpath(root). The realRoot containment check still alone decides what is allowed, and the pre-check only ever rejects. terminal.resolveTerminalCwd drops its duplicate single-root check and delegates to resolveProjectPath. The implementation matches the tightened dual-root version recommended in L1-shared-decisions.json for L1-P7, not the 'remove the lexical check entirely' wording in the package approach. The old and new path resolution in terminal is equivalent: path.join+resolve versus path.resolve(root, requested), with the default changed from root to '.'.\n\nSecurity: probes confirm that `../` escapes, outside aliases pointing into the project (outer/alias->real), in-root symlinks pointing outside, dangling symlinks, same-prefix sibling directories, and missing outside paths under allowMissing are all still rejected. realRoot being an ancestor of lexicalRoot (root=up->outer) is admitted only for paths genuinely under the real root.\n\nTests: verified by actually running them against 46f25bc^ source. The 6 new positive cases fail on the old code and pass on HEAD, so they are real RED tests. The security cases pass both before and after; they are regression guards and do not restate the implementation. They use real filesystem symlinks and assert behavior.\n\nRules: catch (err: unknown), no `as any`, every throw is an Error, braces, and Chinese comments are all in place. No public export changed; projectPath still exports only resolveProjectPath with the same signature. The other resolveProjectPath callers (MiningJudge, analysisArtifact, submitEvidenceExpansion, code.ts) gain only the matching realpath-acceptance behavior. knowledge/sources and recipeAuthoringGate already reject absolute paths and are unaffected.\n\nRegression: the HEAD snapshot quick check passes (701/701).\n\nTwo low-severity items, neither of which affects correctness:\n(1) The commit message claims a fix for terminal top-level '..'-prefixed directory names. I confirmed by probe that the fix works (HEAD accepts, the parent commit rejects), but no test locks it in.\n(2) The reclassification branch for an unresolvable root keeps its diagnostic only on Error.cause, and every caller uses only message, so it never reaches the audit trail. The comment overstates how useful this is.\n\nResidual (speculation, not a defect): a path that is only partly resolved, such as /var/.../real/src under root=/var/.../link (P1/T4), is still rejected on both HEAD and the parent commit. Requests that use the realpath form of the root (/private/tmp/proj) as projectRoot while the model passes /tmp/proj/... are also still rejected. Both fall in the 'path that is not the realpath and not under the lexical root' category, which the decision deliberately rejects to block alias bypasses. Neither is the 'real location / the function's own returned absolute path' case from the L1-I5 description. If a separately configured SafetyPolicy.fileScope points at a symlinked root, the realpath form will still be rejected by isWithinPathScope (SafetyPolicy.ts:134-141). That is an optional, separate gate outside this package."
+ },
+ {
+  "key": "L6-P10a",
+  "hash": "8cf84c2",
+  "verdict": "defect",
+  "issues": [
+   {
+    "severity": "low",
+    "file": "src/agent/memory/ActiveContext.ts",
+    "claim": "New code in this commit: READ_OMITTED_SUFFIX_RE (lines 74-75) makes the leading \\n optional and does not anchor to the start of a line. A full read whose last source line ends with the literal '... [N lines omitted; use startLine/endLine for more]' is therefore parsed as a maxLines range read. The summary then gives a made-up file total, which is exactly the 'fake line count' this commit says it removes. The handler always writes '\\n... [' (code.ts readSingleFile suffix), so the optional \\n buys nothing."
+   },
+   {
+    "severity": "low",
+    "file": "test/ActiveContext.test.ts",
+    "claim": "The test title says 'never throws from recordToolCall/observe/distill', and package item 4 names a throwing getter as an input that must not throw from recordToolCall. The case where the getter is on status/ok/error is only sent through observe() (line 467), not recordToolCall. recordToolCall still throws for that input, because readToolObservation (toolOutcomes.ts:26) and isToolResultEnvelope read those fields before any compression fallback runs (ActiveContext.ts:827, 832, 837). The fix covers only the compression branch, and the test steps around the path where the throw remains."
+   },
+   {
+    "severity": "low",
+    "file": "src/agent/memory/ActiveContext.ts",
+    "claim": "The graph strategy still falls back to the class template for the graph.overview action. The overview projection has no type/entity wrapper, so the new list handling (lines 214-228) never runs and the summary is '类 ?'. All overview facts are dropped, and so is the 'Project graph is empty or not built yet' message, because the message branch at line 196 requires an entity. The root cause of audit item 3 (anything not recognised is summarised as a class) is fixed for query types only. The fallback is also silent, with no diagnostic."
+   },
+   {
+    "severity": "low",
+    "file": "src/agent/memory/ActiveContext.ts",
+    "claim": "The commit message describes a prior state that never landed and leaves out three of the four fixes. It says summarizeSingleFileRead 'used content.split(\\n).length', but summarizeSingleFileRead did not exist before this commit. It never mentions the zero-hit search projection, graph list summaries, lastResortCompress or #extractLedgerItemsSafely. Anyone reviewing from the message will misjudge what changed."
+   }
+  ],
+  "summary": "Overall: the four issues in this repair package (L6-P10a) are fixed for real on the production paths. Under the real runtimeBridge/ToolRouterAdapter:\n- Single-file code.read summaries now carry the path from the call arguments and a true line count. The full, range, maxLines, outline, head/tail preview, DeltaCache unchanged/delta and Router truncation modes are each labelled correctly.\n- Zero-hit searches and searches whose output budget was used up now produce a match count instead of raw JSON.\n- graph callers/callees/search/impact/hierarchy results are counted and their first items listed. Unresolved entities get their own wording.\n- When compression fails there is now a third layer, lastResortCompress, which does not throw, and ledger extraction is wrapped in a try with a warn.\n\nThe 12 new or rewritten tests all fail on the parent's source (RED confirmed). Their fixtures mostly come from the real bridge. The two hand-written ones carry comments saying they deliberately cover direct-host or template-drift input. The host graph shapes match the main repo's ProjectGraphPorts. The two old tests that were removed were moved into the envelope test file and rewritten with real fixtures, so no coverage was lost.\n\nRule check passed: catch (err: unknown) with guards, no as any, no new throw, braces everywhere, Chinese comments, and warn on the fallback paths. Biome is clean. Scope is confined to the 3 files the package declares, with no change to exports. The pure-HEAD snapshot and the 494 related consumer tests all pass.\n\nRemaining problems, all low severity:\n1. One issue introduced by this commit: the maxLines omission-suffix regex is not anchored to the start of a line. A file whose last line ends with that literal is misread as a range read with a made-up total ('文件共 10 行' for a 3-line file).\n2. recordToolCall still throws for a throwing getter on status/ok/error, and the test sidesteps this by using observe(). Pre-existing.\n3. graph.overview still gives '类 ?' and drops the 'not built yet' message. Pre-existing residual.\n4. The commit message describes a prior state that never existed and leaves out three of the four fixes.\n\nThe verdict is defect because of these provable but low-severity points. There is no medium or high issue.\n\nSuspicions and observations (not counted as defects):\n- A direct-host caller that passes a non-envelope string error (e.g. recordToolCall('code',{action:'read',...},'Cannot read file: ENOENT',false)) is now treated as a successful read: the summary says '文件 src/x.ts (展示 1 行)' and the error text is gone. The old summary was the error text itself. The runtimeBridge's non-envelope results are all objects, so production does not reach this; a probe reproduced it.\n- When a list-type graph query returns an object with no arrays in it, the summary still falls silently into '类 <entity>'. The main repo's host shapes always include the arrays, so production does not hit this.\n- Summary parsing depends on literal templates in code.ts, router.ts and DeltaCache. That coupling is currently guarded by tests that run the real bridge, and the in-flight code.ts changes from another package keep the templates, so those tests still pass."
+ },
+ {
+  "key": "L1-P2",
+  "hash": "9b85765",
+  "verdict": "sound",
+  "issues": [
+   {
+    "severity": "low",
+    "file": "src/tools/runtime/handlers/graph.ts",
+    "claim": "这不是本提交的缺陷，因为 L1-P2 的包描述和决策只点名 terminal 与 code.search。但 L1-I1 标题所说的“工具层把运行/阶段期限一律记为 aborted”只在这两个消费方被消除。graph、knowledge.* 以及 ToolRouterAdapter 与 router 的预调度取消检查，在 runOperation 期限下仍然回执 aborted，与运行层的 runtime_timeout 矛盾。其中 graph 直接采用嵌套 runOperation 的 outcome.status：父期限透传后，这个状态按设计就是 aborted，本提交自己的嵌套用例也锁定了这一点。这些路径不读取 reason。"
+   },
+   {
+    "severity": "low",
+    "file": "test/code-search-deadline.test.ts",
+    "claim": "新的 code.search 期限用例要等 signal 中止后才调用 handler，所以只覆盖 handler 在下一个 pattern 之前的取消检查，断言的文案是 'Search cancelled before the next pattern.'。ripgrep 运行中被期限中止的路径（spawnRg 的 onAbort）没有用真实的 runOperation 期限驱动。这条路径与已覆盖的路径共用 searchAbortStatus，所以实际风险低，只是覆盖面比标题窄。"
+   }
+  ],
+  "summary": "结论：sound。提交 9b85765 修好了 L1-I1 点名的根因。runOperation 的期限分支现在用 DOMException('Operation deadline exceeded','TimeoutError') 中止内层 signal，见 operation.ts:81-85。父取消仍原样透传父 reason。terminal 的 terminalFailureStatus 与 code.search 的 searchAbortStatus 改为共用 isDeadlineAbort。code.search 的所有取消出口都经过 searchAbortStatus：handler 循环、spawn 前检查、ripgrep 运行中的 onAbort。\n\n真实调用链已核对：AgentRuntime.execute、runStageAttempt 与 PipelineStrategy 都经 runOperation 拿到 signal，再经 reactLoop 进入 LoopContext.abortSignal，然后经 runtimeBridge 的 request.abortSignal 和 ToolRouterAdapter 进入 ctx.abortSignal。中途没有不带 reason 的二次 AbortController；AgentRuntime 用的 AbortSignal.any 会保留 reason。所以运行期限和阶段期限都会以 TimeoutError 到达 terminal 与 code.search。\n\n我没能构造出提交后这两个工具仍回执 aborted 的期限输入。宿主或用户取消（AgentRuntime.abort 用的 new Error，以及父 signal 的任意非 TimeoutError 原因）仍回执 aborted。\n\n仓库规则：\n- 没有新的 catch。\n- 没有 as any，没有非 Error 的 throw。\n- 花括号齐全，新逻辑都有简体中文注释。\n- 归类结果写进 terminal_execution_interrupted、terminal_execution_failed、code_search_incomplete 诊断，以及回执的 resultStatus。\n\n测试：\n- RED 成立：父提交上 7 个用例失败。\n- 两个变异都会被抓到：去掉 reason 时 5 个失败；改成全部判为期限时 6 个失败。\n- 端到端用例从 runOperation 真实产生 signal，并带父取消对照。只有 isDeadlineAbort 单测和 message 文案断言带一点复述实现的成分。\n\n范围：改动的文件都在包或决策的授权内。test/code-search-deadline.test.ts 是包 files 外新增的测试，但它对应决策批准的 code.ts 复用。isDeadlineAbort 只通过 #shared/* 内部导入暴露；lint:public-api-boundary 仍是 15 个精确导出，ToolResultStatus 与公开导出不变。\n\nLLM 链没有受影响。包里提到的风险——原始 fetch 以 TimeoutError 拒绝后不被识别为取消——实际不会出现，原因有两个：runOperation 先确定终态，迟到的拒绝不会再被处理；throwIfLlmCancelled 和 #handleAiError 都先看 signal.aborted。createLlmAbortError 会把 TimeoutError 包成 name=AbortError、cause=TimeoutError 的错误。全量 vitest 只有 dist 缺失这一个环境失败。\n\n观察与残余（不算本提交缺陷）：\n1. graph、knowledge.*、adapter 与 router 的预调度取消、runtimeBridge 的预调度取消，在期限下仍回执 aborted，探针已复现。L1-I1 标题里的“一律”只在 terminal 和 code.search 两处被消除；“取消原因单一来源”也只有这两个消费方接入。建议总控另行排包，或并入 L4-P17b 的同类对齐。\n2. 本提交的嵌套用例锁定了一个语义：父期限透传到嵌套 runOperation 时，嵌套的 outcome 仍是 aborted。所以运行期限到达时，阶段层的 attempt.ts 仍按 abort_signal 记录取消原因，运行层记 runtime_timeout，工具层记 timeout。三层终态仍然不完全一致，这超出了本包范围。\n3. 提交说明写“host cancellation still reports aborted”，但宿主传入 AbortSignal.timeout 时会回执 timeout。这是改动前就有的约定，只是措辞不精确。\n4. terminal 期限用例依赖 30ms 真实计时器。理论上在高负载下，executor 启动前期限就可能到达，导致用例挂起；我重复 8 次全部通过，这一点只是推测。\n\n另外，我在 scratchpad 下用 mkdir -p 建了 red/ 和 mut/ 两个目录，审计结束后已删除。如果这两个目录此前已存在且属于其他运行，它们会被一并删掉；仓库本身没有任何写操作。"
+ },
+ {
+  "key": "L3-P6",
+  "hash": "04947c0",
+  "verdict": "sound",
+  "issues": [
+   {
+    "severity": "low",
+    "file": "src/tools/kernel/result.ts",
+    "claim": "规范化路径仍保留 MAX_NESTING_DEPTH=64 深度护栏，会改写合法 JSON：深度超过 64 的数据在规范 structuredContent 中被替换为标记，而 status 仍为 success。注释给出的理由是“过深结构会让 JSON.stringify 自身抛 RangeError”，这在 64 层时并不成立。决策只授权做 JSON 安全化（循环、accessor、toJSON、BigInt、Date、原型），没有提到深度上限。"
+   },
+   {
+    "severity": "low",
+    "file": "src/tools/kernel/result.ts",
+    "claim": "显示投影在对象中途耗尽预算时，countDisplayableKeys 没有排除值为函数的 toJSON 键（这类键本来就会被丢弃，不会显示），所以省略计数偏大 1，标记还会写到键名 'toJSON' 下，在显示结果里凭空多出一个 toJSON 字段。只影响显示，属于文案和计数不准。"
+   },
+   {
+    "severity": "low",
+    "file": "src/tools/runtime/adapter/ToolRouterAdapter.ts",
+    "claim": "残余风险，不算缺陷：取消规范化节点预算后，adapter 对数据放大型输入不再有任何上界。稀疏数组和共享引用 DAG 在规范化时会被完整展开，旧实现的 4096 预算曾顺带挡住这类输入。决策的风险分析只讨论了响应体积，没有涉及放大。"
+   }
+  ],
+  "summary": "结论：sound。L3-C01 的根因已经消除：显示用的 4096 节点预算以前会渗透到规范 structuredContent。ToolRouterAdapter.#toEnvelope 现在改用无节点预算的 normalizeToolResultContent（用同一个 sanitizer，预算设为 Infinity，forbiddenFields 为空），4096 预算只留给 projectToolResultOrdinaryOutput 和 presentToolResult。宿主 /api/v1/ai/agent/tool 直接把信封原样 res.json 返回（Alembic/lib/http/utils/tool-envelope-response.ts），所以 400×10 字段的 review-queue 现在完整返回，status 为 success、degraded 为 false。显示投影在预算耗尽时，整块位置写 '[unavailable: display limit]'，数组末尾追加“N remaining items omitted”，对象在第一个未展示的键上写“N remaining fields omitted”；真实的空 {} / [] 原样保留。我按“已展示部分是原数据前缀，且计数能对上”的标准做了随机模糊测试（800 次投影，444 次截断），没有发现静默变空或静默丢键。\n\nDISPLAY_LIMIT 的误导文案已改成按警告码分别说明；“规范化路径里 DISPLAY_LIMIT 只能来自深度护栏”这一说法经推理成立。实现与决策一致：status 不降级为 partial，不引入 206，不新增 handler 上限，不修改导出的 ToolResultOrdinaryOutputProjectionOptions。\n\n仓库规则：没有新增 catch，没有 as any（只有 keys[index] as string），没有新增 throw，if 都带花括号，有简体中文注释，各降级路径都有 warningCode 或 diagnostics.warnings。\n\n测试：新增的 6 个用例和改写后的 it.each 在 04947c0^ 的代码上全部失败（11 个），提交后全部通过。断言拿输入原值做深度相等比较，并核对前缀与计数，不是照着实现写结论。\n\n范围：默认导出没有经过 `export *` 外泄，四个出口的导出集合前后一致，biome、tsc 和公开 API 边界 lint 都通过。\n\n回归：HEAD 快照上 22 个相关测试文件共 1545 个测试通过。\n\n剩余三条都是低严重度。（1）规范化仍然在 64 层深度处截断合法 JSON，注释里“JSON.stringify 会抛 RangeError”的理由在 64 层时不成立；由于有带内标记和准确的诊断，不构成 L3-C01 复现。（2）显示投影的字段省略计数把 toJSON 函数键算了进去，标记还可能写在 'toJSON' 键名下。（3）去掉预算后，稀疏数组和共享引用 DAG 这类放大型输入失去了上界，极端情况下会让进程 OOM。这是决策带来的后果，建议在决策第 14 问（是否给无上界查询另立 limit 包）时一并考虑。\n\n另外：提交后 HEAD 上 result.ts 又被 7bbd6bd、c5f0406 等后续包大幅改写，本审计只针对 04947c0 本身。"
+ },
+ {
+  "key": "L4-P3",
+  "hash": "581c62c",
+  "verdict": "sound",
+  "issues": [
+   {
+    "severity": "low",
+    "file": "test/tool-availability.test.ts",
+    "claim": "The 'keeps terminal.exec' and 'keeps meta.review' it.each cases go RED on the old code only because the snapshot's representation changed, not because the old code behaved wrongly. Before the commit the snapshot left out the terminal and meta keys entirely. An absent key means 'unrestricted', so the old code also advertised these actions in those cases. The assertions toEqual(['exec']) and toEqual(['tools','plan','review']) re-encode the new materialized key rather than checking behavior. This does not hurt the fix: the behavioral REDs (hide cases, handler cases, prompt cases) are all real."
+   },
+   {
+    "severity": "low",
+    "file": "src/tools/runtime/handlers/meta.ts",
+    "claim": "The meta.review fallback for a missing or recall-less store returns data {count: 0, message}. count:0 is the same value the real 'no submissions in this session' path returns (meta.ts:147). A consumer that reads only data cannot tell the two apart without checking _meta.degraded or the message. So far nothing consumes meta.review's data.count, so this is an observation, not a defect."
+   }
+  ],
+  "summary": "Verdict: sound. I found no evidence that the fix is incomplete, breaks a rule, uses tests that only confirm themselves, or drifts out of scope.\n\n1) Root cause: all three drifts named in I01 are gone.\n- terminal.exec: the snapshot (hasMethod(sandboxExecutor,'exec') || allowUnsandboxedTerminal===true) and the handler (isSandboxExecutor || ===true) now use the same predicate. The 60-combination probe showed full agreement, and an executor without exec no longer surfaces as ok + terminal_execution_failed.\n- meta.review: the snapshot gates on sessionMethod('recall'). The handler degrades with META_REVIEW_STORE_MISSING when there is no store or no recall.\n- knowledge.search: kinds now go through branches(), which adds operation-level entries for recipe/candidate. When the declared kinds are disjoint, the reason is 'supportedKinds does not intersect', which is now distinct from 'searchEngine.search is unavailable'.\nIn the production host's real wiring (a SandboxExecutorBridge class instance plus sessionStoreAvailable:true), terminal and meta stay available. I could not build an input after the commit that still reproduces the original problem.\n\n2) Rules: no new catch blocks, no as any, no throw. All if statements use braces. Non-obvious logic has Simplified Chinese comments. The blocked path, the fallback (degradeReason now tells 'missing_sandbox_executor' apart from 'sandbox_executor_missing_exec') and the meta.review fallback all carry diagnostics. The 'no supportedKinds declared → all kinds available' path in availability.ts has no diagnostic, but it existed before this commit and the commit did not introduce it.\n\n3) Tests: against the pre-commit source, 23 cases go RED, covering the snapshot, the handlers and the system prompt. The handler tests drive ToolRouter.execute for real and use a marker file to prove no process starts. The prompt tests go end to end through AgentRuntime. Two caveats: the 'keeps …' cases go RED only because the snapshot now always includes the terminal/meta keys (low-severity note above), and the registry guard test is a protective test by nature, not a RED.\n\n4) Scope: only the 5 files P03 declares were changed, with no public export changes. The visible changes (hiding terminal.exec/meta.review on hosts without the wiring, and a notice in production prompts that knowledge.search recipe/candidate are unavailable) match the change the decision file recommends. Whether the user actually approved that decision has to be confirmed by the controller.\n\n5) Regression: on the HEAD snapshot, tsc, the lints and both test files pass (83/83). The full suite at 581c62c fails only on entrypoint-effects, because dist/ is missing in this environment.\n\nUnproven concerns: production runs that include knowledge.search will now always carry 2 tool_host_unavailable warnings and the notice 'knowledge.search: the following branches are unavailable: candidate, recipe'. The model might read this as 'do not search for recipes' even though kind=all still returns recipes. That is a prompt-wording risk, not a proven defect. Also, phaseGates.ts:207 hardcodes text that recommends meta.review. That predates this commit and is outside P03."
+ },
+ {
+  "key": "L3-P7",
+  "hash": "c5f0406",
+  "verdict": "defect",
+  "issues": [
+   {
+    "severity": "medium",
+    "file": "src/tools/kernel/result.ts",
+    "claim": "redactPrivateStructuredCarrier（第533-535行）把任何顶层字符串 structuredContent 都当作同一结果的另一份 JSON 载体来解析，再配合“包含”匹配和祖先键拼接（第220行 spanning.includes(token)），真实 terminal 工具的原始 stdout 会被改写。键名只是数据的条目（依赖包名、文件路径、符号名）也会被删掉，输出还会被重新排版。完全不含私有字段的深层 JSON（超过64层）也会被掏空（第583行 opaqueShape 分支）。提交前这些输出原样到达模型。这正是包风险里说的“误删有用数据”，而且与提交自己的注释“值里的 JSON 字符串……终端输出、文件正文……不解析也不改写”相矛盾。"
+   },
+   {
+    "severity": "low",
+    "file": "src/agent/runtime/toolPipeline/runtimeBridge.ts",
+    "claim": "提交信息说“redact the whole envelope before use”，实际只清理 structuredContent 和 text（result.ts 第517-518行）。信封如果没通过严格守卫，又没有字符串 text，projectToolReceipt（toolReceipt.ts 第54行 envelopeText ?? raw）会把整份信封序列化给模型。根上或额外字段里的 threadId、apiKey 仍会进入模型上下文。这是非 adapter 宿主路由的畸形信封，正属于本提交测试自己设定的威胁模型。"
+   },
+   {
+    "severity": "low",
+    "file": "src/tools/kernel/result.ts",
+    "claim": "compileForbiddenFields（第135-138行）把规范化后为空的调用方自定义字段（纯符号、emoji、'__'、'a..b'）直接跳过，不写日志也不产生诊断。这是公开函数 projectToolResultOrdinaryOutput 的回归：提交前这些键按精确键名删除，提交后被保留。违反了“跳过路径必须有日志或诊断”的仓库规则。"
+   },
+   {
+    "severity": "low",
+    "file": "src/tools/kernel/result.ts",
+    "claim": "REPORTABLE_PRIVATE_KEY（第250行）允许 '_' 和 '-'，长度上限32。用下划线或连字符拼进键名的值，会原样写进 redactedFields、诊断和日志。提交声称会屏蔽“把值拼进键名”的写法，这类写法没有覆盖到；AgentInterfaceContract 也声称“只记字段路径，不记字段值”。"
+   },
+   {
+    "severity": "low",
+    "file": "src/agent/runtime/toolPipeline/runtimeBridge.ts",
+    "claim": "redactModelBoundEnvelope（第81-95行）在没有诊断收集器时降级到 runtime.logger。logger 为空或 warn 抛错时，清理改写完全静默，catch 里只有 void err。AgentTaskHandlers 在同样情况下会回退到 Core Logger，两处出口的诊断保证不一致。"
+   },
+   {
+    "severity": "low",
+    "file": "src/tools/kernel/result.ts",
+    "claim": "调用方自定义列表里的 'message'、'success'、'errorCode' 先命中 LEGACY_ROOT_FIELD_TOKENS（第139行），被静默降级为只在根路径匹配；其他自定义名字则改为大小写和分隔符不敏感。决策只授权改变默认 D23 列表的语义，这里同时改了公开函数对自定义列表的语义；测试标题却写着“自定义名字保持自身语义”。"
+   }
+  ],
+  "summary": "结论：主问题已修，但修法本身带来一个能举证的误删回归（medium），另有 5 个小问题（low），判 defect。\n\nL3-C02 的两条根因在主链路上都已消除。runtimeBridge 在 toolRouter.execute 之后、写入 metadata 之前清理整份 structuredContent 和 JSON text，AgentTaskHandlers 在任务使用前做同样的清理。旧信封字段改为只在根路径匹配，嵌套的 error.message 和 memory 结果里的业务 message 都保留。全仓只有这两个 execute 调用点，后续 50 个提交没有改写清理逻辑。\n\n测试不是自证式的。新增和调整的 33 条用例在 c5f0406^ 源码上全部以断言失败（不是导入错误），用例走真实的 ToolRouterAdapter、handler 和 AgentRuntime.reactLoop，并检查下一次模型请求的内容。HEAD 快照回归 203 条全部通过，biome 无问题，kernel/index.ts 的包内转发不在公开出口链上。\n\n1. **medium，误删回归**：秘密字段从“精确键名”扩成了规范化后的“包含匹配”加祖先键拼接，同时任何顶层 JSON 字符串都会被解析改写，两者叠加，误删的范围超出了提交自己记录的取舍：\n   - 真实 terminal 工具执行 cat package.json 时，依赖 express-api-key-auth 被删，整段输出被重新排版；\n   - 不含任何私有字段的深层 JSON 输出被掏空；\n   - 文件路径、类名这类作为键的数据也会被删。\n\n   提交前这些内容原样到达模型。这违背了包风险里“不得误删有用数据”的约束。\n\n2. **low**：\n   - 提交信息说清理“整份信封”，实际只清理 structuredContent 和 text。信封没通过严格守卫时，整份信封会序列化给模型，根上的 threadId 和额外字段里的 apiKey 仍会泄露。\n   - 自定义禁用名规范化后为空时被静默跳过，相对提交前是回归，也违反日志规则。\n   - 用下划线或连字符拼进键名的值会原样写进诊断。\n   - runtimeBridge 在日志器缺失或抛错时静默，没有像 AgentTaskHandlers 那样回退到 Core Logger。\n   - 自定义列表里的 message 等名字被静默改为只在根路径匹配。\n\n猜测，未计入 defect：\n- 嵌套 JSON 字符串值里的秘密、非 JSON 错误文本里的“apiKey: x”仍会透传，这是设计声明的“只看字段名”。\n- 深度护栏改为只拦容器，另外新增了数组子类和 Date 子类的 NORMALIZED 告警，这会让宿主 /agent/tool 的响应在极少数形状下出现 degraded=true。属于 P06 规范化语义的轻微外溢，没有找到生产触发路径。"
+ },
+ {
+  "key": "L4-P5",
+  "hash": "d5d0439",
+  "verdict": "defect",
+  "issues": [
+   {
+    "severity": "medium",
+    "file": "src/tools/runtime/adapter/ToolRouterAdapter.ts",
+    "claim": "根因没有消除，只是换了一条路径仍能复现：evidence.get 和 evidence.search 会把台账里采集的仓库文件原文和终端输出原样返回，但这两个动作不在 UNTRUSTED_SUCCESS_SCOPES 里（d5d0439 第 163-169 行只登记了 terminal、knowledge、code.read、code.search、code.outline）。因此成功结果仍被标成 containsUntrustedText=false，也就是 Agent 自写、可信的内容。这和本提交在 kernel/result.ts 第 300 行写下的语义直接矛盾：只要内容可能含仓库文件或命令输出，就必须为 true。它也违反了提交在 registry.ts 第 18 行自己定的登记规则：凡是返回仓库文件、命令输出或知识库内容的工具或动作都要登记。"
+   },
+   {
+    "severity": "low",
+    "file": "test/tool-runtime-contract.test.ts",
+    "claim": "新测试只覆盖了表里已经登记的 5 个范围，以及 memory.save、meta.tools 这两个可信样例，没有任何守护测试遍历 TOOL_REGISTRY 的全部动作，逐个核对它是否被显式归类。分类完全靠 registry.ts 里的一句同步注释来人工维护，正是这个缺口让 evidence.get 和 evidence.search 漏登记。现有测试也不会因为以后新增返回外部文本的动作而变红。"
+   }
+  ],
+  "summary": "结论：有缺陷。d5d0439 修好了 I03 字面点名的几个工具，但没有消除根因。根因是成功结果的可信度靠一张不完整的静态分类表决定，仓库原文或终端原文仍可能被标成 Agent 自写的可信文本。evidence.get 和 evidence.search 会把台账里采集的 code.read 和 terminal.exec 原文原样返回，Producer 阶段还被明确要求用 evidence.get 取原文，但这两个动作没有登记进 UNTRUSTED_SUCCESS_SCOPES。所以同一段含提示注入的仓库文本，用 code.read 读出时 containsUntrustedText=true，换成 evidence.get 读出时却是 false。这和提交自己在 kernel/result.ts 里定下的语义矛盾，在 d5d0439 快照上能用真实的 EvidenceLedgerStore 稳定复现。\n\n决策文件列举的范围里没有 evidence.*，但 I03 修法写的是“code.read/search/outline、knowledge.* 等返回仓库/用户内容的成功结果”，“等”说明这份列举不封闭；提交自己的注释也要求返回仓库或命令文本的动作必须登记。所以我判为缺陷，严重度与 I03 同为 medium；目前 Agent 和宿主都还没有消费 trust 的地方。\n\n其他检查项基本通过：\n- **测试**：新测试在父提交上 9 个全部失败，确实是 RED。断言是固定期望值，没有复述实现。code.search 和 code.outline 两例 mock 了 handler，只能验证分类表；code.read、knowledge.detail、terminal.exec 走的是真实 handler 加宿主替身。\n- **规则**：没有 as any、没有 catch、没有非 Error 的 throw，花括号齐全，中文注释充分。deriveTrust 不打日志，但它不是降级或回退路径，注释里说明了理由，可以接受。biome 检查通过。\n- **范围**：只改了包里列出的 4 个文件，没有改公开导出名或类型形状，只在 kernel 加了 JSDoc，也遵守了决策中“不新增 ToolAction trust 字段”的要求。适配层错误信封的 containsUntrustedText 从 false 改成 true，属于 I03“失败结果不可信”的范围。\n- **回归**：HEAD 快照的 quick 检查（tsc、lint、tool-runtime-contract 共 218 个用例）全部通过。\n\n还有几条推测，未计为缺陷：\n- graph.query 和 graph.overview 返回从仓库提取的实体名和路径，memory.get_previous_evidence 和 memory.recall 返回模型写下、可能引用原文的发现，这几处标成可信也有争议。\n- code.structure 返回的文件名来自仓库，提交按决策明确把它排除在外。\n- 台账写入前生产环境会注入 redactDeveloperText，evidence.get 的内容其实做过一次清洗，sanitized=false 属于保守低报，不构成问题。"
+ },
+ {
+  "key": "L4-P16",
+  "hash": "7653f8d",
+  "verdict": "defect",
+  "issues": [
+   {
+    "severity": "medium",
+    "file": "src/tools/runtime/handlers/code.ts",
+    "claim": "The fix uses String.prototype.toLowerCase() (HEAD line 2092, 7653f8d line 1439) as its case-insensitive comparison. APFS compares names with full Unicode case folding, so on macOS a path that differs from node_modules only by U+017F (long s, 'ſ') still writes into the real node_modules. The I15 root cause (the comparison does not match the case-insensitive filesystem) is therefore not fully removed. The resolved view does not catch it either, because resolveProjectPath uses the JS realpathSync, which keeps the requested spelling ('node_moduleſ'). realpathSync.native would return 'node_modules'. This is narrow: .git and .env contain no letter with a non-ASCII case fold to ASCII, so only node_modules is affected."
+   },
+   {
+    "severity": "low",
+    "file": "src/tools/runtime/handlers/code.ts",
+    "claim": "Interaction with the later commit 46f25bc, not a defect of 7653f8d at the time it landed. The comment at HEAD line 2129 says 'resolveProjectFilePath 已保证两者都在项目根内', which is no longer true for the requested view. Since 46f25bc, resolveProjectPath accepts an absolute realpath under a symlinked project root. checkProtectedWritePath (HEAD line 2137) computes the requested view relative to the lexical root, so the relative path becomes '../<real-root segments>/...'. If the project's real path contains a .git, node_modules or .env* segment, every ordinary file written by absolute realpath is falsely denied as a protected path."
+   }
+  ],
+  "summary": "结论：defect（中等，范围窄）。7653f8d 已经修好 I15 列出的全部样例：.env.local、子目录 .env、嵌套 node_modules、.GIT/config，以及请求名和 symlink 真实名两个视图下的命中。拒绝发生在新鲜度门、mkdir 和写盘之前，返回 blocked 回执，带 code_write_protected_path 诊断和不含写入内容的 Logger.warn。.env.example 和 .env.sample 按决策放行，registry 描述也已同步。\n\n但根因只消除了一半。I15 的根因是比较方式与 macOS 大小写不敏感文件系统不一致，实现用 toLowerCase() 代替了 APFS 的 Unicode case folding。我在本机 APFS 上实证：路径 'node_moduleſ/...'（U+017F 长 s）会落到真实的 node_modules。原因有两点：toLowerCase 不把 ſ 折叠成 s；resolveProjectPath 用的 JS 版 realpathSync 保留请求拼写，native 版才会规范化。经 ToolRouter 端到端复现：无 deltaCache 时能在 node_modules 新建文件；有 DeltaCache 时先 code.read 再 code.write，能覆盖已有的 node_modules/pkg/index.js。.git 和 .env 的字母没有可被折叠成 ASCII 的非 ASCII 大小写变体，零宽字符、全角点、点 i/无点 i、结尾的点或空格在 APFS 上也都不等价，所以残留只限 node_modules。建议改为按 segment.normalize('NFKC').toLowerCase() 比较，和/或对 resolved 视图使用 realpathSync.native，并补一条 U+017F 用例。\n\n测试：新增 12 条拒绝、symlink、adapter 和 registry 用例在 7653f8d^ 上全部失败，不是自证式测试。用例断言实际落盘结果（ENOENT 或原内容保持），不只是复述实现字符串。7 条放行用例在旧代码上也通过，属于回归护栏。不足之处：没有覆盖 Unicode 大小写折叠。\n\n规则：没有新增 catch、as any 或 throw；花括号齐全，中文注释充分；拒绝路径有日志和诊断。observeSafely(..., () => undefined) 是仓内既有写法，诊断已进入回执。\n\n范围：只改动了 code.ts、registry.ts 和这个测试文件，没有改公开导出。错误文本变化和 resultStatus=blocked 属于包内声明的 visible 行为，仓内没有找到依赖旧错误文本的消费方；宿主 HTTP 直通入口按决策另行跨仓处理，本提交没有越界。\n\n回归：HEAD 快照下 tool-runtime-contract 218/218 通过，另外 8 个涉及 code.write 的测试文件 463/463 通过，tsc 和 quick lints 全部通过。\n\n附带的低级问题来自与后续提交 46f25bc 的叠加，不算本提交缺陷：项目根是 symlink、请求用的是绝对真实路径、且真实根路径中含 .git、node_modules 或 .env* 段时，正常文件会被误拒。HEAD 第 2129 行“两者都在项目根内”的注释已经过时。\n\n以下是推测，未能举证：Windows 上的结尾点或空格剥离（.env.、.git.）、NTFS ADS（.env::$DATA）和 8.3 短名（GIT~1）可能绕过段匹配。注释里声称覆盖了 Windows，但本机无法验证。\n\n审计用的临时快照和探针都在 scratchpad 目录，没有修改仓库，也没有执行任何 git 写操作。"
+ },
+ {
+  "key": "L4-P8",
+  "hash": "876766f",
+  "verdict": "defect",
+  "issues": [
+   {
+    "severity": "medium",
+    "file": "src/tools/runtime/handlers/terminalSafety.ts",
+    "claim": "xargs 解包只检查目标命令的静态 argv，没有考虑 xargs 会把运行时输入项追加到目标命令或替换进 {}。目标是带 -c 的 shell 时，shell 程序实际来自 stdin 或文件，现在却被放行。这和本提交自己声明的“shell 从 stdin/管道读程序时 fail-closed”相矛盾，也和测试里 'echo x | xargs sh' 与 'sh -c \"$(cat payload.txt)\"' 判为 DYNAMIC 的口径不一致；危险性更低的 'xargs sh' 被拦了，危险性更高的 'xargs sh -c' 反而放行。其中带字面载荷的形态在提交前会被正则预检拦下，属于回退。"
+   },
+   {
+    "severity": "medium",
+    "file": "src/tools/runtime/handlers/terminalSafety.ts",
+    "claim": "本提交从正则预检里删掉了任意位置匹配 sudo/su/dd/shutdown/reboot/killall/eval 的规则，改由 token 级命令位置判定。但命令位置和 wrapper 结构里的参数展开（$E、\"$@\"、${E}）被当成字面命令名，而同一位置上的命令替换是 fail-closed 的（第 1006 行与第 1176-1178 行注释写明“未加引号的替换还可能展开成多个词……切分随之改变”，参数展开同理）。于是只要在命令前加一个展开为空的前缀，所有 DENIED_BINS 与 eval 判定都会失效，提交前这类命令是被拦的。同样的前缀也能绕过本包的 RED 用例本身（timeout/nice/xargs/find -exec），不过 rm 这一类在提交前就能这样绕过，不算新回退。"
+   },
+   {
+    "severity": "low",
+    "file": "src/tools/runtime/handlers/terminalSafety.ts",
+    "claim": "决策里接受了“放宽正则预检可能漏拦少数变体”的风险，但实际回退面比“少数变体”更大，而且没有任何测试或提交说明把这些有意放行的形态锁定下来。涉及两类：一是不在 EXEC_WRAPPERS 里的 wrapper，其中包括本机 macOS 自带的 caffeinate/script/arch/sandbox-exec，而本包补的 timeout 在本机并未安装；二是解释器代码里的 sudo/dd。rm 合并旗标的正则因为“解释器代码”这个理由被保留下来，sudo/dd 却没有按同样理由保留，口径不一致。"
+   },
+   {
+    "severity": "low",
+    "file": "src/tools/runtime/handlers/terminalSafety.ts",
+    "claim": "commandWordReadings 对每个 '&>' 都把剩余 token 切片成一条新读法，复杂度是 O(n²)。命令长度没有上限，一条很长的命令可以同步阻塞事件循环数秒。"
+   },
+   {
+    "severity": "low",
+    "file": "src/tools/runtime/handlers/terminalSafety.ts",
+    "claim": "fail-closed 分支的诊断日志不一致：unparseable、注释读法、stdin 程序、'&>' 双读法、wrapper 查询与规格外选项这几处会调用 logSafetyDecision；nesting-limit、wrapper-ambiguous、dynamic-command、rm-dynamic-args、find 动态表达式、env -S 无法拆分这几处只返回 block，不打日志；'timeout 5'、'-s' 缺值这类无目标命令或缺值的跳过路径也不打日志。返回的 rule/reason 会进入工具结果，勉强算作诊断事件，所以只记为低。"
+   },
+   {
+    "severity": "low",
+    "file": "src/tools/runtime/handlers/terminalSafety.ts",
+    "claim": "本包决策只问了“更多 wrapper 被拦、取证命令不再误拦”，没有提到所有 heredoc 一律 fail-closed，这是一项额外的可见行为变化。它是把 sudo 判定下沉到 token 级之后为防回退而必须做的，方向上说得通，但属于决策外的可见变化。另外，与 I31 同类的 rm -rf 引号内误拦仍然存在。"
+   }
+  ],
+  "summary": "结论：defect。提交 876766f 确实修掉了 I31 列出的全部 RED 用例：timeout/nice/time/xargs/find -exec/反引号/timeout bash -c 都会被拦，'rg -n sudo src'、'git log --grep su'、'ls dd' 不再误拦。新测试在 876766f^ 的源码上有 245 个失败，不是自证式测试；HEAD 快照 503 个测试全部通过。仓库规则方面（catch、as any、throw、花括号、中文注释）没有发现违规；公开导出名没有变化，被删除的 rule id 在仓库内外都没有消费方。\n但根因只消除了一部分，有两处可以举证的缺陷：\n（1）xargs 解包没有建模“运行时输入项会追加到目标命令或替换进 {}”这一语义。'echo \"sudo reboot\" | xargs -I{} sh -c {}'、'printf … | xargs -0 bash -c'、'xargs -0 -a payload.txt sh -c' 都会被放行，并且会真正到达 sandbox executor。这和提交自己声明的“stdin 喂给 shell 时 fail-closed”以及测试里 'echo x | xargs sh' 判为 DYNAMIC 的口径相矛盾；其中带字面载荷的形态在提交前是被正则拦下的。\n（2）删掉任意位置的 sudo/su/dd/eval 正则后，token 级判定把命令位置上的参数展开（$E、\"$@\"、${E}）当成字面命令名；而同一位置的命令替换是 fail-closed 的，两者口径不一致。结果是一个空展开前缀就能让全部 DENIED_BINS 与 eval 判定失效，'$E sudo reboot'、'\"$@\" eval ls' 提交前被拦、现在放行。同样的前缀也能绕过本包新补的 wrapper 与 find -exec 检查。\n另有几项低级别问题：\n- 决策接受的“少数变体漏拦”实际包括 macOS 自带的 caffeinate/script/arch/sandbox-exec 等 wrapper，以及 python/awk/perl/node 解释器代码里的 sudo/dd，都由提交前的拦截变为放行。头部注释登记了这些盲区，但没有任何测试锁定这些有意放行的形态。\n- '&>' 双读法是 O(n²)，168KB 的命令约 7.7 秒。\n- 部分 fail-closed 与跳过分支没有日志。\n- heredoc 一律被拒，是决策之外的可见变化。\n范围方面，heredoc、注释双读法、'&>'、fd 前缀、stdin 喂 shell、ANSI-C 解码、g 前缀别名等扩展，基本都是 sudo 下沉到 token 级后为防回退所必需的，我判断不构成范围漂移。共享词法器顺带把双引号内反斜杠改成了 POSIX 语义，影响到 allowlist 解析，但差分没有发现绕过，属于更准确的行为。\n推测（未举证）：brace 展开（'{sudo,reboot}'、'timeout 5 {rm,-r,-f,build}'）、zsh 的 =cmd 与 glob 限定符等，在新旧两版都能绕过，属于既有盲区，不算本提交引入的问题。工作树里另有其他包对 terminalSafety.ts 的在途改动，我没有评估，也没有算在本提交头上。"
+ },
+ {
+  "key": "L8-P15",
+  "hash": "730be28",
+  "verdict": "sound",
+  "issues": [
+   {
+    "severity": "low",
+    "file": "src/agent/tasks/AgentTaskHandlers.ts",
+    "claim": "The commit message says a cancelled AI call in check_and_submit or guard_full_scan now throws AGENT_TASK_ABORTED. That only happens when the provider itself throws. Nothing checks context.signal.aborted before the AI call, and TaskAiProvider.opts is an untyped Record<string, unknown> that does not require providers to honor abortSignal. With a signal that is already aborted and a provider that ignores the option, the LLM call still runs and the task returns a result that looks complete."
+   },
+   {
+    "severity": "low",
+    "file": "src/agent/tasks/AgentTaskHandlers.ts",
+    "claim": "The commit splits the AI-call catch into abort and non-abort cases. The abort branch logs. The non-abort branch still degrades silently ('/* optional AI verdict */' and '/* AI suggestions are optional */'), with no log or diagnostic. The repo rule requires a log or diagnostic on every fallback, degradation or error-classification path. This silent degradation existed before the commit, but the commit edited these catch blocks and left it in place."
+   },
+   {
+    "severity": "low",
+    "file": "test/agent-surface-floor.test.ts",
+    "claim": "Some new cases mix forwarding assertions with self-confirming ones. The evolution, strict-plan, translation and relation cases fake an 'aborted' status with a mocked agentService.run, so 'surfaces aborted as failure' and 'without repairing' only restate existing behavior for non-success results. Only the execution forwarding assertions in those cases actually test this commit. The real AgentService preflight abort path is covered only by the module-mining and runPlanAgent cases."
+   }
+  ],
+  "summary": "结论：sound。L8-C01 在 Agent 侧的根因是 7 个 run helper 和 TaskContext 没有入口能把取消或期限信号写进 execution，这个提交确实把它消除了。新增的内部 buildSystemTaskRunInput（src/agent/runs/systemTaskRunInput.ts）把 abortSignal、shouldAbort、timeoutMs 去掉 undefined 后，合并进各 helper 已有的 budgetOverride 或 toolChoiceOverride。不传信号时，返回对象的键、键顺序和 execution 内容都与旧版逐项一致：模块挖掘无 budget 时仍是 {}，relation、evolution、scan、translation 仍然没有 execution 键。runModuleMining、runEvolutionAudit、runRelationDiscovery、runScanAgentTask、runPlanAgent、runStrictPlanAgent（含修复重试）、runTranslationJson 全部覆盖。TaskContext.signal 透传给了 taskDiscoverAllRelations 和两处 AI 直调。\n\n消费链核实：AgentService 对非 fan-out 的 run 做开工前检查。fan-out 时 coordinator 在每个 child 派发前检查，并把父 execution 原样交给 child，child 的 AgentService 和 AgentRuntime 继续消费这些信号。\n\n复现尝试：在 HEAD 上传入信号后，5 个模块在第 1 个 child 运行期间取消，只启动 1 个 child，父结果为 aborted。只有宿主不传信号时，才会出现原探针那样 5 个 child 全部启动。这属于已明确延后的跨仓宿主接线（runDaemonJob、/translate），不在本提交范围。\n\n测试：在 730be28^ 的源码上运行新测试，16 个新用例全部失败；不传信号的回归锁在旧代码上通过，符合设计。包要求的 RED 用例 (a)(b)(c) 和五个 helper 的透传断言都在，plan-agent-run.test.ts 原有的断言没有改动。HEAD 快照上 tsc、8 项 quick lint 和 5 个相关测试文件（209 个测试）全部通过，biome 无问题。\n\n范围：改动的文件与包的文件清单完全一致，没有新增公开导出名，签名冻结表只记录名称和种类，不受影响。tasks 中新增的“取消即抛错并记 AGENT_TASK_ABORTED”分支只在传入 signal 时生效，是透传 abortSignal 之后避免被旧的 catch {} 吞掉的必要配套，不算越界。\n\n规则：新代码使用 catch (err: unknown)，没有 as any，只抛 Error 实例，有花括号和中文注释，取消分支有日志。\n\n低严重度问题三条：\n1. tasks 的 AI 调用前没有检查 signal.aborted。取消依赖 provider 自己响应一个没有类型约束的 abortSignal 选项。仓库里的 AiProvider 会响应，所以只影响宿主注入的其他实现。\n2. tasks 里的非取消降级分支仍然是静默的，这是旧问题，归 L8-P16 处理。\n3. 部分新用例用 mock 直接返回 aborted，“失败上抛”这部分是复述旧行为，真正有效的只是透传断言。\n\n推测性风险，不计为缺陷：\n- execution.timeoutMs 在 AgentRuntime 中替换 profile 的期限，而不是取两者较小值，fan-out 时又是每个 child 各自的期限（P2 探针已证实）。宿主接线时如果把它当作整个 job 的上限传入，plan、translation、relation 这类 120s 到 420s 的 profile 期限可能被放宽。JSDoc 只写了“每个 child 的期限”，没有写“替换 profile 期限”，回填或宿主派发时应说明。\n- 回填必须写明“Agent 侧可取消，生产尚未接线”（决策要求）。本次审计无法检查回填措辞。"
+ },
+ {
+  "key": "L4-P38",
+  "hash": "118c063",
+  "verdict": "sound",
+  "issues": [
+   {
+    "severity": "medium",
+    "file": "../Alembic/lib/tools/ToolContextFactory.ts",
+    "claim": "这不是本提交的缺陷，而是关单风险：在系统层面，I47 的根因还没消除。118c063 只是 Agent 侧的一半，即让 intent 到达执行端口；宿主仍然不读 opts.intent，Evolution 的 npm test、vitest、node 依旧在可写项目目录 profile 下运行，并拿到完整的 process.env（含 provider API key）。不能凭这个提交关闭 P38 或 I47。"
+   },
+   {
+    "severity": "low",
+    "file": "src/tools/kernel/registry.ts",
+    "claim": "mergeTerminalIntents 用 Object.entries 读取声明，只能看到对象自身的可枚举字段。intent 若是带原型 getter 的类实例、继承来的字段或 Map，限制会被静默丢掉：返回的 intent 为 undefined，ignored 为空，因此不打 warn 也不写诊断。这与第 309 行注释“非对象、数组、未知字段或类型外取值一律丢弃……并通过 ignored 返回”不符，也违反仓库“每个跳过路径都有日志或诊断”的规则。当前 Evolution 用的是普通字面量，所以生产不受影响；等宿主开始读取 intent 后，JS 接线的能力会悄悄失去只读声明。"
+   },
+   {
+    "severity": "low",
+    "file": "test/tool-runtime-comment-facts.test.ts",
+    "claim": "新增的“事实核对二、三”只是在复述实现。它们用正则匹配源码形状（如 /mergeTerminalIntents\\(declarations\\)/、/\\.\\.\\.\\(intent \\? \\{ intent \\} : \\{\\}\\)/），还用字符串比对另一个测试文件里的断言文本。这类断言证明不了行为，重构时容易误报。好在真正的行为覆盖在 test/tool-pipeline-terminal-intent.test.ts 里，它用真实的 createToolPipeline、不带 capability 的 ToolRouterAdapter、ToolRouter 和 terminal handler 构造，所以这一条只算测试质量问题。"
+   }
+  ],
+  "summary": "结论：在 Agent 仓有权做的范围内，提交 118c063 成立，但它只完成了 P38 的 Agent 侧一半，不能据此关闭 I47 或 P38。\n\n1）根因。I47 根因中属于 Agent 的部分已真正消除。生产宿主构造 ToolRouterAdapter 时不带 capability，所以 intent 只存在于 loopCtx.capabilities 上。现在 runtimeBridge 只为 terminal 调用把它投影到 request.runtime.terminalIntent，adapter 再把 runtime 并入 ctx，terminal handler 合并两个来源后作为 sandboxExecutor.exec 的 opts.intent 交给宿主。我核对过：terminal 的唯一生产入口是 executeRuntimeToolCall；工具名没有别名，parseToolCall 用 hasOwn 查表；AgentRuntime 的 caps 是 RuntimeCapability 实例，Evolution 的 commandAllowlist getter 可以读到。我没能构造出“生产链路上 Evolution 的 intent 到不了执行器”的输入。合并规则只能追加限制，模型参数无法注入或放宽 intent，每次返回新对象，宿主改动不会回写能力常量。但在系统层面，宿主 SandboxExecutorBridge 仍固定使用 project-write，并全量透传 process.env，intent 实际没有生效；台账里 L4-P38 也还是“待填”。这一半要由总控派发给宿主窗口，宿主侧的 RED 测试也还没有。I46 已由 1295398 和 81b6ab8 另行处理，不属于本提交。\n\n2）规则。catch 都写成 (err: unknown)，没有 as any，没有抛非 Error，花括号齐全，简体中文注释充分。丢弃取值时 runtimeBridge 同时写诊断和 logger，handler 写 Logger.warn；plain exec 和宿主降级两条路径会带 terminal_intent_not_enforced。只找到一个可举证的小问题：mergeTerminalIntents 对继承字段、getter 类实例和 Map 形态的 intent 会静默丢弃，不进 ignored 也不打日志，与它自己的注释不符。目前生产不受影响，属于低严重度的加固项。\n\n3）测试。在 118c063^ 的源码上运行新测试，17 条失败，新增的行为用例在旧实现上全部变红，说明测试在提交前确实会失败。tool-pipeline-terminal-intent.test.ts 按生产形态组装（真实 pipeline、不带 capability 的 adapter、真实 router 和 handler，只把执行器换成 mock），不是自证式测试。comment-facts 里的源码正则和跨文件文本断言属于复述实现，但只是辅助守卫，不构成问题。\n\n4）范围。mergeTerminalIntents 不在公开出口链上：tools/index.ts 与 tools/runtime/index.ts 都没有转发它，运行时导出名和种类不变，签名快照也不需要改。ToolRuntimeCallContext 新增可选字段 terminalIntent，符合 plan-2026-10-09.md 第 128 行对 L4-P38 新增可选字段的批准。改动 runtimeBridge、terminal.ts、context.ts 是贯通生产链路所必需的，没有越出本包。\n\n5）回归。在 HEAD 快照中，本提交触及的测试全部通过，tsc、quick lints、biome 均干净。相关回归集里 agent-lifecycle 有一条用例在并行负载下偶发失败，单独重跑通过，它测的是 meta 工具的观察者，与本提交无关。\n\n推测，未举证：宿主采纳 intent 之前，沙箱内执行时 Agent 不发任何“intent 未生效”的运行期信号，只有代码注释说明现状；如果希望运行期也可见，可以考虑让宿主在 diagnostics 里回报是否应用了 intent。\n\n透明说明：我在 session scratchpad 里为 RED 和探针新建过 pre/ 与 head/ 两个临时目录，创建前和结束后都执行了 rm -rf。若这两个同名目录原本属于其他代理，已被清除。仓库文件和 git 状态都没有被修改。"
+ },
+ {
+  "key": "L1-P9",
+  "hash": "1295398",
+  "verdict": "sound",
+  "issues": [
+   {
+    "severity": "low",
+    "file": "src/agent/service/AgentRuntimeBuilder.ts",
+    "claim": "宿主传入空串 soulPath 时，builder 在这里静默归一化为 null，没有自己的诊断。下游 Conversation 只记一条 info 级 source=default exists=false，因此“宿主传了空串”（比如环境变量没设）与“宿主没接线”在日志里分不开，而且只是 info 级。仓库规则要求降级日志能看出触发条件，这一点没有完全做到。不过该语义在注释中写明是有意的（空串与未传等价，沿用历史 `opts.soulPath ||` 行为），所以只算低严重度观察，不算 defect。"
+   }
+  ],
+  "summary": "结论：sound。没找到能举证的 defect。\n\n一、根因\nL1-I4 中 Agent 能解决的那半根因已经消除：packageAssets 删掉了加载期求值的 PACKAGE_ROOT，Conversation 改为构造时惰性调用 findAlembicPackageRoot，失败时用 catch (err: unknown) 捕获，记一条 warn（含 source=default、packageRoot=unresolved、错误类别和原因），然后按缺失处理。\n我隐藏 Agent 自己的 package.json 后，tools/runtime 桶、包根 index 都能导入，chat runtime 也能构建，原问题复现不出来。旧代码在同样条件下会在 Conversation.ts:8 → packageAssets.ts:62 抛错，RED 已实测确认。\n方案 A 的 Agent 侧部分已落地：AgentRuntimeBuilder 新增可选字段 soulPath，空串归一为 null，经 #getCapabilityOpts 透传；仓内唯一的 builder 构造路径都能把它送到 Conversation。该字段在 plan-2026-10-09.md:128 记为已批准，加入它不算越界。\n\n二、范围\n- 删除 PACKAGE_ROOT 是根治所必需的：只要模块顶层的常量还在，导入 findAlembicPackageRoot 就会触发求值。它不在 exports 中，也不在签名冻结清单里，仓内已无残留引用。\n- 签名快照只锁导出名和种类，不需要更新。\n- package.json 未改，符合方案 A。\n\n三、规则\n- 新增代码使用 catch (err: unknown) 加类型守卫，没有 as any，没有新增 throw，都有花括号，有中文注释。\n- 包根不可定位的降级记 warn，空路径 return 前也注明了已有诊断。\n- biome 检查通过。\n- 唯一的低严重度观察见 issues：builder 把空串静默归一化，下游只记 info source=default，分不出宿主传了空串。\n\n四、测试\n- 新测试中 4 条在旧代码上确实失败：导入链、透传、option 缺失、结构断言。\n- 默认回落那条在旧代码上也通过，属于特征测试。\n- `'PACKAGE_ROOT' in packageAssets` 偏结构性复述，不过导入测试已经独立覆盖“加载期不得求包根”的行为，二者合起来不算自证。\n\n五、回归\n两轮 HEAD 快照检查（tsc、quick lints、共 12 个相关测试文件 411 个测试）全部通过。\n\n六、未举证、只作提示的推测与遗留\n1. 生产中人格段缺失的症状在宿主 ../Alembic 接线前依旧存在：AgentModule.ts:115 还没传 soulPath，cross-repo-dispatch.md 的哈希也还是“待填”。这是包里声明的跨仓依赖，不是本提交的缺陷，但 L1-I4 不能算整体关闭。\n2. AgentRuntime.ts:2586 的 #resolveCapabilities 在流水线阶段按名字新建 capability 时不传 opts。如果宿主自定义某个阶段使用 'conversation'，而顶层预设没有它，那么阶段里新建的 Conversation 拿不到 soulPath（projectBriefing 同样拿不到）。这是本提交之前就有的问题，仓内预设没有触发路径。\n3. 默认路径现在每次 build() 都会重新向上查找包根，并重复记一条 info，可以考虑做缓存，开销很小。\n4. describeErrorKind 在 Conversation.ts 和 packageAssets.ts 里各有一份相同实现。\n5. soulPath 如果是相对路径，会按 process.cwd() 解析；契约注释没写明必须是绝对路径，宿主接线时需要注意。\n\n相关文件：\n- <workspace>/AlembicAgent/src/shared/packageAssets.ts\n- <workspace>/AlembicAgent/src/tools/runtime/toolsets/Conversation.ts\n- <workspace>/AlembicAgent/src/agent/service/AgentRuntimeBuilder.ts\n- <workspace>/AlembicAgent/test/conversation-soul-resolution.test.ts\n- <workspace>/AlembicAgent/test/package-assets.test.ts"
+ },
+ {
+  "key": "L2-P3",
+  "hash": "0667c2f",
+  "verdict": "sound",
+  "issues": [
+   {
+    "severity": "low",
+    "file": "src/ai/AiFactory.ts",
+    "claim": "createProvider 的 auto 未配置分支里，warn 没有像 strictProviderId 那样做本地兜底。Logger 抛错时，API_KEY_MISSING 会被替换成日志自身的错误，code 随之丢失。本提交在 unknown_provider 路径上明确保证过“日志失败不能改变错误归类”，这里没有做到，同一提交内前后不一致。"
+   },
+   {
+    "severity": "low",
+    "file": "src/ai/AiFactory.ts",
+    "claim": "env=auto 时，不传 provider 但显式传了 apiKey，createProvider 仍会抛 API_KEY_MISSING，错误文案是“API Key 未配置”，与调用方实际传了 key 的事实相反。env 未设置时，同一调用会返回 GoogleGeminiProvider 并使用这把 key。所以注释里“auto 等于未指定”的说法在这条路径上不成立。已知宿主调用总是显式传 provider，触达面很小。提交前这条路径抛的是 Unknown AI provider，不算回归。"
+   }
+  ],
+  "summary": "结论：sound。L2-I10 的根因已经消除，没有找到能证明修复无效、测试自证或越界的证据。只发现两处低严重度的一致性缺口，不足以判为 defect。\n\n1）根因：\n- createProvider() 在 env=auto 时改走 detectProvider，有 key 时返回发现到的 provider，没有 key 时抛 code=API_KEY_MISSING。\n- embedProviderOptions 遇到 'auto'（含大小写和首尾空白）返回 null，并记 debug 日志 embed_provider_auto_ignored。\n- 未知身份统一经 strictProviderId 处理：先记 [ai-config] unknown_provider，带 source=config|env 和 var=，值截断并去掉控制字符；再抛 code=LLM_INVALID_REQUEST，消息文本保留 'Unknown AI provider: ...'。\n- 两个宿主入口都覆盖到了：AiModule 用的 autoDetectProvider，以及 Gateway 的 'provider:model' 前缀解析。\n- 探针验证了换行注入会被替换成 '?'、__proto__/hasOwnProperty 不会误命中、显式 provider 在 env=auto 时仍然优先。我没能构造出提交后仍复现“auto 被当成未知身份”或“未知身份无 code、无诊断”的 env 输入。\n\n2）仓库规则：\n- catch (err: unknown) 符合要求；没有 as any；只抛 Error 实例；花括号齐全；有中文注释。\n- configuration.ts 的 import 仍在 layer-contract 白名单内；quick lint 与 biome 均通过。\n- 每条分支都有日志。唯一例外是 AiFactory 的 auto 未配置分支，其 warn 没有本地兜底，见 issue 1。\n\n3）测试：\n- 在 0667c2f^ 源码上，3 条新用例全部失败，失败原因正是包里要求的三个 RED 锚点。\n- detectProvider 改为标注 source=env 后有专门断言，提交前的实现会记成 source=config，所以这条断言能区分新旧实现。\n- 日志文案断言不可避免地与实现字符串一致，但用例还有独立的行为断言，不属于只复述实现：provider 实例类型、错误 code、在 Gateway 上 rejects、日志失败时 code 仍保持不变。\n- 包里要求同步检查的 'unknown:model' 消息断言（约 143-145 行）仍然通过。\n\n4）范围：\n- 只改了包里列出的 3 个文件；导出名和签名没有变化；strictProviderId 与 providerLogValue 是模块私有函数。\n- detectProvider 改成 configuredProvider(undefined, env)，返回结果与原来相同。\n\n5）回归：HEAD 快照下 6 个相关测试文件 185/185 通过；在 0667c2f 快照上同样全部通过。\n\n以下属于推测或决策范围内的观察，不计为缺陷：\n- 显式传 provider:'auto' 仍会被当作未知身份拒绝（source=config）。这是已批准决策“configuredProvider 保持严格”的结果。宿主 /ai/config 路由会把请求体里的 provider 原样传入，SetupService 也会写入 'auto'；如果 UI 允许选 'auto'，宿主仍会遇到这个拒绝。这条属于跨仓评估，不在本包内。\n- 日志只写前 16 个字符，但对凭据样式的值仍会泄露 sk-proj- 之后约 8 个字符。错误消息本身仍携带完整原值，宿主 /config 路由会把 message 回给 HTTP 客户端，因此日志侧的截断保护在宿主侧会被抵消。保留消息文本是决策明确要求的。\n- env 未设置时 createProvider() 仍默认用 google、不做自动发现，与 env=auto 的行为不同；运行时 manifest 把 ALEMBIC_AI_PROVIDER 的默认值写成 'auto'。这是旧有语义，不在本包内。\n- 另有两处抛 'Unknown AI provider' 的位置仍然没有 code：configuration.ts:52 的 providerConfig 是防御性分支；LLMGateway.ts:549 的 #createTransport 以 modelDef.provider 为输入。它们不在 L2-I10 的根因路径上，后者可能由其他 registry 相关包处理。"
+ },
+ {
+  "key": "L2-P6",
+  "hash": "b8336f5",
+  "verdict": "sound",
+  "issues": [
+   {
+    "severity": "low",
+    "file": "src/ai/AiFactory.ts",
+    "claim": "删掉无条件的 `status === 408` 排除后，“408 不触发 provider fallback”不再无条件成立：status=408 同时带本地输入错误码（LLM_INVALID_REQUEST / API_KEY_MISSING）、正文含 blocked/forbidden 时，isGeoOrProviderError 从 false 变成 true，会切换厂商。这和提交说明里的“408 still does not trigger provider fallback”以及第 108 行注释对不上，也没有 AiFactory 用例覆盖这个组合。"
+   },
+   {
+    "severity": "low",
+    "file": "src/ai/shared/reliability.ts",
+    "claim": "熔断计数分支的注释还写着“客户端错误 (4xx 非 429) 不触发熔断”。本提交之后 408 也会计入熔断，这条注释和 errorClassify 里新的单一口径矛盾。提交声称暂时故障只在一处定义，但这条过期注释没有一起改；reliability.ts 不在包的 files 列表里，所以这只是注释漂移，不算越界。"
+   }
+  ],
+  "summary": "结论：sound。L2-I25 的根因是 errorClassify 不把 408 当暂时故障，而 AiFactory 又单列 408 不做 fallback，结果 408 既不重试也不降级。这个根因已经消除：classifyLlmError 对 408 给出 isRetryable=true 和 isServerError=true，本地输入错误码仍然优先；AiFactory 改成复用 isRetryable 来排除。探针确认真实链路是通的：SDK APICallError(408) 经 normalizeSdkError → createLlmHttpError 后保留 status=408，ReliabilityController 会按 maxRetries 重试，耗尽后计入熔断。仓内没有第二处按状态码判断重试或 fallback 的逻辑。\n\n测试不是自证式的：3 个核心新用例（分类，以及重试成功和重试耗尽两个 ReliabilityController 用例）在 b8336f5^ 上实测失败，提交后通过。控制器用例断言的是可观察行为（调用次数、熔断状态、终态日志里的 reason/status/counted），不是照抄实现。\n\n规则检查：本提交没有新增 catch、as any、throw，花括号齐全，中文注释说明了 408 的来源和不 fallback 的理由。重试和终态路径沿用 reliability 已有的 info/warn 日志，fallback 排除沿用 AiFactory 已有的 debug 日志。\n\n范围：只改了包里列出的 3 个文件，没有改导出名或导出种类。决策文件推荐的就是“视为暂时故障”，本提交与之一致。\n\nHEAD 快照回归（tsc + quick lints + 3 个测试文件）全部通过。\n\n两处低严重度问题：\n1. 删掉无条件的 408 特判后，“408 + 本地输入错误码 + blocked/forbidden 正文”会触发 fallback，与提交说明不符。仓内没有生产者会构造这种组合。\n2. reliability.ts:473 的注释仍写“4xx 非 429 不熔断”，已经过期。\n\n不构成缺陷、只记录的观察：\n- @ai-sdk 的 APICallError.isRetryable 对 409 也是 true，errorClassify 仍判 409 不可重试，所以三方口径对 409 依旧不一致。但 retryableNetwork 只在没有 status 时才用，对运行时没有影响，而且 409 不在本 issue 范围内。\n- Claude provider 默认 maxRetries=0，所以 Claude 上的 408 仍然不重试（只计入熔断）。这是本提交之前就有的配置策略，不属于本包。\n- docs/llm-adapters.md:40 列举“不因 blocked 文案切换厂商”的状态时没有写 408，文档列举不完整，但不构成矛盾。"
+ },
+ {
+  "key": "L2-P4",
+  "hash": "14be60c",
+  "verdict": "sound",
+  "issues": [
+   {
+    "severity": "low",
+    "file": "src/ai/configuration.ts",
+    "claim": "The ALEMBIC_EMBED_API_KEY environment variable is still not normalized the new way. A whitespace-only value is passed to resolveConnection as an explicit config key, so it counts as an explicit disable and does not fall through to the provider key. An empty value does inherit the provider key, so the two empty-looking inputs behave differently. The error then names ALEMBIC_OPENAI_API_KEY, which is already set, and the diagnostic is labeled source=config."
+   },
+   {
+    "severity": "low",
+    "file": "test/ai-configuration.test.ts",
+    "claim": "The third test's comment says an explicit empty string does not produce a trim diagnostic, but the test only checks logs.length>0 and that every log reads explicit_disabled. It never counts the logs, so an implementation that also logged for '' would still pass. The commit message says logger exceptions are swallowed, and no test covers that."
+   },
+   {
+    "severity": "low",
+    "file": "src/ai/configuration.ts",
+    "claim": "For Ollama, an explicit whitespace-only apiKey used to send the request and now throws API_KEY_MISSING. This follows the package's own rule that an explicit key trimmed to empty is an explicit disable, but the package's risk notes do not mention this case."
+   }
+  ],
+  "summary": "Conclusion: sound. Commit 14be60c fixes the root cause of L2-I11 on the resolveConnection path. All request paths (the Provider facades via resolveProviderSettings, LLMGateway's explicit and deferred providers, and the Transport's second resolveConnection call) now use the same trim-then-check rule that detectProvider, availableFallbacks and aiConfigInfo use. A whitespace-only env key falls through to '' and requireApiKey throws API_KEY_MISSING without sending a request. Padded keys are trimmed. An explicit ''/'   ' stays an explicit disable and does not pull the env key back in. I checked that values discovery treats as empty (NBSP, BOM, \\n, \\r\\n) now also resolve to '' on the request path. A zero-width space (​) is not stripped by either side, so the two remain consistent.\n\nRepository rules: catch (err: unknown) and void err come with a Chinese comment, as in the existing strictProviderId. There is no as any, no new throw, and every if has braces. All three branches (trimmed, missing, explicit_disabled) emit a debug diagnostic with no key value or length. Swallowing a logger exception produces no diagnostic of its own, which matches existing practice in the same file.\n\nTests: on the 14be60c^ code all 3 new tests fail, so they are genuinely RED. The assertions check observable behavior (API_KEY_MISSING, fetch never called, the Authorization header value, and that the log contains no key value), not a restatement of the implementation.\n\nScope: only configuration.ts and its test file change. normalizeApiKey is module-private, and public exports and signatures are unchanged. The trimming of explicit keys is covered by the package approach and the decision recommendation.\n\nResidual risks (low; none is a defect in this package):\n(1) ALEMBIC_EMBED_API_KEY is not trimmed at configuration.ts:405 in embedProviderOptions. A whitespace-only value is treated as an explicit disable and does not inherit the provider key. The error names a variable that is already set, and the diagnostic is labeled source=config. Before the fix this produced a 401. Fixing it falls outside the approved scope of 'only change resolveConnection', so it could be a follow-up item.\n(2) The test comment says an explicit '' produces no diagnostic, but no log-count assertion enforces that. Swallowing logger exceptions has no test either; my probe confirmed the behavior is correct.\n(3) Ollama with an explicit '  ' used to make the request and now gets API_KEY_MISSING. This is consistent with the package rule, but the risk notes do not mention it.\n\nRegressions: at HEAD the touched test passes 66/66. Across 11 AI-related test files, 432/433 pass. The one failure is entrypoint-effects, which fails only because the snapshot has no dist (an environmental cause) and is unrelated to this commit."
+ },
+ {
+  "key": "L2-P8",
+  "hash": "af18e03",
+  "verdict": "sound",
+  "issues": [
+   {
+    "severity": "low",
+    "file": "src/ai/AiProvider.ts",
+    "claim": "在 facade（AiProvider 及其子类）上，非法的 maxRetries/circuitThreshold 要到第一次请求时才被拒绝，构造时不会报错；而非法 maxConcurrency 在构造时就会被拒绝。也就是说，同一个 facade 对不同配置项的报错时机不一致。这符合决策写的“交给控制器统一校验”，提交里的注释（第 73-75 行）也写明了，因此不算缺陷，只是可观察到的行为差异。"
+   },
+   {
+    "severity": "low",
+    "file": "src/ai/shared/reliability.ts",
+    "claim": "公开配置类型的文档注释没有跟着这次“可见行为变更”更新。ReliabilityOptions.maxRetries/circuitThreshold、GatewayConfig.maxRetries/circuitThreshold（经 ./ai 子路径公开）的注释都只写了默认值，没有说明“必须是安全整数，否则抛 LLM_INVALID_REQUEST”。只有 run() 的 @param 写了这条约束。"
+   }
+  ],
+  "summary": "结论：sound。我没能找到这个提交没修好问题、违反仓库规则或越出范围的可举证情况。\n\n1）根因：L2-I05 的四个症状都被消除了。提交前，原始 U06-F1 探针能复现全部 4 条：maxRetries=1.5 时真实 503 被换成 \\\"unexpected retry exhaustion\\\"；maxRetries=NaN 时 fn 一次都不执行；circuitThreshold=NaN 时熔断永不打开；0 时首次失败即熔断。提交后这 4 条都在构造 ReliabilityController 时抛 LLM_INVALID_REQUEST。run() 的 retries/baseDelay 入参也同样校验，校验位置在 try 之前、取槽之前，所以不会计入熔断，也不会占半开探活许可。只要 retries 是合法整数，循环要么 return 要么 throw，\\\"unexpected retry exhaustion\\\" 不再可达。AiProvider 的 `|| 5` 改成了 `?? 5`，Gateway 是唯一构造控制器的地方，两条路径对同一个值的处理现在一致。我试着构造仍能复现的输入：字符串 '3'、null、NaN、±Infinity、负数、小数在两个入口都会被拒绝；MAX_SAFE_INTEGER 是显式合法值，会被接受，退避封顶 60s。LLM_INVALID_REQUEST 被 errorClassify 归为本地输入错误：不重试、不计熔断，AiFactory 也不会因此切换到 fallback provider，所以坏配置不会被别的 provider 悄悄兜住。\n\n2）规则：没有新增 catch，没有 as any，抛出的都是 Error 实例（Object.assign(new Error) 的写法与 concurrency.ts 一致），if 都带花括号，有简体中文注释。每条拒绝路径先写一条 warn，只含字段名和来源、不含原值；有 onLog 时走 onLog，没有才落到 Core Logger，不会重复写。日志本身失败时由 observeSafely 兜住，错误码不变。两处封顶（重试退避、429 自适应冷却）都有日志。base=0 的短路只是防止 0×Infinity 得到 NaN 的数值保护，结果和不短路时等价，没写日志我不算违规。\n\n3）测试：提交前源码加上新测试，21 个新用例全部失败。提交后的 tsc、biome、lint 都干净。facade 路径的断言单独拿出来也会失败；把 AiProvider 改回 `||` 也会被测试抓到，所以不是自证式测试。日志断言里写死了诊断字符串，这是在固定对外的诊断格式，可以接受。不足之处：随机抖动被 mock 成 0，抖动叠加在上限之上这一点没测；base=0 时 attempt≥1024 的 NaN 保护也没测（实际上很难测到）。\n\n4）范围：只改了包里列出的 4 个文件，没有新增或改名导出，public-api-boundary 和 core-import-boundary 都通过。60s 上限和 429 冷却封顶都在 approach 和决策推荐的范围内。默认参数（base 2000、maxRetries 3）下退避最多 8s/12s，碰不到上限，所以默认行为没变。\n\n5）回归：HEAD 快照下，本提交触及的 2 个测试文件 119/119 通过，扩大到 13 个 AI 相关测试文件 600/600 通过。\n\n两条 low 级观察（不算缺陷）：facade 对非法 maxRetries/circuitThreshold 要到首次请求才拒绝，而 maxConcurrency 是构造时就拒绝；公开配置类型的文档注释没有补上新的约束。另外推测（未举证为缺陷）：maxRetries 传数字字符串的调用方过去靠隐式转换能正常工作，现在会被拒绝；相邻仓库只读扫描没有发现这样的调用方。"
+ },
+ {
+  "key": "L2-P10",
+  "hash": "ecaa150",
+  "verdict": "sound",
+  "issues": [
+   {
+    "severity": "low",
+    "file": "src/ai/transport/DeepSeekTransport.ts",
+    "claim": "The commit message says 'DeepSeek embed classify malformed 2xx payloads as LLM_INVALID_RESPONSE with diagnostics', but only the case where data.data is not an array is classified. Other malformed 2xx payloads still throw a plain Error with no code and no diagnostic: a count mismatch (line 229), an invalid item or vector (line 245), and a dimension mismatch (line 250). This matches the package's approved fix ('data.data 非数组'), so it overstates the scope rather than leaving the root cause in place. classifyLlmError treats these plain Errors the same as LLM_INVALID_RESPONSE (isServerError=true, isRetryable=false), so only the code label and the diagnostic differ."
+   },
+   {
+    "severity": "low",
+    "file": "src/ai/transport/sdkErrors.ts",
+    "claim": "When normalizeSdkError receives a non-Error value, it wraps it as new Error('LLM adapter failed', {cause}) at line 115 and logs nothing. This code predates the commit and is not one of the three branches the package defined, but the repo rule requires a diagnostic on every error-classification or compatibility-translation path. The new test only covers an Error being passed through unchanged and does not cover wrapping a non-Error."
+   }
+  ],
+  "summary": "Conclusion: sound. Every rootCause item in L2-I13 and L2-I15 was actually removed, and I could not build an input that brings the original problem back.\n\n(1) HTML bodies, empty bodies, null/array bodies and non-array data.data in the compat POST and DeepSeek embed path no longer throw SyntaxError/TypeError and so are no longer treated as programmer errors. They now become code=LLM_INVALID_RESPONSE with a content-type/reason diagnostic. Neither the message nor the log contains the body or the URL. A stream failure while reading the body is still classified as a network error, because the change parses only after res.text() completes.\n(2) All three non-HTTP branches in sdkErrors now log sdk_error_normalized. They record only class names, argument, functionality, field/entity and status, all compressed to single tokens. The raw cause is not attached.\n(3) A hash exception in sdkContinuation is now reported separately as projection_hash_failed error=<name>, warns only once, and still rejects the replay.\n(4) closeProxyDispatcher failures log at debug level with only the class name, and observeSafely guards the onFailure callback.\n\nRule check: catch (err: unknown) is used everywhere, there is no as any, every throw is an Error, braces are present, Chinese comments are present, and each new classification branch has a diagnostic.\n\nTests: 17 of the 21 new cases fail on ecaa150^, so they are genuine RED tests. The other 4 are explicitly guard tests. The real-path tests (DeepSeek fetch through to the SDK 2xx branch, and the gateway not retrying) are not just restating the implementation.\n\nScope: no new public exports and no rename. config/layer-contract.json is outside the package's file list, but it only adds the import edges sdkErrors needs (@alembic/core/logging, shared/observers), matching its peers, and the lint passes. Regression: the HEAD snapshot quick run passes with 124/124, and 199 neighbouring AI tests pass at the commit.\n\nObservations I could not turn into defects:\n- LLMTransport is a public abstract class, and its protected post now rejects JSON arrays and non-objects. That is consistent with the declared return type Record, and no subclass exists in the workspace, so the effect is probably nil.\n- 2xx bad bodies now count towards the circuit breaker. The ReliabilityController is shared per provider by chat and embed, so a compat embedding endpoint that keeps returning 200 HTML could open DeepSeek's breaker for chat as well. The package declared this risk ('会计入熔断，与 SDK 路径一致').\n- The embedding_data_missing warn in DeepSeek embed is not wrapped in observeSafely. If Logger itself throws, that error would replace the business error. This is inconsistent with the protection used in sdkErrors and LLMTransport, but the trigger is unlikely.\n- Out of scope: in the probe, a Google SDK 2xx response with candidates:[] returns empty text as a success. That is not part of this package; Gemini returns empty candidates when a prompt is blocked, so it needs separate review.\n\nThe two low issues listed are an overstated commit message and a pre-existing silent branch. Neither is a regression from this commit."
+ },
+ {
+  "key": "L2-P11",
+  "hash": "46afdfd",
+  "verdict": "sound",
+  "issues": [
+   {
+    "severity": "low",
+    "file": "src/ai/transport/LLMTransport.ts",
+    "claim": "根因描述里点名的配置是 HTTPS_PROXY+NO_PROXY=localhost。只配这一项时，直接经 Gateway 或 Transport 使用 Ollama 默认端点仍走代理：registry 默认 baseUrl 是 http://127.0.0.1:11434/v1，而 localhost 按 undici 语义不匹配 127.0.0.1。RED 用例 1 用的是 NO_PROXY=localhost,127.0.0.1，所以这个残留不会暴露。这与已批准的 undici 字面匹配语义一致，生产 facade 路径（OllamaProvider 默认 localhost）已修好，所以不算实现缺陷，只是根因场景没有被完整覆盖。"
+   },
+   {
+    "severity": "low",
+    "file": "src/ai/transport/LLMTransport.ts",
+    "claim": "决策要求“按 undici EnvHttpProxyAgent 语义”，实现有两处主动放宽：列表中任一项为 `*` 即全部直连，裸 IPv6（如 ::1）补方括号后可以命中。代码注释第 207-208 行写明了这两点，但 commit message 只写“undici semantics”，没有提。另外 `localhost,*` 这种放宽没有测试锁定。行为只会放宽不会收紧，属于轻微的语义偏移，不算越界。"
+   }
+  ],
+  "summary": "没有找到能证明提交 46afdfd 没修好问题的证据，结论 sound。\n\n根因方面：修复前 fetchWithProxy 只要 proxyUrl 非空就注入 ProxyAgent。修复后先按 NO_PROXY/no_proxy 做目标 host/port 判断，命中则直连且不借用 ProxyAgent。代码搜索确认 Claude、DeepSeek、Google、OpenAI/Ollama 四个 Transport 的 SDK fetch 和 post 都走这一个入口，没有旁路。provider 专属变量取 direct 时返回空串，并短路通用代理变量。\n\n与 undici 7.29.1 EnvHttpProxyAgent 做了 25 组对比，只在注释已声明的两处放宽上不同：列表中任一项为 `*`，以及裸 IPv6。\n\nL2-I03 字面写的场景（只配 NO_PROXY=localhost）在生产 facade 路径已修好，因为默认端点是 localhost。但直接用 Gateway 或 Transport 时，默认端点是 127.0.0.1，这种情况仍走代理。这符合已批准的 undici 字面语义，因此只记为 low。RED 用例用 localhost,127.0.0.1 也恰好没暴露这一点。\n\n规则方面：\n- 新增的 catch 是 catch (err: unknown)，配合 void err 并有注释说明不透传 URL。\n- 没有 as any，没有新增 throw，花括号齐全，biome 通过。\n- 中文注释覆盖了匹配语义、超集差异、隐私边界和保留代理的原因。\n- 直连（通配、命中）、未命中、目标无法解析、provider_direct 都有 debug 诊断，只记录 provider、host、来源变量名，不记录代理 URL 或路径。\n- 未配置 NO_PROXY 时静默返回，这是原有路径，注释已说明。\n\n测试方面：9 条新用例在 46afdfd^ 上全部失败，在 HEAD 快照上 24/24 通过。用例走真实 SDK 到 fetchWithProxy 的链路，断言的是 dispatcher 是否存在以及 ProxyAgent 缓存状态，不是复述实现。\n\n一点观察，不构成缺陷：旧实现把 'direct' 当代理 URL 时，ProxyAgent 构造会抛 TypeError，随后回落为直连并打 warn。所以用例 4 里 dispatcher 为空的断言本身区分不了新旧实现，真正起区分作用的是缓存键、provider_direct 日志和 resolveProxyUrl 返回空串这几条断言。\n\n范围方面：只改了包内声明的两个文件。新增的都是模块私有函数，公开导出和 protected 签名都没变。现有用例只是在 PROXY_ENV_KEYS 里加了需要清空的环境变量，没有削弱任何断言。\n\n推测（未举证）：如果进程设置了 Node 24 的 NODE_USE_ENV_PROXY=1，全局 fetch 会自带环境代理，provider_direct 和命中 NO_PROXY 的直连请求可能被全局 dispatcher 重新带上 HTTPS_PROXY。不过这和修复前不配置代理时的直连路径一样，属于既有行为，不在本包范围内。"
+ },
+ {
+  "key": "L2-P12",
+  "hash": "9ef73a6",
+  "verdict": "sound",
+  "issues": [
+   {
+    "severity": "low",
+    "file": "test/native-provider-sdk.test.ts",
+    "claim": "The DeepSeek test (line 1145) is named as if it guards against inferring output from reasoning details, but it never exercises the `context.protocol === 'google'` guard (sdkProtocol.ts:277). If the guard is deleted, every new test still passes. The guard is effectively redundant: no non-Google SDK produces a `thoughtsTokenCount` raw field. So this does not affect current correctness. The test's real value is the usage_unreported log assertion, and the test name overclaims."
+   }
+  ],
+  "summary": "Conclusion: sound. Commit 9ef73a6 eliminates the L2-I04 root cause on the Google path. Before the fix, toTokenUsage returned null whenever candidatesTokenCount was missing, the gateway never fired onUsage, and the null return was not logged.\n\nHow the fix works: under protocol=google, when promptTokenCount and thoughtsTokenCount are numbers and candidatesTokenCount is missing (or null), visible output counts as 0, outputTokens comes from the SDK's outputTokens.total (= candidates + thoughts), and a usage_candidates_missing warning is logged. Both null short-circuits now log usage_unreported with field states only; raw values are not logged.\n\nI tried to make the original problem reappear after the fix and could not. Every realistic thinking-exhausted shape now produces usage: parts:[], content with only a role and no parts, no content at all, and responses carrying toolUse or cache counts. Both chat and chatWithTools reach _onTokenUsage. totalTokens matches the raw totalTokenCount.\n\nThe new tests are not self-proving. On the pre-commit code, 4 of the 5 fail; the remaining one is a guard for an explicit 0. The fixtures are raw HTTP JSON passed through the real @ai-sdk/google parser and LLMGateway, not stubs of the implementation.\n\nRule check:\n- No catch, as any or throw was added.\n- if blocks use braces.\n- Both the source and the test have Simplified Chinese comments explaining proto3 zero-value elision and why missing thoughts still returns null.\n- The fallback (missing candidates treated as 0) and both short-circuits all log warnings.\n- Biome and tsc pass.\n\nScope: only the two files named by the package changed. The new helper usageFieldState is not exported. The toTokenUsage signature and the export surface are unchanged. Adding logs to the short-circuits for other protocols falls within the package's 'add logs to missing-usage short-circuits' item, so this is not scope drift.\n\nUnconfirmed observations, not defects:\n(1) When there is no thoughtsTokenCount (a non-thinking model with an empty response, or a safety block), the prompt tokens may still be billed, but the call stays null. The decision document explicitly chose to keep this case null, so it is a design choice.\n(2) usage_unreported is logged at warn level. Providers that routinely return no usage (some OpenAI-compatible local services) will log one warning per call. This follows the repository rule that every short-circuit must leave a diagnostic, so I am not treating it as a defect.\n(3) The fix still rests on a mock fixture. Its claim that Gemini omits candidatesTokenCount was never confirmed against a real sample. The decision document accepted this.\n\nThe only finding is a low-severity test-quality issue: the protocol guard is not covered by any test, and the DeepSeek test's name overclaims what it checks."
+ },
+ {
+  "key": "L2-P13",
+  "hash": "b6e4d40",
+  "verdict": "sound",
+  "issues": [
+   {
+    "severity": "low",
+    "file": "test/transport-protocols.test.ts",
+    "claim": "The \"keeps caller tools untouched when json+schema is combined with tool declarations\" case only uses claude-sonnet-4-6, a model the SDK already supports natively. Under auto mode it never falls back to the json tool. So if ClaudeTransport stops setting structuredOutputMode, this case cannot catch the regression for json+schema plus caller tools on a model that does fall back. It only fails when the mode is forced to jsonTool. This is not a defect in the commit: the second it.each row (claude-sonnet-4-20250514) already catches the same root regression. It is a gap in what the combined-tools path covers on its own."
+   }
+  ],
+  "summary": "Conclusion: sound. The rootCause of L2-I40 was \"no regression tests for ClaudeTransport structured output or error normalization\". Commit b6e4d40 adds 6 mock-fetch tests and fully covers the three guards the package asked for:\n(1) json+schema goes out as Anthropic native output_config.format (type=json_schema) with no json tool and no tool_choice. The package explicitly allowed matching the field names actually used by @ai-sdk/anthropic 4.0.58 (output_config.format instead of top-level output_format); I checked the SDK source and the fields match.\n(2) 429 + retry-after:2 normalizes to {status:429, retryAfterMs:2000, code:'LLM_API_ERROR'}, and 503 has no retryAfterMs. The message is exactly \"claude API request failed (HTTP n)\", does not leak the response body or the URL, and only one fetch is made.\n(3) A pre-aborted signal throws AbortError, is not turned into LLM_API_ERROR, and makes no fetch.\nThe source is unchanged from b6e4d40^, so the new tests naturally pass on pre-commit code too (behaviorChange=none is a guard-only package). To check they are not self-confirming, I ran 9 mutations in a scratch copy covering: removing providerOptions, mode=auto, mode=jsonTool, skipping normalizeSdkError, ignoring retry-after, leaking the SDK message, turning abort into LLM_API_ERROR, the network-code branch, and dropping the pre-abort short-circuit. Every one was caught by at least one new test. The key one is the second row, claude-sonnet-4-20250514: it matches /claude-sonnet-4(?:-|@)/ in the SDK capability table, which has supportsStructuredOutput=false, so it catches a fallback to the SDK default auto mode. That shows the assertions are tied to observable wire-format behavior and do not just restate the implementation.\n\nRepo rules:\n- Error handling: the new code uses catch((err: unknown) => err), has no as any (only narrow Record/object casts), throws nothing, uses braces throughout, and its comments are Simplified Chinese explaining the boundaries.\n- Logging/diagnostics: the change is tests only, so it adds no new fallback paths.\n- Static checks: biome and tsc are clean on the new block.\n\nScope: only the single test file listed in the package changed. No public exports or behavior changed.\n\nRegression: at HEAD, snapshot quick passes and all 48 tests in this file pass.\n\nLow-severity gap only: the \"caller tools + json+schema\" case uses only claude-sonnet-4-6 (SDK-native), so on its own it cannot catch the providerOptions-removal regression for a fallback model. The first case's downgrade-model row already covers it, so this is not a defect.\n\nSpeculative observations, not counted as issues:\n- The 503 fixture body uses error.type 'rate_limit_error', which is not realistic but does not affect the assertions.\n- The Claude path's timeout, retry-after-ms and HTTP-date retry-after branches, and normalizeSdkError's 2xx validation-failure and request_rejected branches, are not covered here. None of these is required by L2-P13. If more coverage is wanted, that needs a separate authorization."
+ },
+ {
+  "key": "L2-P14",
+  "hash": "ce59d5b",
+  "verdict": "sound",
+  "issues": [
+   {
+    "severity": "low",
+    "file": "src/ai/transport/DeepSeekTransport.ts",
+    "claim": "When at least one call is translated, any other dropped invoke is still discarded without a warning, so this partial case stays silent. Two kinds are affected: an invoke outside the declaration block (the 块外 invoke that L2-I09 lists as a drop category) and an invoke with no closing tag or with an attribute before name. Also, the comment at line 57 of the ce59d5b version ('全部转译成功、没有任何丢弃') is not true in this case."
+   },
+   {
+    "severity": "low",
+    "file": "test/llm-input-correctness.test.ts",
+    "claim": "The inline-backtick-mention correctness fix from L2-I09 (optional item (4), 'inline mention + valid block should yield 1 call') was not done. The new test instead locks in the current wrong result (functionCalls === null) and only checks that a warning is emitted."
+   }
+  ],
+  "summary": "Conclusion: sound. The commit fixes what L2-P14 asked for, the tests really are RED on the old code, and there is no rule violation or scope drift. Two low-severity residual items remain, both outside the package spec.\n\n1) Root causes:\n- L2-I09: whenever the text contains '<function_calls' and nothing is translated, a compatibility_text_tool_calls_dropped warning now fires. It covers unknown names, unclosed blocks, nested blocks, fenced examples (no_declared_block) and blocks without a parsable invoke (no_parsable_invoke), plus a translated count and finishReason. Probes confirmed it never logs argument bodies, and names are JSON-escaped (a newline in a name prints as \\\\n). The original issue's main scenario, XML text passing through as the final answer with no diagnostic, no longer reproduces for '<function_calls' text.\n- L2-I16: cloneWithoutToolCalls now deletes continuation. replaySdkContinuation returns before reaching any warning when continuation is absent, so the continuation_filtered warning on transcribed messages is gone. The transcription warning now reports droppedContinuations=N.\n- L2-I17: forceToolFree is removed with no remaining references. It was never exported from the package.\n\n2) Rules: no new catch, as any or throw; braces are complete; the Chinese comments are adequate; biome passes on the touched files.\n\n3) Tests: on the old code all 13 new tests fail and the 2 'no warning' guard tests pass, so the tests are not self-confirming. They assert the log fields and finishReason=length that come out of the real DeepSeekTransport → SDK → mock fetch chain, not just restated implementation details. One weak spot: the continuation test fixture uses connection 'fixture-connection', so on old code it triggers identity_mismatch rather than the real misattribution (tool_projection_changed / projection_binding_changed). It still shows the continuation never reaches replay.\n\n4) Scope: inspectDeepSeekTextToolCalls and the two diagnostic interfaces are exported at module level only. They are not added to package.json exports or the ai barrel, and the HEAD quick lint:public-api-boundary passes. The DeepSeekTransport public signature is unchanged. Existing 'declaration boundary' tests are unchanged apart from deepSeekReply gaining a finishReason parameter that defaults to 'stop'.\n\n5) Regression: HEAD quick snapshot PASS (33/33). The ce59d5b snapshot passes all 316 tests in the 8 DeepSeek/provider-related test files.\n\nResidual items (in issues): (a) the partial-translation case still drops out-of-block or malformed invokes silently, and the comment saying nothing was dropped is inaccurate there; (b) the inline-mention correctness fix is deferred, and the test locks in the current null result.\n\nNot verifiable here (no defect claimed): if real DeepSeek output uses the DSML-prefixed form ('<｜DSML｜function_calls>') or uppercase tags, neither the bridge nor the diagnostic catches it, because both depend on the literal substring '<function_calls'. Also, an ordinary final answer that merely mentions `<function_calls>` inline now raises an unclosed_block warning every time. That is log noise only and does not change behavior."
+ },
+ {
+  "key": "L2-P15",
+  "hash": "78a48d0",
+  "verdict": "sound",
+  "issues": [
+   {
+    "severity": "low",
+    "file": "src/ai/deepseekToolCallCompat.ts",
+    "claim": "注释把随机段说成绝对不会重复（\"进程重启或多实例时也不会重复\"），但 8 位十六进制只有 32 bit，跨大量响应时会按生日界碰撞。一次运行内的碰撞概率可以忽略，所以这不影响 L2-I20 的修复。问题只在注释的措辞不准确。"
+   }
+  ],
+  "summary": "结论：sound。提交 78a48d0 消除了 L2-I20 的根因。旧代码用 calls.length+1 生成 id，每个响应都从 _1 重新计数，一次运行的多个轮次因此会产生相同的 callId。现在每个响应在通过入口守卫后生成一段 8 位随机十六进制段，本响应内的调用共用这一段，再按顺序编号，id 形如 前缀+段+_n。前缀仍然来自 TEXT_COMPAT_CALL_ID_PREFIX，所以 isTextCompatToolCallId 的判定不变。全仓只有 DeepSeekTransport.chatWithTools 一个调用点，每个响应只调用一次 inspect，sdkProtocol 原样透传 toolCallId，下游的 processEvents、EvidenceCapture、PcvNodeEvidenceRecorder（对完整 callId 做 shortHash）和 attempt.ts 的 sameObservation 都直接使用完整 id，唯一性能传到这些地方。我没有构造出在一次运行内仍会复现重复 id 的输入：多声明块、中间丢弃未知工具名、不进入兼容桥这几种情况都试过。src 里没有别的 call id 合成点，相邻仓库也没有引用 call_deepseek_compat。\n\n仓库规则：没有新增 catch、as any 或 throw，花括号齐全，有简体中文注释。本提交没有引入 fallback、降级或跳过路径，原有的 compatibility_text_tool_calls 告警仍然保留。\n\n测试：新增的两条用例和改成模式断言的四条，在 78a48d0^ 的源码上都会失败（6 failed），失败信息正是原问题。断言检查的是“跨响应不同、轮内共用一段且有序、仍被识别为兼容来源”这几条行为契约，不是复述实现细节。用例有 2^-32 量级的随机失败可能，可以忽略。\n\n范围：只改了 deepseekToolCallCompat.ts 的 id 生成和三个测试文件，与已批准的推荐一致：随机后缀，不给 Transport 加序号参数，ai-provider.test.ts 第 678 行保留。公开签名和导出都没有变。\n\n回归：HEAD 快照下 tsc、8 项 quick lint 和 4 个测试文件（162 条）全部通过。\n\n只作为推测记录、不算缺陷的两点：\n1. 第 136-139 行的注释说“不会重复”，但 32 bit 随机段在大约 20 万个响应的规模上实测出现了 4 次碰撞。如果台账以后跨运行汇总 callId，可以考虑加长随机段，或者把注释改成“概率上唯一”。\n2. compatibility_text_tool_calls 告警日志没有带上本响应的随机段。运维如果想把这条日志对到台账里的 callId，只能靠时间顺序，可以考虑在日志里加上这一段。"
+ },
+ {
+  "key": "L2-P16",
+  "hash": "2c7073e",
+  "verdict": "sound",
+  "issues": [
+   {
+    "severity": "low",
+    "file": "src/ai/guard/ParameterGuard.ts",
+    "claim": "The new comment explaining why reasoningEffort is checked is wrong for built-in models. Before this commit, a non-string or blank reasoningEffort did not go to the vendor as an error. It was recorded in filtered and replaced with the model's default effort. The commit turns that silent replacement into a hard LLM_INVALID_REQUEST. The package (L2-P16 approach) explicitly asks for this throw, so it is not scope drift. But the code comment, the matching test comment, and the package's risk note ('只有原本非法的输入更早失败') describe the old behaviour incorrectly."
+   }
+  ],
+  "summary": "I could not reproduce the original problem after this commit. Both root causes are actually fixed, the tests are not self-proving, and the commit stays inside the package. The verdict is sound, with one low-severity issue: an inaccurate comment.\n\n**1) Root causes**\n\nL2-I06: the gateway's #reportClampedParams compares the requested value with ParameterGuard's output. The probe confirms the logs on the real production path (AiProvider → _getGateway → chatWithTools):\n- OllamaProvider.chatWithStructuredOutput with the default 32768 on registered llama3 logs max_tokens_clamped requested=32768 effective=4096 dynamic=false at info.\n- An unregistered model with a provider prefix, and a bare unregistered model where the provider is guessed, both log one dynamic_model_def warning (only once for the same id) plus an info line with dynamic=true on every call.\n- A model a host adds with register() is correctly reported as dynamic=false.\n- On the parent commit, all of these cases produce no log at all.\n\nCore Logger's default level is info, so the info line is visible by default. The clamp itself and the meaning of filtered are unchanged: the existing test 'clamps allowed params and filters unsupported model params' still passes. topP/topK cannot be reached through the gateway, and the code comment says so. No sibling repo calls ParameterGuard or resolveOrCreate directly.\n\nL2-I22: an object, a number or a blank string in toolChoice/reasoningEffort is now rejected with LLM_INVALID_REQUEST before the transport is called. The test uses maxRetries=2 and asserts that neither the transport nor fetch was called. An unsupported toolChoice is still filtered rather than rejected.\n\n**2) Repository rules**\n- No new catch blocks; no `as any`.\n- invalidParam returns an Error instance; all branches use braces; the non-obvious logic has Chinese comments.\n- The dynamic-definition fallback now logs a warning. If the logger itself fails, observeSafely swallows the error silently, the same way the gateway's own #log does.\n\n**3) Tests**\n\nAll 9 new cases fail on the parent source and pass at 2c7073e. The assertions check what is sent on the wire (max_tokens 4096/8192, temperature 2) and the log text the package defines as its output, so they do not simply restate the implementation.\n\nOne fragility: the 'warns once' test in LLMGateway.test.ts depends on the process-wide ModelRegistry singleton not having seen claude-sonnet-4-5-20250929 earlier in that file. At HEAD the id is used only there.\n\n**4) Scope**\n- The commit only touches the 5 files the package lists.\n- invalidNumericParam was a private function; renaming it changes no export. GuardedParams is unchanged, and the rest is private fields or private return types.\n- lint:public-api-boundary and core-import-boundary pass.\n- The only behaviour change is the one the package authorised: invalid-type strings now throw. As the issue above shows, for reasoningEffort on built-in models this replaces the old silent default substitution, not a vendor error, so the in-code reasoning is wrong.\n\n**5) Regression**\n- The HEAD snapshot of the two touched test files passes 78/78.\n- Across 18 AI-related test files, the only failure is entrypoint-effects, which fails because the quick snapshot has no dist/ build. It is environmental and not caused by this commit.\n- Later commits rewrote ModelRegistry, and the dynamic_model_def warning is still in place.\n\n**Observations, not defects**\n- A padded toolChoice such as ' auto ' still passes through unchanged and is sent to the vendor as a tool name. The package only asked to reject blank values.\n- max_tokens_clamped is not deduplicated: every structured-output call on a 4096/8192 model writes one info line. The package did not ask for deduplication.\n\n**Shared scratchpad collision**\n\nSeveral agents share this scratchpad. My first command deleted and recreated `scratchpad/red` and `scratchpad/green` with rm -rf and overwrote `scratchpad/probe.test.ts`, which may have destroyed another agent's files. Another process later overwrote `red` with a different commit, so the parent-vs-commit probe comparison there got mixed up. I redid every comparison in the uniquely named directory p16audit.aduWHl and removed my zz-probe files from red and green. No files in the repository were changed."
+ },
+ {
+  "key": "L2-P18",
+  "hash": "971c904",
+  "verdict": "defect",
+  "issues": [
+   {
+    "severity": "medium",
+    "file": "src/ai/transport/sdkProtocol.ts",
+    "claim": "For every round this commit touches (knowledge submit compacted, or calls truncated), the continuation is dropped, so the message no longer records which provider/model/connection produced it. toSdkPrompt then takes the `!continuation` branch and replays that DeepSeek reasoningContent to any DeepSeek connection or model. The parent commit did not do this. The new comment at sdkProtocol.ts:218-221 says cross-connection and cross-model reasoning is still never replayed. That is false for these rounds. The guard test 'binds DeepSeek reasoning replay to its producing connection' still passes only because it builds a message whose continuation is intact. It never covers a message this commit has rewritten."
+   },
+   {
+    "severity": "low",
+    "file": "test/native-provider-sdk.test.ts",
+    "claim": "RED anchor (3) says the Gemini scenario must not produce repeated warns, and the decision record says the warning noise disappears. For Gemini 3 models it does not. The compacted round is now sent without a signature, so on every follow-up request @ai-sdk/google injects skip_thought_signature_validator and emits warning type=other. sdkResponse turns that into a Logger.warn on every request. The new Gemini test uses this same Gemini 3 model but only checks for `continuation_filtered`, so it passes while a per-request warn is still logged. Per request, warns dropped from 2 (continuation_filtered + warning=other) to 1. They did not reach 0."
+   }
+  ],
+  "summary": "The commit does fix the main chain of L2-I01. There are two provable gaps.\n\nWhat holds:\n- ContextWindow detects rewritten args by reference: args changed only for knowledge submit. When that happens it drops the continuation, keeps reasoningContent, strips thoughtSignature and logs a single continuation_dropped (info).\n- AgentRuntime drops the continuation itself when it truncates calls. This covers both the ContextWindow and SimpleArrayAdapter adapters, and the appendAssistantWithToolCalls signature is unchanged.\n- toSdkPrompt now falls back for DeepSeek: when replay is missing and the continuation is absent or has the same identity, it replays reasoning and logs reasoning_fallback.\n- The token estimate no longer counts dropped continuations.\n- I found no other rewrite site for assistant messages in the agent layer. L1 only truncates tool results, L2 protects continuation messages, and L3/L4 remove or replace whole messages. toolTranscript in the ai layer already deletes reasoningContent and continuation.\n- Rules: no new catch, throw or `as any`; braces present; Chinese comments added; every drop or fallback path logs. Scope: no change to public export names or kinds. Implementation drift: the package's approach called for AgentRuntime to pass an explicit truncation flag into ContextWindow; the commit instead drops the continuation directly in AgentRuntime. The outcome is equivalent and also covers SimpleArrayAdapter, so I don't count it as a defect.\n- Tests: all 7 new cases fail on the parent source and pass on the commit, and HEAD passes snapshot quick, so they are not self-proving. The truncation case is an end-to-end test through the real AgentRuntime and a mocked fetch.\n\nThe two gaps:\n1. (medium) Dropping the continuation also drops the producing identity. Compacted or truncated DeepSeek rounds are then sent as reasoning_content to other connections (another apiKey/baseUrl) or other models (deepseek-v4-flash). The parent did not do this. The commit's comment says cross-connection reasoning is still not replayed, which my probe disproves. The preserved guard test only uses intact continuations. This hole comes from approach (a) itself. Inside a single agent run the provider is normally fixed, so it is mostly reachable when a host reuses ContextWindow history across connections through the public ./context and ./ai entry points. The controller should decide whether to keep an identity stub when dropping.\n2. (low) For Gemini 3, every request after a compacted round still logs one `warning=other` warn, caused by the SDK injecting the skip sentinel. That contradicts RED anchor (3) and the decision's statement that the warning noise disappears. The new test only checks the continuation_filtered family, so it cannot catch this. The noise went from 2 warns per request to 1.\n\nSpeculative, not counted as defects:\n- Anthropic with thinking enabled: compacted rounds still carry no thinking block, which may trigger a 400. The parent behaves the same (its replay was rejected anyway), so it is not a regression, but I did not test it.\n- reasoning_fallback is logged at info on every request. It only fires for rewrite sites the agent did not handle, so in practice it should rarely trigger.\n\nEverything I wrote was a probe file inside scratchpad snapshot directories. I made no repo file changes and no git write operations."
+ },
+ {
+  "key": "L2-P20",
+  "hash": "c784cfa",
+  "verdict": "defect",
+  "issues": [
+   {
+    "severity": "medium",
+    "file": "test/provider-facades.test.ts",
+    "claim": "The 5 new probe tests (lines 464-641) depend on test order. They pass only because earlier tests in the same file have already loaded the module that #getProbeGateway in src/ai/AiProvider.ts:381 pulls in with `await import('./gateway/LLMGateway.js')`. Run alone (vitest -t, it.only, moving the describe block, shuffled order), 4 of 5 fail against the correct fixed code. They are not reliable RED/GREEN evidence."
+   },
+   {
+    "severity": "low",
+    "file": "src/ai/AiProvider.ts",
+    "claim": "probe chooses its path by `getProviderConfig(this.name) !== undefined` (line 178), not by whether chat() is the built-in implementation. A subclass of a built-in provider (for example extends OpenAiProvider) that overrides chat() is therefore skipped by probe, which goes straight to the network. The only subclass case the commit tests is a direct subclass of AiProvider."
+   },
+   {
+    "severity": "low",
+    "file": "src/ai/AiProvider.ts",
+    "claim": "In the subclass_chat path (lines 180-197), the deadline only works if the subclass cooperates. If chat() ignores the signal, probe still hangs with no end. If the subclass turns the abort into a non-AbortError/TimeoutError error, the check at line 200 is false and line 212 rethrows the error unchanged: it gets no PROBE_DEADLINE_EXCEEDED code and no probe_deadline_exceeded warn. The JSDoc admits the subclass cannot be forcibly interrupted. src/shared/operation.ts runOperation already supports settling first and ignoring late results, so probe could still return on time."
+   }
+  ],
+  "summary": "The production logic of c784cfa does fix the root cause of L2-I02. probe merges the caller signal with a 30s AbortSignal.timeout, and built-in providers go through a private gateway with maxRetries=0 and usageSource 'probe'. The transport-layer runOperation settles first when the signal fires, so the probe returns on time even if fetch ignores abort. I tested all five providers against a black-holed endpoint (fetch ignoring abort and fetch honoring abort): each fails at 30s with PROBE_DEADLINE_EXCEEDED after one fetch, with no background retries. A caller abort keeps AbortError, a 503 is not retried, and usage source is probe. GatewayRequest and the public signatures are unchanged, and only AiProvider.ts and the test file changed, matching the decision's recommendation, so there is no scope drift. The rule checks (catch unknown, no as any, Error throws, braces, Chinese comments, warn/debug logs on the deadline and subclass paths) pass; the rethrow uses the repo's existing `throw err` pattern. All 5 new tests fail on the pre-commit code, so the RED mapping holds.\n\nThe proven defect is in the tests. They depend on earlier tests in the same file having loaded LLMGateway. Run alone with a -t filter, 4 of 5 fail against the correct code, and they pass once a static import of LLMGateway is added. The fix is to load the gateway module before switching to fake timers (static import or a beforeAll warm-up).\n\nLower risks:\n- probe picks its path by provider name, so a subclass of a built-in provider that overrides chat() is skipped. No such subclass exists in the workspace, and the extension semantics belong to L2-P21.\n- When a custom subclass ignores the signal, probe still hangs; the commit documents this limitation.\n- When a subclass turns the abort into some other error type, it loses the deadline code and the diagnostic.\n\nUnproven guess: in production a cold dynamic import of the gateway takes only milliseconds, so the deadline not covering that import step has no practical effect."
+ },
+ {
+  "key": "L2-P22",
+  "hash": "cb3648b",
+  "verdict": "sound",
+  "issues": [
+   {
+    "severity": "low",
+    "file": "src/ai/gateway/LLMGateway.ts",
+    "claim": "构造函数会为 PROVIDER_CONFIGS 里的全部 5 个 provider 立即调用 resolveConcurrency（第 143-145 行），环境变量也一并校验。包里给的修法是“构造函数只校验显式值，#getController 再按 providerId 解析”，实现与之不符，带来一个新的跨 provider 失败方式：只要 ALEMBIC_GEMINI_MAX_CONCURRENCY 非法，一个只用 openai、直接构造的 Gateway 也会抛 LLM_INVALID_REQUEST。父提交上同样的构造不会抛，facade 路径（createProvider openai + _getGateway）也不会抛。所以注释里“与 AiProvider facade 同一口径”的说法在这个场景不成立。另外 warn 只写 '[ai-config] invalid_max_concurrency source=environment'，没写是哪个变量、哪个 provider，只用 openai 的运维无法定位到 GEMINI 变量。新测试 'rejects an invalid Gemini concurrency variable at gateway construction' 把这个行为固化成了合同。仓内生产代码和宿主 lib/bin 都不直接构造 LLMGateway 或调用 getLLMGateway，影响面只限公开 API 的直接构造调用方。"
+   },
+   {
+    "severity": "low",
+    "file": "src/ai/transport/LLMTransport.ts",
+    "claim": "包 L2-P22 列了 4 个问题，本提交没有处理 L2-I36（Transport.chat/chatStructured 与 Gateway 同名方法语义分叉）。所有 Transport 文件都没改，各家 chat 和无 schema 的 chatStructured 仍然不一致。这和总控在 run2-combined-args.json 里的 note 一致（“事项②未答复：只修注释、provider 归一与并发上限解析；不删除 Transport 级 chat”），提交信息也没有声称修了它，所以不算越界或虚报。但验收不能把 L2-P22 当作 4 个问题全部关闭，L2-I36 必须留作随事项②处理的未结项。"
+   }
+  ],
+  "summary": "结论 sound（附两条低严重度问题）。\n\n**根因是否消除**\n- L2-I34 已消除：\n  - ModelRegistry.resolve/resolveOrCreate 入口用 canonicalProvider 归一别名和大小写，去掉了 `as ProviderId` 强转。\n  - 未知 provider 时 resolve 返回 undefined 并打一次 debug；resolveOrCreate 打 warn，并抛带 code=LLM_INVALID_REQUEST 的 Error。\n  - ContextWindow 在 provider 提示缺失或为 auto 时改用 findByApiModelId；SystemRunContextFactory 传入 AiProvider.name。\n  - 头注释已改成真实消费方。\n  - 宿主生产链路注入的是带 name 的真实 provider，所以 auto 部署下不再绕过注册表。\n- L2-I35 已消除：直接构造 Gateway 时按 provider 解析并冻结并发，google 默认 2，并尊重 ALEMBIC_GEMINI_MAX_CONCURRENCY。新测试测的是真实 fetch 并发峰值，不是复述实现。\n- L2-I21 按决定推荐只补注释。注释内容已用 grep 核实：disabledWhen 没有模型声明，topP/topK 在 Gateway 里没有入口。\n- L2-I36 没有处理。这是总控 note 明确推迟的，提交也没有声称处理，验收时应保持未结。\n\n**测试**\n- 新增和修改的用例在 cb3648b^ 上有 14 个失败（新增 12 个全部失败，另 2 个是新旧取值相同的参数化回归守护）。\n- context-window 测试把注册表值临时改成 100k，才能区分注册表和正则表；不改的话 gemini-3 两边都是 1M，测试会失去意义。这一点设计正确。\n- HEAD 快照 quick 检查（tsc、8 个 lint、118 个用例）全部通过。\n\n**规则**\n- 没有 as any，没有 catch(any)，throw 的都是 Error 实例，if 都带花括号。\n- 各降级路径都有诊断：正则兜底和 32k 默认由 token_budget_source 记录，未知 provider 有 debug/warn，并发未冻结时有 warn。\n- 中文注释充分，日志值经过截断和去控制字符处理。\n- biome 干净。\n\n**范围**\n- 没有改导出名或种类，签名清单未动。\n- 运行时行为变化只有两项：resolveOrCreate 对非法 provider 改为抛错，直接构造 Gateway 时 google 并发从 4 变为 2。两项都在总控 note 授权的“provider 归一与并发上限解析”范围内，宿主只用已知 provider，不受影响。\n\n**两条低严重度问题**\n- 第一条：构造函数会对全部 provider 立即校验环境变量，偏离了包里“构造函数只校验显式值”的修法。结果是 ALEMBIC_GEMINI_MAX_CONCURRENCY 非法时，只用 openai 的直接 Gateway 也构造失败，而父提交和 facade 都不会。warn 也没写是哪个变量，运维难以定位。探针已复现。仓内生产代码和宿主都不直接构造 Gateway，所以不定为 defect。\n- 第二条：L2-I36 未结。\n\n**未举证的推测（不计入 issues）**\n- 名字不是 ProviderId 的 provider（例如 'mock'、基类默认的 'abstract'，或 ALEMBIC_AI_PROVIDER='none'）会被当成具体提示，走正则兜底而不是 findByApiModelId。这符合包规格（只有缺失或 auto 才改用 apiModelId），宿主真实 provider 都有合法 name。\n- ModelRegistry 里的 providerLogValue 与 configuration.ts 里一个未导出的同名函数重复，属于可简化项，不是缺陷。\n- #notedUnknownProviders 没有容量上限，但键已截断，取值来自配置，可以忽略。"
+ },
+ {
+  "key": "L2-P23",
+  "hash": "f58cbd5",
+  "verdict": "defect",
+  "issues": [
+   {
+    "severity": "medium",
+    "file": "src/ai/configuration.ts",
+    "claim": "新注释把 Core isAiEnvReady(collectAiEnv(env)) 当作宿主的就绪判定依据（第 412、420 行）。但这个函数在 L2-I12 讨论的那个 'auto' 值上仍然报 AI 就绪，问题会原样复现。它和宿主运行时实际走的 autoDetectProvider→detectProvider 在多种输入上结论相反，所以照这段注释去修宿主，达不到派发说明给的验收标准“status 输出与 provider 实际就绪一致”。"
+   },
+   {
+    "severity": "low",
+    "file": "src/ai/configuration.ts",
+    "claim": "注释第 413-415 行说 `provider && provider !== 'none'` 这类判断“实际恒为真”，这是夸大。aiConfigInfo 会原样回显环境变量，所以显式声明 ALEMBIC_AI_PROVIDER=none 时 provider 就是 'none'，宿主的判断会是 false。"
+   },
+   {
+    "severity": "low",
+    "file": "src/ai/configuration.ts",
+    "claim": "写给宿主看的就绪说明放在了 aiConfigInfo 上，但 aiConfigInfo 不经任何包子路径导出。宿主实际调用的 getAiConfigInfo 的 JSDoc 没改，仍只有“同步 UI 投影不暴露 key 或 endpoint。”，宿主在调用处和 d.ts 里都看不到这条说明。"
+   },
+   {
+    "severity": "low",
+    "file": "test/ai-configuration-projection.test.ts",
+    "claim": "新测试只是锁定现状，在修复前的代码上也全部通过，算不上 RED。断言基本是在复述实现：toBe('auto') 后面紧跟 not.toBe('none') 是冗余的。注释里最关键的说法“就绪请用 isAiEnvReady”完全没测到；如果补一个“isAiEnvReady 与 detectProvider 一致”的断言，会失败。另外，包里写的是“Agent 侧仅注释，无测试”，这个测试超出了包的范围，不过只加测试文件、不改行为，影响很小。"
+   },
+   {
+    "severity": "low",
+    "file": "../Alembic/bin/cli.ts",
+    "claim": "L2-I12 的根因在宿主，这个提交没有、也不可能消除它；宿主当前仍在用 provider !== 'none' 判断。提交不能作为 L2-I12 关闭的依据。cross-repo-dispatch.md 第 1 节也没有登记这个提交的 hash。"
+   }
+  ],
+  "summary": "结论：有缺陷（defect）。这个提交的问题出在注释给的修复方向上，不在代码行为上。\n\n提交按包的要求，只在 Agent 侧给 aiConfigInfo 加了注释，另外加了一个锁定现状的测试；源码行为没变，公开导出也没变。\n\n**主要问题：注释推荐的就绪判定本身不可靠。** 注释让宿主改用 Core isAiEnvReady(collectAiEnv(env)) 判断 AI 是否就绪。我实测，这个函数在 ALEMBIC_AI_PROVIDER=auto 且没有任何 key 时仍返回 true，也就是 L2-I12 原来那个误报会原样复现。它在其他输入上也和宿主运行时实际使用的 autoDetectProvider→detectProvider 结论相反：\n- 只设 key、不声明 provider：它报未就绪，实际能用。\n- 设成 none、未知值，或用 gemini 这类别名但没有 key：它都报就绪。\n- key 只有空白字符：它报就绪。\n\n所以照这段注释和派发说明去改宿主，达不到验收标准“status 输出与 provider 实际就绪一致”。这个方向是 L2-ai-decisions.json 推荐、经批准的，提交只是照抄，但需要在宿主派发前报给总控重新决定。可选的做法是以宿主 getAiRuntimeStatus，或与 detectProvider 同源的判定作为就绪依据，并在注释里写明 isAiEnvReady 与它的差异。\n\n**次要问题：**\n- 注释说 `provider !== 'none'` 的判断“实际恒为真”，这是夸大：显式声明 ALEMBIC_AI_PROVIDER=none 时结果为 false。\n- 注释写在没有公开导出的 aiConfigInfo 上；宿主实际调用的 getAiConfigInfo 的 JSDoc 没改，宿主看不到这条说明。\n- 新测试在修复前的代码上也全部通过，不是 RED，基本在复述实现；包里原本写的是“无测试”。\n- 根因在宿主 bin/cli.ts:1699 和 1791，仍未修复，这个提交不能作为 L2-I12 关闭的依据。\n\n**规则检查：** 本提交没有 catch、as any、throw 或分支逻辑，不涉及日志要求；中文注释齐全；biome 检查通过。在 HEAD 快照上跑 quick 检查（tsc、quick lint、新测试）全部通过，范围上没有改行为、导出名或种类。"
+ },
+ {
+  "key": "L3-P2",
+  "hash": "7d24024",
+  "verdict": "sound",
+  "issues": [
+   {
+    "severity": "low",
+    "file": "src/tools/catalog/schemaQuery.ts",
+    "claim": "过滤日志的 droppedEntries 只写 tool/action，不写 operation。同一 action 下多条分支级条目在日志里会重复成一样的标识，无法区分丢的是哪一条。这只影响诊断精度，不影响过滤结果，不构成缺陷。"
+   },
+   {
+    "severity": "low",
+    "file": "src/tools/catalog/schemaQuery.ts",
+    "claim": "条目全部被过滤后，结果是 `unavailable: []`，而不是省略这个键；生产 RuntimeCapabilityCatalog 在为空时省略。两种形状不一致，但现有消费方都按 `?.length` 判断，没有行为影响。"
+   }
+  ],
+  "summary": "结论：sound。提交 7d24024 确实消除了 L3-C07 和 L3-C06 的根因，测试不是自证式的，也没有越出包的范围。\n\n1）根因：\n- L3-C07（重名 schema）：重名检查放在 readSchemas 里（schemaQuery.ts:68,80-83）。新端口（readModernResult）和全部 5 个旧方法（queryLegacySchemas）都必须经过 readSchemas，queryToolSchemas 也没有别的入口能让宿主 schema 绕开它。\n- AgentRuntime 在投影之后只会追加 note_finding，追加前先查重（withDirectNoteFindingSchema），所以我没能构造出提交后重名仍进入 provider 请求的输入。\n- 生产里的 CapabilityCatalog、UnifiedToolCatalog、RuntimeCapabilityCatalog 都以唯一的 id 或注册表键生成 schema，新的 fail-closed 不会误伤它们。\n- L3-C06（unavailable 不按 selection 过滤）：过滤用的是调用宿主之前的 selection 快照。探针证明宿主改写 portQuery.selection 或调用方原对象都扩不大范围。\n- 系统提示和 tool_host_unavailable 诊断都只读 queryToolSchemas 返回的 projection.unavailable，旧端口不产生 unavailable，所以过滤覆盖了全部消费路径。\n- 我推导过：生产 RuntimeCapabilityCatalog 保留下来的条目，在新过滤下一定仍被保留（按注册表归一化后的范围是 selectToolActions 结果的子集），因此生产行为不变；8 个相关测试文件 346/346 通过，与此一致。\n\n2）规则：\n- 没有 catch、as any 或非 Error 的 throw；if/else 都有花括号；非显而易见的逻辑都有简体中文注释。\n- 过滤（跳过）路径有 info 日志，日志本身被 observeSafely 包住，日志抛错不改变已过滤的结果，测试也覆盖了这一点。\n- 重名拒绝只抛 Error、本层不单独打日志。这与原有畸形条目的 fail-closed 口径一致，错误信息里带有工具名，不算违规。\n\n3）测试：在 7d24024^ 的源码上，8 个新用例全部失败。unrestricted 是对照组，本来就该在旧码上通过。保留列表按契约语义写死，不是复述实现；重名用例还用 reactLoop 端到端断言 chatWithTools 和 execute 都没被调用。\n\n4）范围：只改了包里列出的 3 个文件。toolSchema.ts 只加了注释；scopeUnavailableReasons 没有导出；public-api-boundary lint 通过。\n- 实现用 selectToolActions，而包描述写的是 normalizeToolActions。泛型端口没有注册动作全集，如果按宿主的 allowedTools 归一化，反而会把真正不可用的条目也过滤掉，所以这个偏离是合理的，代码注释里也写明了。\n\n5）回归：HEAD 上触及的测试文件 95/95 通过，相关的 8 个文件 346/346 通过。审计期间 HEAD 从 3fe3e1b 前进到 267816e，但相关源码没有变化。\n\n非阻塞的观察和猜测（不算 defect）：\n- 过滤日志不带 operation，同一 action 下的分支条目在日志里无法区分（见 issues 第 1 条）。\n- 全部过滤后返回 []，不像生产 catalog 那样省略这个键（见 issues 第 2 条）。\n- 请求了未知动作时，工具级原因会保留下来，这是泛型端口没有注册表导致的已知差异，与 RuntimeCapabilityCatalog 的结果不同。\n- 日志直接拼接宿主给的工具名，没有转义也没有长度上限，理论上存在日志注入或日志过长的可能，但现有其他日志也是同样做法。\n\n我只在 scratchpad 里新建了 audit7d24024-parent、audit7d24024-commit 两个目录（含一个探针测试文件），没有修改仓库，也没有做任何 git 写操作。"
+ },
+ {
+  "key": "L3-P4",
+  "hash": "7bb4bd5",
+  "verdict": "sound",
+  "issues": [
+   {
+    "severity": "low",
+    "file": "src/tools/runtime/adapter/RuntimeCapabilityCatalog.ts",
+    "claim": "本提交之后，这个 JSDoc 说的是已经不存在的运行时行为，而且 markExpanded/expandedCount 在 src 里已经没有写入方。这一处不在本提交的 diff 里，也不在 L3-P04 的文件清单里，属于不改动的遗留问题，不是本提交的缺陷。"
+   }
+  ],
+  "summary": "结论：sound。提交 7bb4bd5 用最小改动消除了 L3-C04 的根因。#queryToolSchemas 不再读目录单例的 expandedCount，固定传 firstRound:true；#markToolsExpanded 和它的调用点都删了，运行时对 capabilityCatalog 展开状态的读写两头都断开了。src 里只有 #initLoop 这一处调 queryToolSchemas，所以这个根因在运行时里没有别的残留入口。\n\n反例尝试：\n- 同一个 UnifiedToolCatalog 连续跑两次 reactLoop；\n- 宿主预先 markExpanded；\n- 旧 mixed 端口走 toMixedSchemas/toMixedSchemasForActions：两条路径都原样传 firstRound；\n- 基类 CapabilityCatalog 走 mixed：只有 lightweight 会降级。\n\n修复后都拿到完整 schema，我没能构造出仍然丢失必填参数的输入。生产的 RuntimeCapabilityCatalog 本来就忽略 mode/firstRound，模型看到的 schema 不变；唯一的可观察差别是它的 expandedCount 不再增长，相邻仓库里查过没有读取方。\n\n规则：新增代码没有 catch、as any 或 throw，也没有新的分支，不涉及花括号问题；两处注释都用简体中文说明了原因和待决边界。这次删掉的是一条写回路径，不是新增的 fallback 或跳过分支，不需要额外加日志。\n\n测试：两个新用例在 7bb4bd5^ 上确实失败，失败原因正是原问题（tool_b 的 q 丢失、firstRound=false），修复后通过。主要断言比对的是发给 provider 的 toolSchemas 和测试里手写的完整 schema 字面量，不是复述实现。firstRound 和 expandedCount 的断言属于实现层守护，对应包里“停止写入”的要求，可以接受。\n\n范围：没有改公开导出名，没有改 UnifiedToolCatalog 的公开方法，删掉的只是 # 私有方法；HEAD 上的 public-api-boundary lint 通过。\n\n非缺陷观察：\n- AgentRuntime 第 1729–1732 行在删除处留了一段说明性注释，没有害处。\n- RuntimeCapabilityCatalog 的 JSDoc 还写着“保持 runtime lazy-loading 调用语义”，它的 markExpanded/expandedCount 现在也没有写入方。这是本包范围之外的遗留，留给待决②/L3-P09。\n- 后续提交 726f65c 又给流水线多阶段、生产目录和旧 mixed 宿主补了回归用例，HEAD 上一并通过。"
+ },
+ {
+  "key": "L3-P8",
+  "hash": "fbbbbb5",
+  "verdict": "sound",
+  "issues": [
+   {
+    "severity": "low",
+    "file": "src/agent/runtime/toolPipeline/runtimeBridge.ts",
+    "claim": "The envelope from the host router goes straight into recordToolCallEnvelope without checking its shape. If a router returns envelopes with no callId (or the same callId twice), the entries silently collapse into one. When the result is merged into the parent run, that entry is dropped and only a diagnostics_invalid_entry warning remains. This is reachable only with a router that breaks the contract; the production host injects ToolRouterAdapter, which generates a randomUUID callId for every call, so it does not trigger today."
+   },
+   {
+    "severity": "low",
+    "file": "test/runtime-tool-call-diagnostics.test.ts",
+    "claim": "The 'keeps parentCallId of child envelopes' test hand-builds an envelope that carries parentCallId and sends it through the bridge. The real bridge never puts parentCallId on its requests, so this test covers a path that production never takes and mostly restates the existing parentCallId spread in recordToolCallEnvelope. The core RED assertions are unaffected."
+   },
+   {
+    "severity": "low",
+    "file": "src/agent/runtime/toolPipeline/runtimeBridge.ts",
+    "claim": "L3-C05 is only partly resolved. This commit, as authorized by agentSidePart (pending items ① and ② are unanswered), only wires up the diagnostics recording. ToolRuntimeCallContext.diagnostics, cache, fileCache and others are still written on every request, and no reader has been found for them. The controller should not mark L3-C05 as fully closed."
+   }
+  ],
+  "summary": "Verdict: sound. Commit fbbbbb5 implements the part of L3-P08 that the decision allows the Agent side to do now. The note says items ② and ① are unanswered, so the commit only records diagnostics in runtimeBridge and deletes no ports or fields; the scope matches the decision exactly. Public exports, types and the signature list are unchanged, and ToolCallDiagnostic and AgentDiagnostics.toolCalls already existed.\n\nRoot cause, sub-item \"recordToolCallEnvelope has no call site\": eliminated. runtimeBridge is the only place that calls toolRouter.execute; git grep found only runtimeBridge.ts:50 at the commit. So every routed envelope is now recorded. Probes confirmed the execute() path, the multi-stage PipelineStrategy merge, and the reactLoop path all surface per-call entries, with source set to the stage name. callId comes from randomUUID, so deduplication cannot merge different calls by mistake. I could not build an input that brings the original problem back under the production host.\n\nWhat is not covered: calls stopped by middleware before routing, or short-circuited by the duplicate cache, get no entry. They have no envelope, are counted in blockedTools and efficiency.duplicateToolCalls, and the commit message only promises \"routed envelopes\", so this is consistent. The other sub-items of L3-C05 (unread ports such as cache, diagnostics and fileCache) are deferred by decision, so L3-C05 must not be recorded as fully closed.\n\nRules check: the diff adds no catch, throw or as any; braces are present and the Chinese comments are there. The silent skip when there is no collector is unreachable in production, because AgentRuntime always creates a DiagnosticsCollector (AgentRuntime.ts:711/897).\n\nTests: of the 12 new tests, 9 fail on the pre-commit code, so the RED is real. The integration test goes through the real reactLoop pipeline and is not self-confirming. The parentCallId test covers a path production never takes; this is low. The 3 negative guard tests pass on the old code as well, which is expected.\n\nRegression: the isEmpty() merge gate is unaffected, because recordStageToolset is called unconditionally on every reactLoop. The host does not read diagnostics.toolCalls. The L4 memory package does not read toolCalls, so nothing the model sees changes. The 704 related tests and the 3458 tests across all diagnostics-related files pass at HEAD.\n\nSpeculation, not counted as defects:\n1. Long runs: findIndex in recordToolCallEnvelope and the toJSON copy on each l4MemoryPackageProvider call add O(N) work per call, O(N²) over a run. This is negligible at current scale.\n2. A later commit split request-assembly failures out as TOOL_REQUEST_ASSEMBLY_FAILED. This commit's comment \"两条无信封路径…由各自的 TOOL_HOST_* warning 定位\" (\"two no-envelope paths, each located by its own TOOL_HOST_* warning\") was not updated, so it now drifts slightly. That drift was introduced by the later commit.\n3. If recordToolCallEnvelope ever threw, the error would be misreported as TOOL_HOST_EXECUTION_FAILED (\"before returning an envelope\"). The method only reads properties, so I could not construct a case that triggers it."
+ },
+ {
+  "key": "L3-P5",
+  "hash": "76b54dd",
+  "verdict": "defect",
+  "issues": [
+   {
+    "severity": "low",
+    "file": "src/tools/runtime/adapter/ToolRouterAdapter.ts",
+    "claim": "这个提交本来是要把注释改成当前事实，却在 76b54dd:269-270 新写了一句与事实不符的话：“这里显式传 forbiddenFields: []，只做显示归一（不可序列化值降级、节点预算），不删除任何字段”。实际上在同一次调用里，4096 节点预算耗尽后会直接 break，后面的键全部丢掉；值为函数的 toJSON 键也会被删。这正是 L3-C01 已确认的“静默掏空成 {}”问题，新注释反而让读者以为内部信封保留了全部字段。"
+   },
+   {
+    "severity": "low",
+    "file": "src/tools/kernel/registry.ts",
+    "claim": "ToolResultMeta 新注释（76b54dd:70）写着“缺省 resultStatus 时，adapter 才按 ok 归一为 success/error”，漏掉了 adapter 的取消分支：ok:false、没有 resultStatus、且 abortSignal 已触发时，信封 status 会被改成 'aborted'，不是 'error'。这句组合规则在 HEAD 上仍然原样保留。"
+   },
+   {
+    "severity": "low",
+    "file": "test/tool-contract-comments.test.ts",
+    "claim": "新测试在 76b54dd^ 上 5 条全失败，但失败原因全部是注释措辞断言（not.toContain 旧文案、toContain 新文案），也就是复述了本提交写下的文本。所谓“事实核对”部分有漏洞：用对象字面量实现 ToolRouterContract，或用解构读取 timeoutMs/abortMode/approvalPolicy，注释中“唯一实现是 ToolRouterAdapter”“仅描述性”的说法就会失效，而测试仍然通过。另外 implements 正则会匹配到注释文字，可能误报。"
+   }
+  ],
+  "summary": "结论：本包核心目标基本达成，但新写的注释里有两处可以举证的失实，补充测试偏弱，整体判为低严重度 defect。\n\n范围：AST 比对确认 5 个源码文件除注释外完全一致，没有代码、导出或行为变化，没有越出本包范围。biome、tsc、git diff --check 都通过。HEAD 快照回归（snapshot-check quick）PASS。\n\n逐条核对：\n- 头注释及各方法注释里的事实陈述，我逐条对照了 Agent 源码（76b54dd）和宿主 Alembic/lib，基本成立：\n  - 宿主只用 register 存放 Dashboard/Skill manifest；\n  - setRouter 在 src 和宿主中都没有调用方，getRouter 兜底恒为 null；\n  - duplicateCache 用运行时工具 id 查 getManifest，查不到；\n  - schema 只经 capabilityCatalog（RuntimeCapabilityCatalog）提供；\n  - ToolRouterContract 只有 ToolRouterAdapter 一个实现，explain/executeChildCall 没有调用方；\n  - governance 请求字段没有读取方；\n  - manifest 描述性字段在 Agent、宿主、Dashboard、Plugin、Core 中都没有读取方；\n  - runtimeBridge 和 AgentTaskHandlers 有 structuredContent 时直接返回原值；\n  - terminal 和 code.search 的 ok/resultStatus 组合与注释一致。\n- L3-C13 已按要求处理完毕。L3-C08、L3-C09、L3-C02 的根因是代码问题，本包按台账只纠正注释，代码修复由 P06、P07、P09、P10 在本提交之后陆续落地，这是设计上的分工，不算本包遗漏。\n\n可举证的问题（都是 low）：\n1. ToolRouterAdapter 新注释说 forbiddenFields:[] 时“不删除任何字段”。探针证明节点预算耗尽时会丢键，最后一条记录变成 {}，与 L3-C01 矛盾。HEAD 上已被 P06 重写。\n2. registry.ts 的组合规则漏掉了 adapter 的取消分支（ok:false + 已取消 → 'aborted'），HEAD 上仍未修正。\n3. 新测试在旧代码上失败，靠的只是措辞断言。事实核对用的是正则，对象字面量实现和解构读取都能绕过，我做了探针验证。不过包描述本来就写明不需要 RED 测试。\n\n推测（未计入 issues）：UnifiedToolCatalog 中保留的英文注释 “Reset expanded state (e.g. between pipeline stages)” 暗示存在按阶段重置，但 src 中 resetExpanded 没有调用方，属于残留的轻度过时说法。"
+ },
+ {
+  "key": "L3-P9",
+  "hash": "88b05bb",
+  "verdict": "sound",
+  "issues": [
+   {
+    "severity": "low",
+    "file": "src/tools/kernel/handler.ts",
+    "claim": "兼容层登记里说“这些名字”（包括 InternalToolHandler* 类型）属于冻结的公开签名清单 config/agent-public-api-signatures.json，这个说法不准确。签名清单只记录运行时绑定的名字和 kind，纯类型导出不在里面；本文件中只有 contextFromToolCall 在清单内。"
+   },
+   {
+    "severity": "low",
+    "file": "src/tools/kernel/handler.ts",
+    "claim": "兼容层登记写了消费者、保留原因和移除条件，但没有写负责方（owner）。父级 CLAUDE.md 要求临时兼容代码记录“consumer, reason, removal condition, cleanup trigger, and owner”；台账 handoff.md 对 L5-P8 的同类登记也写了负责方。包描述本身只要求前三项，所以这里是规则层面的缺口，不是包内缺项。"
+   },
+   {
+    "severity": "low",
+    "file": "test/tool-system.test.ts",
+    "claim": "用例“keeps the compatibility registration in handler.ts true”的前半段只断言源码里有“兼容层登记”“移除条件”这两个注释字样，是复述实现的自证式断言。后半段扫描调用方只覆盖 src，用的正则是 /\\bcontextFromToolCall\\s*\\(/，通过别名导入（import { contextFromToolCall as x }）调用或以函数引用传递时都扫不到；注释声称的“宿主中没有调用方”也不在它的检查范围内。"
+   }
+  ],
+  "summary": "结论：sound。没有找到能证明 88b05bb 没修好问题、违反硬规则或越出范围的证据，只记录了 3 条低严重度问题，涉及注释准确性、兼容登记缺负责方和测试质量。\n\n1）根因：\n- L3-C11：list 末行改成 Boolean(filter.lifecycle) || manifest.lifecycle !== 'disabled'。显式传 'disabled' 现在能返回禁用项；无参调用以及传 undefined/null/'' 时仍排除禁用项。querySchemas 用的是无参 this.list()，所以模型可见的 schema 不会暴露禁用能力。我按 surface/ids/lifecycle 的各种组合推演，没能构造出提交后仍然复现原问题的输入。RuntimeCapabilityCatalog 没有 list 方法，src 和宿主也都没有带 lifecycle 调用 list 的地方，所以生产行为不变。\n- L3-C08：这个包按保留路线处理。handler.ts 登记了消费者、保留原因和移除条件，并给 process.cwd() 回落加了 warn。warn 里 fields 的判定和 contextFromToolCall 的实际取值顺序一致：runtime.dataRoot 是字符串时优先，其次是请求的 dataRoot，再其次是 projectRoot，最后才回落到 cwd。日志不写绝对路径。登记里的消费者事实我核对过：src 和相邻四个仓库都没有 contextFromToolCall 或 getInternalTool 的调用。注释类子项（删除 GovernanceEngine 协作的说法和 token 比例）已在之前的 76b54dd 完成。\n- L3-C04：生产可达的部分已由 L3-P04（7bb4bd5，firstRound 固定为 true，并停写目录单例）修复。UnifiedToolCatalog 上的 lazy 公开方法仍然是实例级状态，但删除它们属于事项②的收窄，按用户“现在只做不改签名的部分”的决定暂缓，这次提交没有声称修复它。\n\n2）规则：新增代码里没有 catch、as any 或 throw，if 都带花括号，非显而易见的逻辑有简体中文注释，回落路径有 warn。kernel 新引入的 @alembic/core/logging 属于稳定 facade，layer-contract、core-import-boundary 和 provider-neutral-kernel 三个 lint 都通过。\n\n3）测试：6 个新用例在 88b05bb^ 上实测失败（RED 成立）。warn 用例同时检查了回落值和字段区分，不只是复述实现。唯一的弱点是登记用例：它断言注释字样存在，调用方扫描的正则覆盖面也窄。\n\n4）范围：公开导出的名字和 kind 都没有变化，contextFromToolCall 仍然是 function；没有删除任何方法，也没有动签名清单。有一点张力：台账 decisions JSON 的 agentSidePart 写着“list 行为修正待②确认后执行”，但 2026-10-02 的用户决定是“公开面收窄包现在只做不改签名的部分”，decisions.md 对 L3-P09 的推荐里也包含“list 在显式请求时返回禁用项”。list 修正属于不改签名的行为纠错，我判定没有越界，但这处措辞冲突需要总控知晓。\n\n5）回归：HEAD 快照的 quick 检查通过，触及的两个测试文件共 242 个用例全部通过。\n\n推测性观察（没有列为 issue）：\n- 包内仍待①②决定的部分没有动，包括 duplicateCache 的 getManifest 永远查不到、AgentRuntime/AgentRuntimeBuilder 中恒为 null 的 getRouter 兜底，以及 lazy 公开方法。总控不应该因为这次提交就把 L3-P09 视为整包关闭。\n- 同类问题在生产路径上还有一处：AgentRuntime.ts:236 的 config.projectRoot || process.cwd() 静默回落，没有日志。它不属于本包，台账里也没有找到对应的条目，可能值得另外立项。"
+ },
+ {
+  "key": "L3-P10",
+  "hash": "7d2283e",
+  "verdict": "defect",
+  "issues": [
+   {
+    "severity": "low",
+    "file": "src/tools/kernel/routing.ts",
+    "claim": "The routing shape guard now checks only execute. If a configured router has explain or executeChildCall set to a non-function value, the guard still accepts it, logs no warning, and returns it typed as ToolRouterContract. Calling explain the way request.ts tells callers to (check existence, then call) then throws a TypeError. The parent commit rejected this same input. The commit's own type probe says 'optional does not mean any shape: if explain is given it must be a correctly typed method', but the runtime guard does not enforce that, so the type predicate `value is ToolRouterContract` is unsound for the optional members. This seam has no production injector and no production caller, so the impact today is theoretical. It still conflicts with the repository rule that host-injected input must be validated before use."
+   }
+  ],
+  "summary": "Overall: 7d2283e fixes the main point of L3-C09 within the scope the controller note allowed ('making explain/executeChildCall optional is allowed; do not delete types or factories'). In ToolRouterContract, explain and executeChildCall are now optional and only execute is required. The routing guard no longer requires the two never-called methods, so a router that implements only execute can be injected. Unconfigured and wrong-shape inputs now get different logs (debug vs warn), which addresses the root cause that the two cases could not be told apart. The header comment in request.ts that L3-C09 named was already corrected before this commit, and the comments the commit adds match the real call chain: production only calls execute in runtimeBridge.ts:136 and releaseScope?. in AgentRuntime.ts:342.\n\nRule checks: no catch/as any, every throw is an Error instance, braces are complete, the comments are in Simplified Chinese, and both null-return paths (unconfigured and wrong shape) log. Biome and tsc pass.\n\nTests: 4 of the 5 new tests are confirmed RED on 7d2283e^; the fifth is a regression guard. The type-level probe uses the real compiler, so it is not self-proving. One soft risk: it pins the exact TS error text, which may need updating after a TypeScript upgrade.\n\nScope: export names and runtime kinds are unchanged, the signature manifest needs no update, and the commit only touched files declared by the package. Nothing in the sibling repos calls explain or executeChildCall, so the optional members break no known consumer.\n\nOne provable low-severity defect: the guard checks only execute and does not check the optional members when they are present. {execute, explain: 42} is accepted without a warning, and calling explain the documented way then throws a TypeError; the parent commit rejected this input. Today no production code injects or calls this seam, so there is no real impact, but it is a small regression in the validation of host-injected input and contradicts the commit's own type-level negative control.\n\nNot counted as defects (judgment calls for the controller):\n1. The 2026-10-02 user decision says public-surface packages only do the parts that do not change signatures, and plan-2026-10-09 says type narrowing waits for the answer to ②. This commit does change the .d.ts of a public interface (required members become optional). The controller note in run2-args explicitly allowed it, and no known consumer is broken, so this is not scope drift.\n2. resolveToolRouterFromContext still returns null in both cases, so callers in code still cannot tell them apart; they can only be told apart in the logs. This is an interim state under the narrowing route.\n3. The allow/deny decision helpers are still not used in production, and router.ts and ToolRouterAdapter still build ToolDecision objects by hand. ToolExecutionAdapter, governance, and the empty service-contract seams are still in place. All of these are deferred to ②'s deletion batch, which matches the note."
+ },
+ {
+  "key": "L3-P12",
+  "hash": "30b0236",
+  "verdict": "sound",
+  "issues": [
+   {
+    "severity": "low",
+    "file": "src/tools/runtime/router.ts",
+    "claim": "当截断说明的估算恰好等于 maxOutputTokens 时（contentBudget=0），输出里只剩说明、没有任何原文，但诊断仍按常规截断记 debug，标签为 reason=output_exceeds_limit path=head_tail，没有走 notice_only/warn 分支。docstring 说只保留说明时按降级报告，这个边界与它不一致。当前 registry 的上限最小为 2000，生产上碰不到；只有宿主或测试把 maxOutputTokens 配到约 15 时才会出现。"
+   }
+  ],
+  "summary": "结论：L3-C12 的根因已经消除，没有找到能证明提交失效、违反仓库规则或越出范围的证据。\n\n1）根因：kernel 的 estimateTokens 改为委托 shared/tokenUtils，导出名和种类不变；router.enforceOutputLimit 改为用 Array.from 按字符切分，二分求头尾，截断说明先从预算里扣除。我推导过：estimate 向上取整满足次可加性，所以头 + 说明 + 尾不会超过上限；头尾预算之和不超过上限、而全文估算超过上限，所以头尾不重叠、省略数至少为 1。随机性质探针 600 组没有发现反例，唯一例外是配置得极小、连说明都放不下的上限。原问题（12000 汉字在上限 3000 下整段放行、emoji 在边界被切断、截断说明没计入预算）在提交后都不再复现。code.search 的结构化投影和 code.read 单文件的 willTruncate 都走 kernel 估算，现在口径一致。\n\n2）规则：新增代码没有 catch、as any 或 throw，if/while 都带花括号，非显而易见的逻辑都有中文注释。截断有 debug 诊断，说明本身超限有 warn 诊断，日志只含计数和相对路径，不含原文，并经 observeSafely 隔离。唯一的瑕疵是说明 token 恰好等于上限时，诊断标成了 head_tail，见 issue，低严重度，生产上碰不到。\n\n3）测试：9 个新用例中 8 个在父提交上失败。唯一不失败的是 ASCII 位置守护用例，它本来就是防回归用的。断言用的都是独立不变量（前缀/后缀、省略数等于总数减保留数、无孤立代理、shared 估算不超限、硬编码的 9600/1800/8600），不是照抄实现。\n\n4）范围：handlers/code.ts 不在包的 files 清单里，但我做了验证：父提交只换入 kernel 改动时，batch CJK 文件会出现头尾重叠和负省略数，所以这是统一口径必须带上的配套修复（测试注释也标明是复查返工），不算越界。公开导出、registry 的 maxOutputTokens 都没有改，符合决策里“不上调上限”的推荐。\n\n5）回归：HEAD 快照 quick 检查通过（218/218）；提交快照全量 vitest 只有一个 dist 缺失导致的环境失败。\n\n以下是推测，不算缺陷：\n- OutputCompressor 仍按 tokenBudget*4 的码元预算压缩。CJK 为主的 terminal 输出会先被压到约两倍上限，再由 router 按 shared 口径截一次，可能切掉压缩器保留的尾部。这是 L4 的历史遗留，不在 L3-C12 范围内，HEAD 上的注释也已承认。\n- 按码点切分不会切断代理对，但可能切开国旗、ZWJ 序列、组合符这类字素簇，包的要求没有覆盖这一点。"
+ },
+ {
+  "key": "L4-P1",
+  "hash": "bf940f1",
+  "verdict": "defect",
+  "issues": [
+   {
+    "severity": "low",
+    "file": "<workspace>/AlembicAgent/src/tools/runtime/handlers/memory.ts",
+    "claim": "本提交重写的 M3 注释（bf940f1 第130-133行，HEAD 第134-137行）仍把 terminal 归为无文件归属条目：「只引用无文件归属条目（structure/graph/terminal 等无路径采集）的发现是未核实线索」。对 terminal 来说这句话不对。自 M2/P1c 起，terminal.exec 的台账条目会取命令中第一个形似仓内相对路径的 token 作为 file，而判定代码是 if (entry.file) verified = true，所以只引用这种条目的发现会被判为 verified。这个错误分类来自被删掉的第二段注释（「真正 unverified=无 file 条目（structure/graph/terminal 无路径）」），提交原样搬了过来，没有纠正。所以 I29 里的 memory 注释漂移只修了一半。提交自带的测试只检查注释里有没有「文件归属」四个字，发现不了这个问题。"
+   },
+   {
+    "severity": "low",
+    "file": "<workspace>/AlembicAgent/src/tools/runtime/registry.ts",
+    "claim": "新的 registry 文件头注释（第7-17行）说「下列位置按动作名硬编码」，新测试的标题也写着 lists every place a new action must be synced，但清单漏了至少两处按动作名硬编码的位置。一是证据采集：resolveEvidenceAction 用 Core 的 EVIDENCE_TOOL_IDS 白名单判断是否入账，跨仓。二是 ExplorationTracker 里的动作分类。照这份清单新增一个读证据类的动作，它的结果不会进证据台账，note_finding 和 submit 也就无法引用它。包规格要求列出的 handler、availability、toolsets、phaseGates、test 都已覆盖，所以这条只是完整性缺口，不影响规格交付。"
+   },
+   {
+    "severity": "low",
+    "file": "<workspace>/AlembicAgent/test/tool-runtime-comment-facts.test.ts",
+    "claim": "测试中用来证明 intent 没人读取的守卫只是一条源码正则：/(?:[Aa]llowlist|ALLOWLIST)\\??\\.intent\\b/，换成解构或下标就能绕过。其余断言大多只是检查本提交自己写进注释的措辞（例如「仅声明」「深拷贝」「文件归属」），带有自证性质。真正有约束力的只是几条源码形状的正则。"
+   },
+   {
+    "severity": "low",
+    "file": "<workspace>/AlembicAgent/test/DimensionSchemaVariant.test.ts",
+    "claim": "I29 根因中的「按引用直达 provider」这一过时说法在测试注释里仍然存在。该测试文件不在 P01 的文件清单内，所以不算越界遗漏，但同一条过时说法在仓库里没有清干净。"
+   }
+  ],
+  "summary": "bf940f1 只改了注释。用去掉注释后的 JS 产出比对，7 个源文件提交前后完全一致；public API 签名快照也没有涉及。改动的文件与 P01 的清单完全一致，另外只多了一个测试文件。包里写的是「无需新测试」，额外加测试不改变行为，不算范围漂移。新测试在 bf940f1^ 上 7 条全部失败，在 bf940f1 上全部通过，RED/GREEN 成立。HEAD 快照的 quick 检查（tsc、lints、相关 vitest）全部通过。I29 列出的各项基本都已消除：registry 文件头不再说「只需在此文件加一行」，改为列出同步位置，逐项核对属实；变体注释改成「上游投影已深拷贝，变体只改并返回克隆」，与 cloneJsonSchema 和 selection.projectAction 的实际代码一致；recipeAuthoringGate 里的「逐字节复刻」改为「以 AlembicPlugin 为基线，另加符号链接越界判定」，与 Plugin 源码对照分支顺序、违规码和文案确实一致，realpath 的说法也成立，createOrStage 写路径属实，Alembic 主仓库也确实没有第二份 resolver；E5 悬空注释已移到 buildEvidenceCandidatesHint 上方；terminal 文件头的执行顺序和 enforceOutputLimit 的归属符合代码。I47 的短期修法（注明 intent「仅声明、当前不执行」）在 bf940f1 时点属实：src 和宿主都不读取 intent。可以举证的缺陷只有一条，严重度低：memory.ts 中被重写的 M3 注释仍把 terminal 列为无路径、未核实的采集来源，而 M2/P1c 会给 terminal.exec 条目归属 file，这类发现实际被判为 verified。scratchpad 复现在 bf940f1 和 HEAD 上都成立。这正是 P01 要纠正的那类注释漂移，所以判为 defect，修复只需改一处括注。另有三条低严重度问题：registry 文件头的同步清单漏了证据采集白名单（Core 的 EVIDENCE_TOOL_IDS）和 ExplorationTracker 的动作分类；intent「无人读取」的正则守卫可以被解构绕过，变异体仍全部通过；DimensionSchemaVariant.test.ts:57 仍保留「按引用直达」的旧说法。以下几点只是推测或背景，不计为缺陷：其一，Alembic 宿主的 SandboxExecutorBridge 本来就固定 network:'none'，所以注释说的「仍可能联网」只在 sandbox-exec 不可用、嵌套沙箱或被禁用而走 directExec 时才成立，措辞有所保留，不算错；其二，recipeAuthoringGate resolver 里的裸 catch 会把 resolveProjectPath 抛出的任何错误（例如 EACCES）都归为 resolves outside，而且不记日志，这是既有代码，不属于 P01 范围；其三，I47 根因里提到的 tool-runtime-contract.test.ts:576 只锁定 intent 声明本身，这处没有改，但 P01 的文件清单也没有包含它；其四，后续提交 118c063（P38）已经把 intent 改为透传给执行器，并同步更新了本提交加入的注释和测试，HEAD 上一致。"
+ },
+ {
+  "key": "L4-P2",
+  "hash": "ad1729e",
+  "verdict": "defect",
+  "issues": [
+   {
+    "severity": "low",
+    "file": "src/tools/runtime/handlers/recipeProductionAdapter.ts",
+    "claim": "distinctSorted 新加的注释说固定 en 后“英文、中文环境下与历史顺序一致”。这句话只对 ASCII 引用成立。evidenceRefs 是项目相对路径，路径里含汉字时，zh_CN 默认区域进程的历史顺序和 en 固定后的顺序不同。所以中文环境下以前撰写的配方，重新撰写后 profileHash/documentSetHash 会变。注释低估了持久化哈希的影响面，而待决事项⑥要依据这个影响面来决定是否迁移。"
+   }
+  ],
+  "summary": "结论：功能修复成立，只有一处注释不准确（低），所以 verdict 记为 defect。\n\n1）根因是否消除：I27 已消除。distinctSorted 是 retrievalProfile.provenance 唯一的构造点，evidenceRefs/sourceFieldRefs 都经它排序，现在改为 localeCompare(right,'en')。HEAD 上这个文件里没有别的没传区域的 localeCompare。我找不到提交后还能因进程区域不同而改变排序的输入。I28 的三项也都消除了：\n- knowledge.ts 的重导出已删，模块现在只导出 handle。\n- KnowledgeRepoLike 已删。它在仓内、公开入口和相邻仓库里都没有引用；contracts.ts 也没有被任何 export * 带出，public-api-boundary lint 通过。\n- code.search 现在只读 Array.isArray(params.patterns)。router.explain 每次调用都先做 Ajv 校验（coerceTypes:false，patterns 是 required 且类型为 array），仓内没有绕过 router 调用 handler 的路径，所以原来的单数回退确实走不到。字符串 patterns 被逐字符拆成多个搜索的问题也一起消除了，测试在旧代码上复现了这个问题。\n\n2）仓库规则：改动不涉及 catch、throw 或 as any，花括号齐全，中文注释也有。唯一的问题是上面那条：注释说“中文环境下与历史顺序一致”，路径含汉字时不成立。另外，非数组 patterns 和缺失 patterns 现在合成同一条 fail 文本，没有单独打日志。不过这条路径只有绕过 router 直接调用 handler 时才会走到，提交前同样没有日志，不算本提交引入的问题。\n\n3）测试：新增的 7 个断言在 ad1729e^ 上全部失败，在提交后全部通过，不是自证。区域排序测试的做法是模拟进程默认区域，正好卡住“没传区域参数”这个根因。router 拒绝单数 pattern 那条用例在旧代码上本来就通过，它是用来记录“回退走不到”这个前提的守护测试。\n\n4）范围：改了包内列出的 4 个源码文件和 2 个测试，另外新增一个 code.search 测试文件，都和本包直接相关。公开导出名和种类都没变。\n\n5）回归：HEAD 快照的 quick 检查通过；在 ad1729e 自身上 tsc、公开面 lint 和相关测试也都通过。\n\n推测、没有算作问题的几点：\n- TOOL_REGISTRY 是公开导出，外部宿主理论上可以绕过 router 直接调 handler 并传单数 pattern。但相邻仓库只经 ToolRouterAdapter 调用，没有找到这样的消费者。\n- agent 层的 EvidenceCollector、analysisArtifact、ActiveContext 等仍读取 args.pattern。这些不在 L4 范围内，I28 已写明 SignalDetector 另行处理。"
+ },
+ {
+  "key": "L4-P4",
+  "hash": "7bbd6bd",
+  "verdict": "sound",
+  "issues": [
+   {
+    "severity": "low",
+    "file": "src/tools/runtime/adapter/ToolRouterAdapter.ts",
+    "claim": "I02 的 adapter 半边只修了 execute()。explain() 的 catch 没动：宿主 getAvailability 抛错时仍返回 stage:'discover'（模型参数类），既不打日志也没有诊断。同一个宿主故障，从 execute 进来报 tool_host_context_failed，从 explain 进来却是静默的 discover，两条入口归类不一致。"
+   },
+   {
+    "severity": "low",
+    "file": "src/tools/runtime/router.ts",
+    "claim": "routerExecutionFailure 归类时不看 ctx.abortSignal。handler 因为取消抛出 AbortError，会被记成 tool_handler_threw（处理器崩溃），并打一条 warn；adapter 那边同时把信封 status 置为 'aborted'。结果是同一个信封里状态说取消、诊断说崩溃。父提交下这种情况的 warnings 为 []，所以这个矛盾是本提交新带进来的。"
+   },
+   {
+    "severity": "low",
+    "file": "src/tools/runtime/router.ts",
+    "claim": "新的归类函数对非 Error 抛出值直接 String(err)，没有保护。handler 抛出 null 原型对象时，归类函数自己会抛错：router.execute 被 reject（这一点修复前就存在），adapter 再把它记成 tool_router_failed/stage 'adapter'。对这类输入，“handler 崩溃”仍然和适配层故障分不开。"
+   },
+   {
+    "severity": "low",
+    "file": "test/tool-runtime-contract.test.ts",
+    "claim": "新增的第三个归类码 tool_router_failed 没有测试，router 的 'router' 阶段和 adapter 的 'adapter' 阶段都没覆盖。另外两个码 tool_handler_threw 和 tool_host_context_failed 有 RED 测试。"
+   }
+  ],
+  "summary": "结论 sound：I02 根因在主执行链上已经消除，测试也是真的 RED→GREEN。剩下 4 条都是 low 级的遗留或边角问题，没有能复现到原问题的现实输入。\n\n1）根因：\n- 截断：enforceOutputLimit 实际截断时会设 degraded=true，handler 没声明 resultStatus 时置为 partial，并追加 tool_output_truncated。handler 没有 _meta 时会补建；遇到 code_read_partial_view 这个同义码不重复追加。terminal 非零退出码的 'error' 不会被覆盖。\n- 异常归类：router 的 catch 按阶段分成 tool_handler_threw、tool_host_context_failed（排队后重读可用性失败）和 tool_router_failed；adapter 的 execute 对 getAvailability 和 create 分别标 tool_host_context_failed(stage)。\n- schema：parameters.ts 不再用 void err 丢弃错误，保留单行、300 字以内的 Ajv 说明；失败结果按 schema 内容缓存，只记一次 tool_parameter_schema_invalid 日志；explain 映射到 execute/blocked，对外即 TOOL_UNAVAILABLE。\n- 我尝试构造原问题复现：P3（handler 显式 success 加截断）按决策保持 success；实际只有 code.write 设显式 success，而它返回对象数据、也没有 maxOutputTokens，所以碰不到。没有能在主链复现原问题的输入。\n- 遗留：adapter.explain 的 catch 仍把宿主可用性故障静默归为 discover（issue 1），但目前没有生产消费方。\n\n2）规则：新 catch 都写成 catch (err: unknown)；没有 as any，没有新增 throw；花括号与中文注释齐全；截断、schema 失败、各阶段异常都有日志或诊断。biome 检查干净。\n\n3）测试：父提交快照上 12/14 失败，剩下 2 条是守护用例，说明测试能抓到修复前的行为。断言针对可观察的信封字段、日志条数和 handler 未被调用，不是在复述实现。注册表守护用例还自检了它能识别坏 schema。缺口是 tool_router_failed 没有测试（issue 4）。\n\n4）范围：只改了包里列出的 4 个文件。公开出口（runtime/index.ts）不变；新增的 toolParameterSchemaError 等只在内部模块 parameters.ts 导出，没有进公开出口。可见行为变化（partial/degraded、TOOL_UNAVAILABLE、失败信封带警告码）都在决策 P04 授权范围内。\n\n5）回归：HEAD 快照下 contract 测试 218/218 通过，5 个相邻测试文件 1116/1116 通过，tsc 和 quick lints 全部 PASS。\n\n只作推测、不算缺陷的观察：\n- 测试专用的 toolParameterSchemaError 会把失败结果写进缓存但不上报。如果它先于运行期被调用，那次一次性的 tool_parameter_schema_invalid 日志就不会再出现（探针 P4 计数为 0）。目前只有测试调用它。\n- schema 编译失败排在 capability 检查之前，所以无权限的调用遇到坏 schema 时报的是 TOOL_UNAVAILABLE 而不是 TOOL_ACTION_DENIED。这个先后顺序是原有的参数校验位置决定的。"
+ },
+ {
+  "key": "L4-P6",
+  "hash": "7524a77",
+  "verdict": "defect",
+  "issues": [
+   {
+    "severity": "medium",
+    "file": "src/tools/runtime/cache/DeltaCache.ts",
+    "claim": "The fallback test at line 252 does not measure the delta text. It compares the number of changed lines against the file's line count, and the raw characters of the changed lines against the file length. It leaves out the '- '/'+ ' prefix and newline on each line, the '@@ line N @@' header on each hunk, and the blank line between hunks. So a delta longer than the full file is still returned as mode 'delta'. The package approach asks for 'diff 不小于全文时回退 full', and the commit message claims 'returns mode full whenever the delta is not smaller than the file'; both are false for scattered edits. The I04 symptom, a code.read re-read cut by the router's 5000-token limit, can still be reproduced after the fix. The insert/delete misalignment case itself is fixed."
+   },
+   {
+    "severity": "low",
+    "file": "test/tool-runtime-contract.test.ts",
+    "claim": "No test exercises the second fallback condition, `changedChars >= newContent.length`. The new test 'falls back to a refreshed full baseline…' only triggers the line-count condition (changedLines=80 ≥ 40)."
+   },
+   {
+    "severity": "low",
+    "file": "src/agent/memory/ActiveContext.ts",
+    "claim": "This commit deleted computeSimpleDiff and the '[no visible changes]' output it produced. The comment on DELTA_NO_VISIBLE_CHANGES still points to it and was not updated. This is a stale comment only and does not change behaviour; that output could not happen before either, because identical content has the same md5 and returns 'unchanged' first."
+   }
+  ],
+  "summary": "Verdict: defect. The fallback rule that is meant to bound the delta's size is incomplete (medium); the main bug is fixed.\n\nWhat was confirmed:\n- Main root cause fixed. The old diff compared lines by position, so inserting or deleting one line turned every later line into a -/+ pair. The new code trims the shared prefix and suffix and runs LCS on the middle. All 8 new tests fail on 7524a77^ and pass on 7524a77 and HEAD.\n- Delta correctness. Across 3000 random edits, every delta could be applied in reverse from its hunks to rebuild the old content, so the hunk line numbers are correct.\n- Entry slimming. Fingerprint-only entries now store content ''.\n- Single fingerprint. The md5 fingerprint exists only in DeltaCache, and isFresh gives the same result as the old md5 comparison. The write gate stays correct when the cache was registered by a range read, and the fallback for caches without isFresh logs a warn diagnostic.\n- Repository rules. No catch, as any or throw was added, braces are complete, and comments are in Chinese. The full fallback, the positional fallback and the legacy freshness path all log.\n- Scope. The DeltaCacheLike change is explicitly covered by the package approach. Exported names and kinds are unchanged. The host (Alembic) only uses new DeltaCache, and its existing test expectation still holds.\n- Regression. The HEAD snapshot passes tsc and the quick lints, and 389 tests across 6 related test files pass.\n\nWhat is wrong:\n1. Fallback criterion (medium). The fallback to full compares the count of changed lines and their raw characters, not the length of the delta text. It leaves out the prefix on each line, the hunk headers and the blank lines between hunks. When roughly 40–50% of lines change in scattered hunks, or lines are short, the delta can be longer than the file and is still returned as delta. On a 500-line file of 35-char lines, the re-read delta is 5719 tokens while the full read is 4973, so the router cuts the re-read with code_read_partial_view. That is the truncation symptom I04 describes, through a different input. The package approach's 'diff 不小于全文时回退 full' and the commit message's claim are not met. This is not a regression; the old code gave the same delta for this input.\n2. Untested condition (low). Deleting the changedChars condition leaves every related test passing.\n3. Stale comment (low). The comment in ActiveContext.ts still names the deleted computeSimpleDiff.\n\nNot proven, so not counted as defects:\n- set() was widened to receive undefined for hash. A third-party DeltaCacheLike implementation that uses the hash would get undefined at runtime. The package explicitly allows this, and no implementation like that exists in the workspace.\n- The positional fallback cannot be reached through code.read in production, because code.read only calls check() on files of 500 lines or fewer. It is only reachable through direct calls to the public API.\n- The fallback reason is only logged; it is not surfaced to the model through diagnosticWarnings."
+ },
+ {
+  "key": "L4-P9",
+  "hash": "90bcf38",
+  "verdict": "sound",
+  "issues": [
+   {
+    "severity": "low",
+    "file": "src/tools/runtime/compressor/parsers/GitStatusParser.ts",
+    "claim": "The human-format parser still drops some file lines without falling back to raw. That contradicts the new module doc (lines 5-8: '任一行无法归入桶…返回 null') and the commit message ('returns null for unbucketed lines'). Lines 159-170 test section headers and the '(use ' hint prefix on the trimmed text before the indentation check at line 171. As a result, a tab-indented untracked entry named 'Untracked files.md' or '(use me).txt' is treated as a section header or a hint, and it disappears from the summary. The parent commit behaves the same way, so the commit did not introduce this. It is a leftover case of the I08 root cause ('无法完整表达就回退原文' guard is missing)."
+   },
+   {
+    "severity": "low",
+    "file": "src/tools/runtime/compressor/parsers/GitStatusParser.ts",
+    "claim": "When `-uno` or `status.showUntrackedFiles=no` is set and changes are staged, git prints the line 'Untracked files not listed (use -u option to show untracked files)'. Line 163 matches it with startsWith('Untracked files') as a section header, so the summary drops the fact that untracked files are hidden. A model reading the summary could conclude that there are no untracked files. This predates the commit (the parent behaves the same)."
+   },
+   {
+    "severity": "low",
+    "file": "src/tools/runtime/compressor/parsers/GitDiffParser.ts",
+    "claim": "The 'Unmerged' alternative in STAT_FILE_VALUE_RE (line 96) is dead code. Git excludes unmerged entries from the file count in the summary line, so any --stat output with a 'path | Unmerged' line fails the count check at line 127 and always falls back to raw. Falling back is safe and produces no wrong facts. However, the comment that calls this 'stat 部分的全部合法形态…未合并' and the regex branch never actually take effect."
+   }
+  ],
+  "summary": "Conclusion: sound. All three root causes listed in I08 are actually fixed, and I could not find an input that still reproduces any of them:\n(1) The human format now buckets by change type with the shared bucketFor rule. Real git output gives exactly the same buckets in human and porcelain format (s-mixed vs s-mixed-short), and an unstaged deleted file is now reported as deleted.\n(2) 'HEAD detached', 'Your branch …' and the two-line diverged notice are kept as the branch line.\n(3) ' A' goes into the intent-to-add bucket, and an empty summary returns null, so an empty string is no longer passed off as a compression result.\n(4) `diff --stat` keeps every per-file line, and anything that cannot be fully represented (--stat-count ellipsis, --summary, count mismatch) falls back to raw.\n\nTests: on the pre-commit source, all 14 new RED cases fail and pass after the commit. They cover every RED item P09 requires. The assertions are behavioral expected strings, including a human-vs-porcelain equivalence check, so they do not just restate the implementation. The 4 fallback guards and the shortstat case already pass before the commit; they are regression protection.\n\nRules: no new catch blocks, no `as any`, no throw; every if has braces; non-obvious logic has Simplified Chinese comments. Each null fallback is logged by OutputCompressor as reason=unrecognized-output. The parsers cannot log themselves because layer-contract allows them no imports. A limitation: the log reason is generic and does not distinguish the new null triggers (unmerged section / count mismatch / empty summary).\n\nScope: only the 3 files P09 lists were changed. The public export names and signatures (parseGitStatusOutput/parseGitDiffOutput) are unchanged, and the visible output changes all fall within the authorization of decision P09. Staged and unstaged deletions/renames now share one bucket and lose the staged distinction. This follows from the approved alignment with porcelain and is not new scope.\n\nRegression: the HEAD snapshot quick check passed (136/136).\n\nResidual issues (all low; the first two predate the commit):\n- Untracked entries whose names look like a section header or start with '(use ' are still silently dropped, which contradicts the commit's claim that every unbucketed line returns null.\n- The 'Untracked files not listed' notice is swallowed.\n- The 'Unmerged' alternative in the stat regex can never pass the count check.\n\nProcess note: I ran real git to generate fixtures in scratch repos inside the scratchpad, and cleared and rebuilt scratchpad directories with generic names such as repo/clone/up.git/fixtures. Nothing in the AlembicAgent repository was modified and no git write was made there."
+ },
+ {
+  "key": "L4-P10",
+  "hash": "9340b92",
+  "verdict": "defect",
+  "issues": [
+   {
+    "severity": "medium",
+    "file": "src/tools/runtime/compressor/parsers/LintOutputParser.ts",
+    "claim": "I09 的根因没有完全消除。stylish 状态机把每一个不缩进的非空行都当成新的文件头（9340b92 第 96 行 `currentFile = line.trim()`），唯一的有效性校验是“明细计数等于摘要计数”（第 104 行）。真实 ESLint 输出里有多行消息（typescript-eslint recommended 规则 @typescript-eslint/no-empty-object-type 的消息就是用 '\\n' 拼起来的），消息的续行被当成文件名，同一文件后面的问题都挂到这个假文件名下。计数仍然对得上，所以不会回退，压缩后的摘要直接给出错误的文件归属，规则 id 和消息续行也丢了。HEAD cfd2106 上仍能复现，而且摘要前面加了 [summarized by lint-output] 标记后才交给模型。"
+   },
+   {
+    "severity": "low",
+    "file": "src/tools/runtime/compressor/parsers/TreeParser.ts",
+    "claim": "I10 要求遇到 ls 长格式就整体回退，这一点只做到了一部分。LS_LONG_FORMAT_RE（第 31 行）只认从行首开始的权限列，LS_TOTAL_RE（第 32 行）只认 'total <整数>'。`ls -ls`/`ls -li` 会在权限列前加块数或 inode，用文件或 glob 作参数时也不输出 total 行，这样的行仍然进 find 分支，被按 '/' 切开：行序打乱，文件被伪造成带子节点的目录。GNU `ls -lsh` 的 'total 48K' 同样不会被拒绝。决策要求的“ls 长格式不再走 TreeParser”因此没有完全兑现，HEAD 上仍能复现。"
+   },
+   {
+    "severity": "low",
+    "file": "src/tools/runtime/compressor/parsers/TestOutputParser.ts",
+    "claim": "pytest 的失败名是从全文里逐行找 '^(FAILED|ERROR) ' 前缀（第 49、83 行），没有限定在 'short test summary info' 段内。如果用户关掉了 short summary（-rN），而某个失败用例在 Captured stdout 里打印了一行以 'FAILED ' 或 'ERROR ' 开头的文本，提取到的条数刚好等于 failed，第 299 行的守卫就会放行，摘要里出现一个错误的失败名。"
+   }
+  ],
+  "summary": "结论：defect。主要问题是 ESLint 解析仍会产出错误事实，能用真实工具输出复现；另有两个 low 级的残留。\n\n**已修好的部分**\n- 9340b92 的大部分修复成立：\n  - ESLint stylish 加了文件块状态机，摘要计数对不上时回退原文；\n  - pytest 改为读 short summary，ERROR 单独标注；\n  - mocha 解析编号失败块并计入 pending；\n  - pytest/mocha 有失败计数却拿不到失败名时回退原文；\n  - Biome 专用解析按决策移除；\n  - Tree 拒绝权限列开头的长格式、total 和符号链接行，目录带 isDir 标记，被过滤条目在结尾给计数提示，命令显式指向被忽略名时关闭过滤，并有 info/warn 诊断；\n  - npm 审计正则支持单级和括号明细，无法识别的漏洞行回退原文。\n- 测试不是自证式的：父提交上有 39 条新增或改动用例失败（RED），本提交上 113/113 通过；HEAD 快照 quick 检查和这个测试文件 136/136 通过，没有回归。\n- 仓库规则：catch (err: unknown)、无 as any、无 throw、花括号、简体中文注释都符合；新增的回退和跳过路径都由 OutputCompressor 记了日志。\n- 范围：新增的 parseInContext/TreeListingResult 没有进公开导出。formatResult 增加 skipped、Biome 改走 generic 都在决策已认可的风险之内。没有发现越界。\n\n**可以举证的残留问题**\n1. （medium）ESLint 多行消息导致错误归属。stylish 状态机把每个不缩进的行都当成文件头。真实的 typescript-eslint recommended 规则 no-empty-object-type 输出多行消息，续行被当成文件名，同一文件后面的问题被归到假文件下。计数照样对得上，所以不会回退，模型拿到的就是错误的文件归属。这是 I09“摘要命中即接管”在新形态下的复现，HEAD 上同样存在。\n2. （low）`ls -s`/`ls -i` 长格式仍被打乱。行首是块数或 inode 的长格式，在用文件或 glob 作参数时没有 total 行，仍然被当作 find 路径：行序打乱，文件被伪造成目录。GNU 的 'total 48K' 也不会被拒绝。I10 只修了以权限列开头的情形。\n3. （low）pytest 失败名可能取错。失败名的提取没有限定在 short summary 段内。使用 -rN 时，如果捕获输出里有一行以 'FAILED ' 开头，摘要会给出错误的失败名。\n\n**猜测或轻微问题（不算 defect）**\n- mocha 的 describe 标题以冒号结尾时，失败名会被截在第一个冒号处，信息还在但名字不准。\n- 消息里自带“缩进 + 编号)”的行可能被误认成新的失败块，这条只用构造输入验证过。\n- `find -path '*dist*'` 这类 glob 不会关闭过滤，但结尾有省略提示。\n- 文件 .DS_Store 被过滤时，提示写成 'under .DS_Store'，措辞不太对。\n- ESLint 摘要行之后的 '--max-warnings' 超限提示被静默丢弃。\n- vitest/jest 没有套用“失败数大于 0 却没有明细就回退”的守卫，因为它们的失败详情写在 stderr，而压缩器会原样保留 stderr。我核对过 vitest 4.1.6 源码，失败详情确实走 logger.error，这个理由成立。"
+ },
+ {
+  "key": "L4-P11",
+  "hash": "e6f33d9",
+  "verdict": "sound",
+  "issues": [
+   {
+    "severity": "low",
+    "file": "src/tools/runtime/compressor/OutputCompressor.ts",
+    "claim": "Before the parsers finish loading, compressSync logs a parsers-not-loaded warn on every matching call, not once. I12's fix text says to log it once (记一次), and the code comment says it will not flood the log (不会每次都刷屏). It also warns for a compound command such as 'git status | cat'. After loading, that command goes to the info-level compound-command fallback and would never use a parser, so before loading it is wrongly warned as a missed parser."
+   },
+   {
+    "severity": "low",
+    "file": "src/tools/runtime/compressor/parsers/GrepParser.ts",
+    "claim": "The inner catch in tryJsonFormat still wraps all per-line handling, not just JSON.parse. An exception from a parser bug inside that block is classified as unrecognized-output (info), not parser-error. The commit added a comment that defines this catch as format probing (格式探测), so the parser-error branch of I12 is reachable only outside this block."
+   }
+  ],
+  "summary": "Verdict: sound. I07's root cause is removed, and so is the compressor part of I12. I found no defect that breaks the package goal, no scope drift, and no change to the public export surface.\n\nI07:\n- When a command matches the git-diff parser (keepRawWithinBudget=true) and plain fits the budget, the raw text is returned directly (line 240).\n- Over budget, the summary goes out with a first-line marker '[summarized by <parser>; raw N chars]', applied to all parsers as the decision says.\n- On the generic path, within-budget output is only ANSI-stripped (line 291). collapseRepeats runs only over budget, and the public cleanOutput is unchanged.\n- I tried to reproduce the original problem with git diff --cached/HEAD~1, git -C/--no-pager diff, git show, git log -p, a colored diff with stderr, 'a\\n\\n\\n\\n\\nb', and repeated }. Every within-budget case kept the raw text; git log -p goes back to raw because the parser cannot recognize it.\n- Residuals that the decision explicitly accepted: other parsers still summarize within budget, and the summary is longer than the raw text for tiny outputs. When generic output is over budget and collapsing makes it fit, the '(repeated N times)' lines still have no marker.\n\nI12 (compressor part):\n- Each of the 8 parsers is split into a parseStrict that throws plus a public parse that never throws. The compressor loads only parseStrict, and TreeParser.parseInContext no longer swallows exceptions. So the parser-error branch (line 284) is reachable, and the log carries only the error class name.\n- Empty stdout and '[no output]' skip the parser and log at debug. unrecognized-output, compound-command and all-entries-ignored drop to info.\n- The implementation does not follow the decision's literal \"parser catch calls reportParserError\" approach. The reason holds: config/layer-contract.json pins parser modules to zero imports, so they cannot log. The public parse still swallows silently, but no consumer exists in this repo or sibling repos, and the decision required keeping the never-throw contract.\n\nRepository rules:\n- catch (err: unknown) is used throughout; no as any, no non-Error throw, no missing braces.\n- New branches have Simplified Chinese comments, and every fallback, skip and keep-raw path has a warn, info or debug log. Biome is clean.\n\nTests:\n- All 48 new or changed assertions fail on e6f33d9^ for the correct reason. They pass at e6f33d9 and at HEAD. No case was deleted.\n- The summarized() helper recomputes the marker format, but that format is the decision's exact requirement, not a restatement of internal implementation.\n- The parser-error tests inject the fault by mocking String.prototype.trim. That is fairly invasive, but it does prove the exception is thrown inside the try. hasParsableStdout uses a regex instead of trim, probably partly to fit this test technique, which is harmless.\n- Weakening: the --stat/--shortstat tests changed to a parse-level assertion plus raw passthrough within budget. The stat-only summary is no longer covered on the over-budget compressor path. This is a small coverage drop.\n\nTwo low-severity issues are listed separately:\n1. Before parsers load, compressSync warns on every call instead of once, and also warns for compound commands. compressSync has no production caller.\n2. GrepParser's JSON inner catch still classifies bugs inside that block as unrecognized-output, which is a design choice the commit documents.\n\nRegression: the HEAD snapshot quick check passed (tsc, 8 lints, 1045 tests)."
+ },
+ {
+  "key": "L4-P12",
+  "hash": "c27d13f",
+  "verdict": "defect",
+  "issues": [
+   {
+    "severity": "medium",
+    "file": "src/tools/runtime/handlers/terminal.ts",
+    "claim": "The I11 root cause is only fixed for ASCII output. The compressor still budgets in UTF-16 characters (tokenBudget*4), while router.enforceOutputLimit counts estimateTokens, where a CJK character is 0.5 token. With CJK output under the production setup (host budget 8000, maxOutputTokens 4000), output is still cut twice, the compressor marker is cut out by the router, and the head of the [stderr] section is lost. That is exactly the symptom I11 describes. The new test uses only ASCII lines, so it cannot catch this. The router comment (router.ts:514-518) admits this residual, but the package goal of making the compressor the cut that actually applies is not met for a common kind of output in this Chinese-language repo (git log, cat, rg on Chinese text)."
+   },
+   {
+    "severity": "medium",
+    "file": "src/tools/runtime/handlers/terminal.ts",
+    "claim": "Moving the actual truncation into the handler silently changes the envelope status of a truncated exit-0 terminal result from 'partial' to 'success'. P04 (I02) decided that a truncated result gets degraded=true and, when the handler set no resultStatus, resultStatus='partial'. The handler now sets only degraded and a terminal_output_compressed warning. Its comment says this replaces the router's degraded signal, but the partial status is dropped. The package and decision files do not authorize this status change. It shows up to the host and to the model: ActiveContext keyFacts read 'terminal success (callId)' instead of 'terminal partial', and the DiagnosticsCollector toolCalls status changes. Test 1 checks degraded only and never checks resultStatus."
+   },
+   {
+    "severity": "low",
+    "file": "src/tools/runtime/handlers/terminal.ts",
+    "claim": "degraded and terminal_output_compressed are set from the raw output length, not from whether the compressor actually truncated. The parser summary of a large npm test run is now marked degraded. The same kind of summary of a small run is not. The parser summarizes no matter the budget, so the signal is inconsistent: the same lossy summary gets different flags depending only on raw size. Before this commit neither case was degraded."
+   },
+   {
+    "severity": "low",
+    "file": "src/tools/runtime/handlers/terminal.ts",
+    "claim": "normalizeExecutorResult normalizes stdout, stderr and exitCode with a diagnostic, but a malformed diagnostics field from the host executor still falls back silently to sandboxed=true and fallbackUsed=false. No terminal_executor_result_normalized warning and no warn log are produced. This conflicts with I35's 'normalize host results and add a diagnostic when that happens' and with the repo rule that every fallback path logs. The fallback itself predates this commit, but it sits inside the normalization scope this commit claims to cover."
+   }
+  ],
+  "summary": "Conclusion: defect (two medium, two low). Most of the commit does land as the package asks, but the I11 root cause is only removed for ASCII output, and the change silently drops the 'partial' status that P04 decided for truncated output.\n\nWhat holds up:\n- Audit records now use stable classification codes (invalid / blocked / blocked-allowlist / exit / interrupted / executor-threw). All rule ids are static kebab-case constants, so they pass SAFE_TOKEN_RE, and no command text reaches the audit record.\n- The fallback exit code is guarded with typeof/Number.isInteger. Under maxBuffer overflow, Node's error has killed undefined, so the result is correctly exit 1 plus terminal_exit_code_normalized.\n- stdout/stderr/exitCode from the host executor are normalized, and non-finite or below-1 timeout values fall back to 30000 with a diagnostic.\n- The two empty catches are replaced with typed catches plus warn logs and diagnostics.\n- The schema is left as is, only the description changes, as the decision asked.\n- No as any, braces everywhere, Simplified Chinese comments throughout. No public exports change; router.ts gets only a comment.\n- Pure HEAD snapshot: tsc, quick lints and the three related test files (1263 tests) all pass.\n\nTests:\n- 18 of the 19 new tests fail on c27d13f^ for the expected reasons, so they are real RED tests.\n- The reserve mutation shows the prefix/suffix-reserve test is effective.\n- The router surrogate test already passed on the old code because P04 fixed it. It is a guard, not a RED test.\n- Not reusing truncateOutput in the router deviates from the decision text, but the I11 fix allowed 'or handle surrogate halves', and that already holds.\n\nProblems:\n- (1) For CJK output the compressor budget (characters × 4) and the router's estimateTokens (0.5 per CJK character) still disagree by a factor of 2. Under the production 8000/4000 setup the output is still cut twice and the head of [stderr] is still lost. The probe gives the same result as c27d13f^. The router comment admits this, but the tests cover only ASCII.\n- (2) An exit-0 long output truncated by the compressor now reports envelope.status 'success' where it used to report 'partial'. ActiveContext keyFacts and the DiagnosticsCollector status both change, and no decision covers this.\n- (3) degraded is decided from raw length, so the same kind of parser summary gets different flags depending only on raw size.\n- (4) A malformed diagnostics field from the host executor still falls back silently to sandboxed=true with no diagnostic. The fallback predates this commit, but it is inside the scope I35 asks to normalize.\n\nSpeculation, not counted as defects:\n- The timeout normalization warn log fires even for commands that are blocked afterwards, and the warning is not attached to blocked results.\n- When no compressor is injected, the skip path has no log of its own and relies on router truncation diagnostics.\n- A cwd that resolveProjectPath rejects for any reason is recorded as cwd_outside_root, a coarse label, though it is what the package specified."
+ },
+ {
+  "key": "L4-P14",
+  "hash": "fbb1abc",
+  "verdict": "defect",
+  "issues": [
+   {
+    "severity": "medium",
+    "file": "src/tools/runtime/handlers/code.ts",
+    "claim": "The root-cause class 'path-type glob silently returns 0 hits and is reported as complete' is still there for dot-prefixed path segments. rg's whitelist --glob takes precedence over the hidden rule, so it includes hidden files and directories the glob matches. The fallback uses path.posix.matchesGlob, which has dot:false: wildcards do not match names that start with '.', and the hidden rule then drops those entries. The result is success, total=0, no incomplete flag and no code_search_fallback_glob_unsupported. I14's fix asked for shapes outside fallback capability to be rejected explicitly or given a diagnostic. The implementer knew about this gap (comment at line 1912) and did neither. FALLBACK_NOTICE (line 1808) also tells the model the fallback uses 'ripgrep-style globs'."
+   },
+   {
+    "severity": "low",
+    "file": "src/tools/runtime/handlers/code.ts",
+    "claim": "On macOS, Node's path.posix.matchesGlob is case-insensitive, but rg globs and .gitignore matching are case-sensitive. A negated user glob, or a wildcard .gitignore rule, therefore excludes files rg would search. The result is a silent false negative reported as complete. The only trace is a code comment; there is no diagnostic and no partial flag."
+   },
+   {
+    "severity": "low",
+    "file": "src/tools/runtime/handlers/code.ts",
+    "claim": "The RootGitignore comment says unapplied .gitignore lines can only widen the search ('少应用只会多搜（超集），不会漏搜'). That is false for skipped negation lines. Dropping a '!' re-include line shrinks the search set. The skipped count is only logged; the model gets no diagnostic and the pattern is not marked partial."
+   },
+   {
+    "severity": "low",
+    "file": "test/tool-runtime-contract.test.ts",
+    "claim": "The new tests use real rg as an oracle, but the fixture is built so the gaps above cannot show up. The only hidden entry (.hidden/h.ts) sits inside a hidden directory, where both engines skip it. No hidden file is matched by a whitelist glob, no hidden directory sits under a src/** glob, and no fixture covers a case variant. The rg comparison passes while the dot and case divergences go undetected. Also, the two cancellation cases and the '*.log' case already pass on fbb1abc^, so they are characterization tests, not RED tests."
+   }
+  ],
+  "summary": "结论：defect（中等）。这个提交解决了 I14 列出的大部分具体症状，但根因所指的“fallback 静默 0 命中、却当作完整结果返回”在点开头路径段上依然能稳定复现，而修法要求的“超出能力的形状显式拒绝或给出诊断”没有做到。\n\n已修好的部分（逐项核实过）：\n- 'src/**/*.ts'、'src/**'、'/src/*.ts'、'**/src/*.ts'、'!*.ts' 等 glob 改为 gitignore/override 语义求值；在含 .git 的夹具上，fallback 与真实 rg 结果一致。\n- 文件上限改为全局硬停，未收满 maxResults 的 pattern 标 partial，诊断里写明“fallback file cap”。\n- 子目录 readdir 失败和单文件读失败都会计数、点名，pattern 标 partial，不再让整次搜索失败或被静默跳过。\n- 两个引擎共用单一忽略集，RG_EXCLUDE_GLOBS 的顺序和内容与旧列表逐项相同；STRUCTURE_IGNORED_DIRS 的成员与旧 IGNORED_DIRS 完全相同，code.structure 行为不变。\n- 只在 git 仓库内应用根 .gitignore，与 rg 一致。\n- glob 超出能力（反斜杠、extglob）时失败返回，并带 code_search_fallback_glob_unsupported。\n- 抽查到的代码关注点：`x/**` 在 Node 下不匹配 x 本身，与 rg 把 `/**` 改写成 `/**/*` 的效果一致；悬空 symlink 走 rejectedPaths，不会误标 partial。\n\n残留缺陷：\n1. 白名单 glob 命中隐藏文件或目录时，rg 会搜索（override 优先于 hidden 规则），fallback 因 matchesGlob 的 dot:false 加上 hidden 规则而漏掉，并报告为完整成功。可复现例子：glob 'src/**'，唯一命中在 src/.storybook/main.ts，fallback 返回 total=0 且没有 incomplete。'*.js' 漏掉 .eslintrc.js 同理。实现者在代码注释里承认了这个差异，但既没有拒绝，也没有诊断，FALLBACK_NOTICE 反而说是 ripgrep-style globs。\n2. macOS 上 matchesGlob 大小写不敏感，'!*.md' 会排除 README.MD，.gitignore 的 '*.log' 会屏蔽 Build.LOG，两者都是 rg 会搜到的假阴性。\n3. RootGitignore 注释声称跳过 .gitignore 行只会多搜，但被跳过的 '!' 重新纳入行会造成漏搜。\n4. 新测试的夹具恰好避开了这些分歧：唯一的隐藏项在两个引擎都会跳过的位置，也没有大小写用例，所以 rg 对照无法发现问题。\n\n测试有效性：新测试不是自证式的，大部分在旧实现上 RED（15 例中 12 例失败），并且会和真实 rg 对照。只有 '*.log' 和两个取消用例在旧代码上也通过，属于特征化测试。\n\n仓库规则：catch (err: unknown)、只 throw Error、花括号、简体中文注释都符合，没有 as any；各降级路径都有 Logger 或诊断。小瑕疵：isInsideGitRepository 用 void err 吞掉了 EACCES，汇总日志里显示成 gitignore=not-a-git-repo，原因被误标。不足以单独算缺陷。\n\n范围：公开导出没有变化，没有越出 P14。fallback 现在会搜索 Packages/，'*.ts,*.js' 这类逗号写法不再按扩展名列表处理，两者都是向 rg 对齐的预期可见变化。symlink 文件仍作为候选，比 rg 多搜，注释已说明沿用旧行为。\n\n回归：HEAD 279a783 快照 quick（tsc、8 个 lint、tool-runtime-contract 218 个测试）PASS；fallback 相关函数从 fbb1abc 到 HEAD 字节级未变。\n\n推测（未举证）：前端项目里 .eslintrc.js、.storybook、.husky 之类的隐藏文件很常见，问题 1 在无 rg 环境下会让 EvidenceCollector 得到错误的负空间信号，实际影响可能比 medium 的措辞更频繁。"
+ }
+]

@@ -1,0 +1,28 @@
+{
+  "verdicts": [
+    {
+      "findingId": "U10-F3",
+      "verdict": "confirmed",
+      "reasoning": "当前代码属实：WorkflowRegistry.ts:20-51 只有 register/unregister/get/has/list，没有执行方法。src 内唯一引用是 src/tools/index.ts:13 的再导出，test/ 没有用例。宿主 ../Alembic 全仓（排除 node_modules/dist）中只有 AgentModule.ts:8 的 import 和 :83 的单例注册，没有任何地方读取 'workflowRegistry'。list() 返回 Map 中存储对象的引用（register 时做了一次浅拷贝，但 list/get 返回的是该拷贝本身），调用方可以就地修改；register 只校验 id，不校验 handler 是否为函数。目前没有运行时影响，属于死代码加公开面冗余，low 合适。去留取决于待决事项②。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "依赖待决事项②（公开面收窄），决定之前不改。若决定收窄：从 src/tools/index.ts 移除再导出，删除 src/tools/workflow/WorkflowRegistry.ts，同步更新 config/agent-public-api-signatures.json（public-api），并由宿主窗口删除 ../Alembic/lib/injection/modules/AgentModule.ts:8 的 import 和 :83 的单例（cross-repo，必须先于或同步于 Agent 侧删除，否则宿主构建会失败）。若决定保留：补上经 ToolRouterContract 的执行入口（带取消和超时、有诊断事件），list()/get() 返回副本，register 校验 handler 为函数，并补单元测试。",
+      "behaviorChange": "public-api"
+    },
+    {
+      "findingId": "U10-F4",
+      "verdict": "confirmed",
+      "reasoning": "属实：routing.ts:10-24 的 createToolRoutingServiceContract 和 resolveToolRouterFromContext 在 src、test、../Alembic/lib、../Alembic/bin 中都没有调用方。serviceContracts 只在 kernel/context.ts:64/195 有类型声明，handler.ts:24/68 只是透传，没有任何生产者写入 toolRouting，因此 resolve 在当前代码中只会返回 null。上一轮台账记录为“保留，明确 deferred”，说明这是已知的空 seam，不是新回归。但空 seam 仍然冻结在公开面上，而且 resolve 返回 null 时无法区分“未配置”和“形状不符”，属于 low 级死代码。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "依赖待决事项②（公开面收窄），决定之前保持现状。若收窄：删除 routing.ts 的两个 helper，连同 context.ts 中的 ToolRoutingServiceContract 和 ToolServiceContracts.toolRouting 字段（如果 serviceContracts 因此变空，也一并评估 handler.ts 的透传），同步更新公开签名（public-api，宿主未使用，无需 cross-repo 改动）。若保留：补单元测试覆盖 null/形状不符/合法三种输入，并让调用方能区分“未配置”和“形状不符”（例如返回原因或发诊断事件）。",
+      "behaviorChange": "public-api"
+    },
+    {
+      "findingId": "U10-F5",
+      "verdict": "confirmed",
+      "reasoning": "属实：test/ 中没有断言 'Invalid tool selection' 或 'Invalid tool action allowlist' 的用例。底层 snapshotToolActionAllowlist 对畸形 allowlist 的拒绝已通过其他路径间接覆盖：tool-availability.test.ts:180-215 经 ToolRouterAdapter 覆盖混合数组、稀疏数组和 null 合同，但走的是 router.ts:173 自己的抛错和 selection.ts 的 'Invalid tool availability' 文案。tool-schema-projection.test.ts:1037 覆盖的是 capability 文案。queryToolSchemas 入口（schemaQuery.ts:202 的 snapshotToolSelection）对非法顶层 selection（如 ['code', 1]、{code: 'all'}）抛错这一点没有直接测试。如果以后有人把它改成返回 null，非法 selection 会落入顶层 null 的“不限制”语义，授权会被静默放宽，而现有测试不会失败。intersectToolActions 的 left 分支在生产中只接收内部产出的 requested，属于防御性代码，右侧非法输入的抛错才有测试价值。只补测试，没有行为变化，low 合适。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "在 test/tool-schema-projection.test.ts 中只增加测试，不改 src：(1) new UnifiedToolCatalog（或现有 fixture catalog）.querySchemas({selection: ['code', 1]})、{selection: {code: 'all'}}、带 hole 的稀疏数组都抛 'Invalid tool selection'，并断言宿主端口没有被调用（防止放宽）；toToolSchemas(['code', 1 as never]) 同样抛错。(2) intersectToolActions(合法 left, {code: 'read'} as never) 抛 'Invalid tool action allowlist'。(3) normalizeToolActions({tool: null}, {tool: []}) 不产出该工具的条目。",
+      "behaviorChange": "none"
+    }
+  ]
+}

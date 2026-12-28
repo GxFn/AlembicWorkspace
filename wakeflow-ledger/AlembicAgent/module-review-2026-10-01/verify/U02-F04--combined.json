@@ -1,0 +1,12 @@
+{
+  "id": "U02-F04",
+  "verdict": "refuted",
+  "reasoning": "行为本身属实：探针 tmp/review-probes/U02-F04/embed-swallow.probe.test.ts 用 OpenAiProvider 嵌入 2049 条文本（OpenAI SDK 单批上限 2048），第一批 200、第二批 401，provider.embed 返回 []，单字符串失败也返回 []。但这是有意且有文档的兼容契约，不是缺陷：(1) AiProvider.ts:377 注释明确“embed 失败不应中断主流程：返回空向量，由上层决定降级策略（与原 Provider 行为一致）”；ClaudeProvider.ts:11/63 同样以 [] 表示不支持嵌入；上一轮台账 files.json 把 AiProvider 职责记为“explicit embedding compatibility”，并把 Claude 的 [] 记为“explicit compatibility outcome”。(2) 该契约的既有消费方按 [] 做降级：Core SearchEngine.ts:895-903 对空查询向量回落到 weighted 检索并记 fallbackReason=empty_query_embedding。(3) 失败并非无痕：LLMGateway.embed 记录 embedding_incomplete completed/requested 后抛出，AiProvider 再以 warn 记录 provider 名与错误消息；取消仍经 throwIfLlmCancelled 传播（test/provider-facades.test.ts:82 覆盖）。(4) 生产不可达：本仓 src 内除四个 provider 的薄壳委托外无任何 embed 调用；宿主 ../Alembic 的向量入口只接 Core FixedEmbeddingProvider（AiModule.ts:71 createEmbeddingProvider，EmbeddingProvider.ts getEmbeddingProvider 注明“旧生成型对象不会变成 embedding”），SearchEngine 的 aiProvider 槽也投影到 embedProvider.embedQuery。(5) 数组输入返回 [] 不是“长度错位的部分结果”，而是“无向量”，与“不支持”同形，按长度校验的调用方可识别。审阅者描述的“按下标取得 undefined / 维度 0 导致 NaN”属于不遵守既定 [] 降级契约的假想调用方。是否把失败语义改为抛错，是公开面去留（待决事项②）的产品决定，不是当前代码的缺陷。",
+  "reachable": "no",
+  "realCallChain": "SDK 消费者 → OpenAiProvider/GoogleGeminiProvider/DeepSeekProvider/OllamaProvider.embed → AiProvider._gatewayEmbed（AiProvider.ts:366-384）→ LLMGateway.embed（gateway/LLMGateway.ts:232-262，部分失败记 embedding_incomplete 后抛出）→ catch 后 warn 并返回 []。宿主生产路径不经过此处：AiModule.ts:71 → createEmbeddingProvider → Core FixedEmbeddingProvider；KnowledgeRetrievalModule.ts:26-30 SearchEngine.aiProvider = { embed: embedProvider.embedQuery }。本仓 src 无其他 embed 调用方。",
+  "probe": "tmp/review-probes/U02-F04/embed-swallow.probe.test.ts：stub fetch，第一次返回 2048 个向量、第二次返回 401；new OpenAiProvider({apiKey:'fixture-key',maxRetries:0}).embed(2049 条) 得到 []，fetch 调用 2 次；随后 embed('x') 同样得到 []。运行 npx vitest run --config tmp/review-probes/vitest.probe.config.mts --maxWorkers=1 U02-F04：1 passed。行为复现，但与注释中声明的降级契约一致。",
+  "adjustedSeverity": "none",
+  "fixGuidance": "无需作为缺陷修复。若用户在待决事项②（公开面收窄）中决定保留 Agent embed 为公开能力并收紧语义，可考虑：数组输入失败时抛出保留 cause 的分类错误、单字符串输入保留 [] 降级并在日志里标注 degraded path；该变更属于 public-api 行为变更，需同时核对 Core LegacyEmbedProviderAdapter（批量 [] 会回落串行并推入 0 维向量）等兼容消费者。若决定收窄删除 embed，此问题随之消失。",
+  "behaviorChange": "public-api",
+  "contractRisk": "当前 [] 降级契约是公开 provider embed 的既定语义（Claude 不支持也返回 []，Core SearchEngine 依赖 empty_query_embedding 回落）；改为抛错会改变所有 SDK 消费者与 Core 旧兼容适配器的失败处理路径，必须随待决事项②一并决定。"
+}

@@ -1,0 +1,326 @@
+{
+  "region": "R10",
+  "status": "complete",
+  "authorization": "Direct user confirmation continuing Agent architecture cleanup; R01-R09 first review completed previously. No Wakeflow dispatch/state mutation.",
+  "baseHead": "6178e0bd53dee546a581f3ca9cb1e6430654d30c",
+  "scope": "Runtime model-input policy and developer event projection; no public API/neighbor changes",
+  "design": {
+    "runtime": "Own lifecycle, context/history mutation, time/PCV reads and writes, Hook/Bus/progress order, provider call, usage and terminal IO.",
+    "llmInput": "Tool schema/choice policy over explicit tracker/context view, stage projection budget and input size check; no loop owner/provider/PCV writes.",
+    "processEvents": "Pure ordinary snapshot to event fields/developer text; only runtime dependency is Redaction; return metadata remains mutable for Hook diagnostics.",
+    "existingAssemblers": "Existing public LLMInputAssembly/Measurement APIs and PCV-before-measurement sequence retained."
+  },
+  "findings": [
+    {
+      "id": "R10-CANCEL-DISPATCH",
+      "priority": "P2",
+      "trigger": "A synchronous before Hook, llm.input observer or start-log callback cancels its AbortController.",
+      "before": "Injected chatWithTools port was still invoked with already-aborted signal; no claim that a real HTTP request was billed.",
+      "after": "Final observer-to-provider fence records cancellation/recovery and returns without provider work or fabricated usage.",
+      "owner": "src/agent/runtime/AgentRuntime.ts",
+      "red": "root-red.log: three dispatch cases failed",
+      "green": "root-green.log: same cases pass through real reactLoop"
+    },
+    {
+      "id": "R10-SCAN-READ-PROMPT",
+      "priority": "P2",
+      "trigger": "Real Scan producer stage with existing code.read capability.",
+      "before": "Stage section allowed bounded supplementation but subsequent tool-contract section forbade code.read.",
+      "after": "Both sections share actual Scan read-allowed decision; denied Scan and ordinary Producer controls preserve prohibition.",
+      "owner": "src/agent/runtime/LLMInputAssembly.ts",
+      "red": "root-red.log: Scan allowed-read case failed",
+      "green": "root-green.log: allowed/denied/ordinary producer cases pass"
+    }
+  ],
+  "testPlan": {
+    "baseline": "7 files/213passed on6178e0b",
+    "red": "2 files:8failed/95passed;4 new architectural-policy assertions and4 behavioral regression failures",
+    "green": "8 files/268passed, plus typecheck",
+    "organization": "New cases reside in llm-input-layering and existing parameterized layer-contract owner; no new test files or removed assertions.",
+    "scopedSafeguards": [
+      "budget and tool mode values unchanged",
+      "native/compat continuation and provider messages retained",
+      "PCV observe-only behavior and rejected-input observation retained",
+      "Hook/progress/Bus/stdout routes retained",
+      "redacted display separate from raw business input/output"
+    ],
+    "final": "68files/1983passed;10new cases in existing owners, no test files added/removed"
+  },
+  "parity": "declaration-parity.json:23 declarations,22 matching normalized AST bodies;sole approved catch unknown annotation/void change preserves return path",
+  "sourceScope": [
+    {
+      "path": "src/agent/runtime/AgentRuntime.ts",
+      "new": false,
+      "baselineSha256": "71d52c8d6b2b6ecdd6dae508afa0d41c57dd5c488a77433357911af3afca78a1",
+      "reviewedSha256": "3dee1e05ee71fd0bd7e7d3682cc05bb7818d0e92a5df69bbfb13d86c8d0e0636",
+      "baselineLines": 3024,
+      "lines": 2599
+    },
+    {
+      "path": "src/agent/runtime/LLMInputAssembly.ts",
+      "new": false,
+      "baselineSha256": "ffa955ad14c43a13117c29bd8fea9cf18fbeb0512417b5cf52dd41397e5e8944",
+      "reviewedSha256": "525c671b7b5eba2f6fabc24aaf42ea10a3d589f1c7d9ef346fad8c25d46d7378",
+      "baselineLines": 713,
+      "lines": 723
+    },
+    {
+      "path": "src/agent/runtime/LLMInputMeasurement.ts",
+      "new": false,
+      "baselineSha256": "2a1f465133b24a341b93c99acc509f07153d9f28256ef14311a023166072e324",
+      "reviewedSha256": "2a1f465133b24a341b93c99acc509f07153d9f28256ef14311a023166072e324",
+      "baselineLines": 210,
+      "lines": 210
+    },
+    {
+      "path": "src/agent/runtime/ProviderToolChoicePolicy.ts",
+      "new": false,
+      "baselineSha256": "e578a232ba850db704ec33d780de1a1863e89b38024e0dc56c35364bef67ba4c",
+      "reviewedSha256": "9d5247951cbe8ab855b14425904ad7cf9f5cd43afe8e8de488edcdaf99af4320",
+      "baselineLines": 116,
+      "lines": 128
+    },
+    {
+      "path": "src/agent/runtime/llmInput.ts",
+      "new": true,
+      "baselineSha256": null,
+      "reviewedSha256": "d4a41dbe77f8577387cb715a8b8cd6e1ea33d3e1182e606fd4695895a145bf9f",
+      "baselineLines": 0,
+      "lines": 105
+    },
+    {
+      "path": "src/agent/runtime/processEvents.ts",
+      "new": true,
+      "baselineSha256": null,
+      "reviewedSha256": "e39811607c48ba0f9e0130d024a6885dcb88782d7471651dfcb8cfcc40ff51ab",
+      "baselineLines": 0,
+      "lines": 453
+    }
+  ],
+  "failedAttemptsPreserved": [
+    "Initial extraction helper omitted VariableStatement constants; failed before rewriting Runtime; corrected AST declaration map.",
+    "typecheck-first.log: timeout also used readPositiveBudgetNumber and summary suppression used input-size constant; restored private timeout conversion and import of single canonical size code."
+  ],
+  "next": "继续按已授权维护目标审阅Runtime工具回执处理的内聚职责；不新增公开壳或删除受保护兼容API。",
+  "independentReview": {
+    "input": "3 original GREEN +43 cross GREEN;300 tool-policy and260 budget comparisons against6178e0b; receiver/two modes/PCV/refusal/Hook order controls included",
+    "events": "19/19 fixed-baseline GREEN;160 nudge variants;full event/PCV/time/Hook-progress-bus comparison;only nondeterministic hookId counter normalized",
+    "harness": "cleanup-clock-review.json: 3 inserted lines only; original100ms and all assertions byte-identical, neighboring deadline/abort tests retained"
+  },
+  "firstFullCheck": {
+    "log": "full-check.log",
+    "exitCode": 1,
+    "passed": 1982,
+    "failed": 1,
+    "observed": "Resource-cleanup success case retained observed:true tool receipt, but100ms fixture deadline became stage_timeout at268ms.",
+    "isolated": "Unmodified same case passed,1passed/67skipped; test duration includes fixture/import/setup and is not a runtime latency measure.",
+    "repair": "Only this non-timing success case uses controlled timers with finally restore;100ms budget and all old assertions unchanged. No product deadline changes.",
+    "ownerGreen": "cleanup-clock-green.log:68/68passed",
+    "dependencyNote": "Neighbor Core dirty source changed during this attempt; record separately from the harness failure."
+  },
+  "validationLimits": [
+    "No live provider or network/API credentials.",
+    "Guard round6 exceeded limit5 and force-passed without findings; not accepted as validation.",
+    "Existing large Runtime execution/tool-processing responsibilities remain; this scope does not claim full complexity elimination.",
+    "Protected public/V1 compatibility retirement rules remain in force."
+  ],
+  "validatedCommit": "4ac13c84d15ed362e470c4d59372f26c0d481853",
+  "commits": [
+    "4ac13c84d15ed362e470c4d59372f26c0d481853"
+  ],
+  "finalVerification": {
+    "region": "R10",
+    "baseHead": "6178e0bd53dee546a581f3ca9cb1e6430654d30c",
+    "validatedCommit": "4ac13c84d15ed362e470c4d59372f26c0d481853",
+    "commits": [
+      "4ac13c84d15ed362e470c4d59372f26c0d481853"
+    ],
+    "branch": "main",
+    "command": "npm run check",
+    "exitCode": 0,
+    "testFiles": 68,
+    "passedTests": 1983,
+    "baselineTests": 1973,
+    "netTestIncrease": 10,
+    "lintWarnings": 17,
+    "publicExports": 15,
+    "publicBindings": 451,
+    "strictConsumer": "passed against then-current local Main/Core",
+    "node": "22.23.2",
+    "log": "full-check-final.log",
+    "logSha256": "0a3fb02dcf13b61b2fbad139a7423c337a2d52b1f4ad3445161c177aac9c9a3e",
+    "agentInputsMatchCommittedFiles": true,
+    "frozenFileCount": 408,
+    "workingTreeClean": true,
+    "pushed": false,
+    "readOnlyDependenciesBefore": {
+      "AlembicCore": {
+        "head": "9cf3ca252cfb08e9495c1a7d2ab14100a7d1ccca",
+        "status": "M docs/project-analysis-boundaries.md\n M resources/codegraph/worker.mjs\n M src/core/AstAnalyzer.ts\n M src/core/analysis/CallSiteExtractor.ts\n M src/infrastructure/analysis/CodeGraphProcess.ts\n D src/service/code-analysis/withCodeGraphSymbolExtractor.ts\n M src/service/project-context/analysis/FileAnalysisSession.ts\n M src/service/project-context/analysis/SymbolExtractor.ts\n M src/service/project-context/analysis/astFacts.ts\n M src/service/project-context/analysis/codeGraphSession.ts\n M src/service/project-context/fileFlow/contracts.ts\n M src/service/project-context/fileFlow/extract.ts\n M src/service/project-context/fileFlow/normalize.ts\n M src/service/source-graph/SourceGraphIndexer.ts\n M test/CodeGraphProjectContext.test.ts\n M test/MultiFileAstAndDiscovery.test.ts\n M test/ProjectContextEndToEnd.test.ts\n M test/ProjectContextFileFlow.test.ts\n M test/ProjectContextFileFlowGuards.test.ts\n M test/SourceGraphIndexer.test.ts\n?? src/core/analysis/CallSiteNoisePolicy.ts\n?? src/core/analysis/JsCallSiteExtractor.ts\n?? src/core/analysis/ModuleSyntaxCollector.ts\n?? src/service/code-analysis/CodeGraphFlow.ts\n?? src/service/code-analysis/withCodeGraphAnalysis.ts",
+        "dirtyHashes": {
+          "src/service/project-context/fileFlow/extract.ts": "566ffa22a84c1bc081105e891a30d887bd12d52029b6e9a9b23c62dc74a8adbb",
+          "test/CodeGraphProjectContext.test.ts": "947e86ed72c30ad607dce1bd43f8b266d2f6ab694f0ee90cec381010e5afc90c",
+          "test/SourceGraphIndexer.test.ts": "11acc6effb5b24fc286d957acb48196a23adeb02aab7b8ffbe83bb966ade295c",
+          "src/service/source-graph/SourceGraphIndexer.ts": "86f947832a44889b527e9ca1bf31e784e95b1814de4c7cc8452052b0e17e3ef8",
+          "test/MultiFileAstAndDiscovery.test.ts": "882277f934e139f02f32b6c5e75673c4adb2120eeba9860ebac7875ecbcc16c9",
+          "src/core/analysis/JsCallSiteExtractor.ts": "25cb8cf9c22a6eec89db52d2bcc1a164bef260f108e48dc99c3e37bc0c56f61e",
+          "src/service/code-analysis/CodeGraphFlow.ts": "c9385b323139e34c7e117d49f3d06501951d296443b97e3770468fee87311dfe",
+          "src/service/project-context/analysis/FileAnalysisSession.ts": "b92a350d51e40c1109f3283cf7518c8c200cf55a2ef12995e5336308e467dcf2",
+          "src/core/analysis/CallSiteNoisePolicy.ts": "3eee49694a89619160899ca34ad7675ade6ee57a4cb4a95b5afbe9e23d1f9498",
+          "src/service/project-context/analysis/astFacts.ts": "0fb3f0274140b5104687e9c2b4886ae5e24b5f45fb4fe832bde99d8c88bbf87b",
+          "src/service/project-context/fileFlow/contracts.ts": "d2f317bae53a939780b00e38a1e5db8a95a0fe9debaa4262518758558531d248",
+          "resources/codegraph/worker.mjs": "b0bcf53bc0824313b0494251a8121ab7a526241cda01dc6e42fbb2d9c5eb2c7d",
+          "src/core/AstAnalyzer.ts": "73abf1faf8292889aa220d0dfcadd2984c5db3aba1e201d2b32272a61a225565",
+          "test/ProjectContextEndToEnd.test.ts": "05bdc6da9072b7a2e76a367272e7a100c3669c12d994e12c4a4ec2cdbd68b599",
+          "test/ProjectContextFileFlow.test.ts": "628d2eeff6905bb293bd1e334f6d23a8303745af2c4dfd04dc6de350db342b9e",
+          "src/service/project-context/analysis/SymbolExtractor.ts": "d8ca4767479bf11a8b31c39abfca3f2740adc00abf25d6384af3f0e823474d80",
+          "src/service/code-analysis/withCodeGraphAnalysis.ts": "e6b0dbf34605183f9ccaa13c2864e26f50b5afe5bfec41dfaea0d492e1671e4f",
+          "src/service/project-context/analysis/codeGraphSession.ts": "fe1329805afefb017f3fbbd4d356e5ca740e7774264466411e74b7bd070ecee3",
+          "test/ProjectContextFileFlowGuards.test.ts": "c328d27d6b014ea3f1353d8db699c7c723a755539a7582c3b014574b2e0b0db0",
+          "src/infrastructure/analysis/CodeGraphProcess.ts": "ed60fac690a79f25169f066c3eae6c7a0ed82a693014c0eeca3fa0d1a47e7fdf",
+          "src/core/analysis/ModuleSyntaxCollector.ts": "e65858d7db591e213f361fe94f2c70fa74f11c0b14fa1c7d5a632bfb10d3ddd4",
+          "src/service/project-context/fileFlow/normalize.ts": "2b84a7a6c7837af5ba4e1c656404ef02ae7b2ac61c4f885733adcb2a4634a78a",
+          "docs/project-analysis-boundaries.md": "d3b117a5a4e452b1815b5dc597d725ba0d6dedbede62122ebaf083ebcbf9bcfe",
+          "src/core/analysis/CallSiteExtractor.ts": "22699b5f7de4bcb6ae837495597c24f43077f6da24512ad5a93430f855c62235"
+        }
+      },
+      "Alembic": {
+        "head": "3ff21a0d9098e82013b49db41ab0626c454ca9ca",
+        "status": "",
+        "dirtyHashes": {}
+      }
+    },
+    "readOnlyDependenciesAfter": {
+      "AlembicCore": {
+        "head": "cda3842267d90c1a3fa4a16269f5ed6d4219b012",
+        "status": "",
+        "dirtyHashes": {}
+      },
+      "Alembic": {
+        "head": "3ff21a0d9098e82013b49db41ab0626c454ca9ca",
+        "status": "",
+        "dirtyHashes": {}
+      }
+    },
+    "dependenciesUnchanged": false,
+    "dependencyChanges": {
+      "AlembicCore": {
+        "beforeHead": "9cf3ca252cfb08e9495c1a7d2ab14100a7d1ccca",
+        "afterHead": "cda3842267d90c1a3fa4a16269f5ed6d4219b012",
+        "changedDirtyFiles": [
+          "docs/project-analysis-boundaries.md",
+          "resources/codegraph/worker.mjs",
+          "src/core/AstAnalyzer.ts",
+          "src/core/analysis/CallSiteExtractor.ts",
+          "src/core/analysis/CallSiteNoisePolicy.ts",
+          "src/core/analysis/JsCallSiteExtractor.ts",
+          "src/core/analysis/ModuleSyntaxCollector.ts",
+          "src/infrastructure/analysis/CodeGraphProcess.ts",
+          "src/service/code-analysis/CodeGraphFlow.ts",
+          "src/service/code-analysis/withCodeGraphAnalysis.ts",
+          "src/service/project-context/analysis/FileAnalysisSession.ts",
+          "src/service/project-context/analysis/SymbolExtractor.ts",
+          "src/service/project-context/analysis/astFacts.ts",
+          "src/service/project-context/analysis/codeGraphSession.ts",
+          "src/service/project-context/fileFlow/contracts.ts",
+          "src/service/project-context/fileFlow/extract.ts",
+          "src/service/project-context/fileFlow/normalize.ts",
+          "src/service/source-graph/SourceGraphIndexer.ts",
+          "test/CodeGraphProjectContext.test.ts",
+          "test/MultiFileAstAndDiscovery.test.ts",
+          "test/ProjectContextEndToEnd.test.ts",
+          "test/ProjectContextFileFlow.test.ts",
+          "test/ProjectContextFileFlowGuards.test.ts",
+          "test/SourceGraphIndexer.test.ts"
+        ],
+        "statusChanged": true
+      }
+    },
+    "dependencyLimitation": "Core has parallel uncommitted work; this is Agent validation against local dependencies, not acceptance of Core work or a hermetic workspace snapshot.",
+    "coreSourceFirst": true,
+    "guard": {
+      "files": 5,
+      "status": "round-limit-forced-pass",
+      "validationCredit": false,
+      "actualFindingsReturned": false
+    },
+    "workLifecycle": "start output-schema failure: unrecognized data; no usable workRef/finish claim",
+    "independent": {
+      "inputRegression": 3,
+      "inputCross": 43,
+      "toolPolicyComparisons": 300,
+      "budgetComparisons": 260,
+      "processEventCases": 19,
+      "nudgeVariants": 160,
+      "normalizedDeclarations": 23,
+      "identicalDeclarationBodies": 22
+    },
+    "targeted": "8files/268passed; harness3files/124passed",
+    "failedFullChecks": [
+      {
+        "log": "full-check.log",
+        "passed": 1982,
+        "failed": 1,
+        "reason": "cleanup success test encountered its100ms stage deadline at268ms; confirmed receipt remained. Unmodified isolated case passed."
+      },
+      {
+        "log": "full-check-second.log",
+        "passed": 1980,
+        "failed": 3,
+        "reason": "resource identity/failure tests reached1000/150ms timers before intended completion, plus a test-body dynamic import timed out at30000ms; unmodified isolated3cases passed."
+      }
+    ],
+    "harnessRepair": "Controlled clocks only for resource/cleanup assertions; explicit150ms advancement still proves actual timeout. Move pure snippet preparation import to module setup. Original deadlines, IO, adapters, assertions and validation-floor configuration retained.",
+    "committedDependencySupplement": {
+      "command": "npm run smoke:strict-consumer",
+      "exitCode": 0,
+      "coreHead": "cda3842267d90c1a3fa4a16269f5ed6d4219b012",
+      "mainHead": "3ff21a0d9098e82013b49db41ab0626c454ca9ca",
+      "coreStatus": "",
+      "mainStatus": "",
+      "types": "resolved",
+      "continuityVerified": true,
+      "runtimeBindings": 17,
+      "forbiddenImportsRejected": 7,
+      "connectedChain": [
+        "executor",
+        "population",
+        "cluster",
+        "induction",
+        "falsification",
+        "fixpoint",
+        "producer",
+        "terminal"
+      ],
+      "log": "committed-core-consumer.log",
+      "logSha256": "f918ca194fbd152d4a4f15e32fe849685c4b44e81ca68420fb56618b49fa2705"
+    },
+    "dependencyContentObservation": {
+      "AlembicCore": {
+        "initialHead": "9cf3ca252cfb08e9495c1a7d2ab14100a7d1ccca",
+        "observedHead": "cda3842267d90c1a3fa4a16269f5ed6d4219b012",
+        "changedBytesAmongInitiallyDirtyFiles": [
+          "test/CodeGraphProjectContext.test.ts",
+          "src/service/project-context/fileFlow/normalize.ts"
+        ]
+      },
+      "Alembic": {
+        "initialHead": "3ff21a0d9098e82013b49db41ab0626c454ca9ca",
+        "observedHead": "3ff21a0d9098e82013b49db41ab0626c454ca9ca",
+        "changedBytesAmongInitiallyDirtyFiles": []
+      }
+    }
+  },
+  "sourceReviewCompletion": {
+    "currentSourceFiles": 279,
+    "fullyReviewed": 279,
+    "partial": 0,
+    "queued": 0
+  },
+  "secondFullCheck": {
+    "log": "full-check-second.log",
+    "passed": 1980,
+    "failed": 3,
+    "reason": "resource identity/failure tests reached1000/150ms timers before intended completion, plus a test-body dynamic import timed out at30000ms; unmodified isolated3cases passed."
+  }
+}

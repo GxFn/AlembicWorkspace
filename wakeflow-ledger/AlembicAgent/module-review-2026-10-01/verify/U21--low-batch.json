@@ -1,0 +1,36 @@
+{
+  "verdicts": [
+    {
+      "findingId": "U21-F5",
+      "verdict": "confirmed",
+      "reasoning": "代码与描述一致：readRuntimeFailureSnapshot(:30-34) 在登记表查不到 owner 时回退到 error.partialResult，与同文件 :18 注释“不采信 Error 自带的 partialResult”、:15 owner 隔离设计相矛盾；AgentRuntime.ts:464-466 catch 中对任意 AgentExecutionTimeoutError 都采用其 partialResult 并原地改写后登记到 this。唯一抛出点是 AgentRuntime.ts:383，唯一读取方是 AgentService.ts:196。默认路径下 Runtime 总会在 catch 中 bind，所以回退分支只在注入的 AgentRuntimeLike 包装对象场景下才可达；嵌套 Runtime 的场景仓内不存在（FanOut 只调 itemStrategy.execute，同一 Runtime 链）。属于假设性契约漂移，影响低，但修复成本小且能消除注释与实现的矛盾。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "AgentRuntime 抛超时错误时用模块内 WeakMap/WeakSet 记录 error→owner（this），catch 中仅当 owner===this 才采用 error.partialResult，否则按 completedResult||snapshot() 处理；readRuntimeFailureSnapshot 删除不检查 owner 的回退分支，统一走登记表。补一条单测：外部 Runtime 抛出的超时错误不被另一个 owner 采用、包装对象读取快照返回 null。符号不在公开面。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U21-F6",
+      "verdict": "confirmed",
+      "reasoning": "AgentMessage.ts:231-236 先写显式 parentAgentId/dimension/phase 再展开 opts.metadata，FanOutStrategy.ts:109-117 又传 metadata: { ...message.metadata, dimension: item }，因此子消息 metadata.dimension 必然是 FanOutItem 对象而非 item.id，显式参数被覆盖。InternalMessageOptions 的索引签名注释称“透传键”，但 internal() 并不读取额外键，属文档漂移。需修正描述的一点：仓内并非没有读取方——AgentRunCoordinator.ts:311 resolveDimensionId 和 AgentService.ts:392 都读取 metadata.dimension 且只接受字符串；只是 FanOut 子消息直接交给 itemStrategy.execute，不经过这两处，所以目前无可见错误。若子消息日后经 Coordinator/Service 路由，维度会静默变为 undefined/null。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "internal() 改为先展开 opts.metadata，再按显式选项覆盖（仅在显式值非 undefined 时覆盖）；删除 InternalMessageOptions 的索引签名和误导性注释，或真的把额外键并入 metadata。FanOutStrategy 若需要整个 item，改用独立键名（如 dimensionItem），并检查子策略是否读取 metadata.dimension 的对象形态（当前只读 metadata.context）。补单测断言 FanOut 子消息 metadata.dimension===item.id。导出名不变。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U21-F7",
+      "verdict": "confirmed",
+      "reasoning": "其它 9 个 fixture 的 branch 都与所挂 Core taxonomy 的 agentBranch 一致、toolStatus 与 toolStatusForCoreFailure 投影一致；唯独 host-adapter fixture(:312-320) 挂 capability-mismatch，而 Core 中该 kind 的 agentBranch='failure'、status='blocked'（投影为 'blocked'），fixture 自身 toolStatus=null。Core 中 agentBranch='host-adapter' 的是 unavailable 与 degraded。validateBranchFixtures(:439-479) 只检查 stableId 和 privateDataSafe，不检查 branch/toolStatus 一致性，所以自检返回 []。degraded→'error' 的投影也属实（toolStatusForCoreFailure 无 degraded 分支）。这些是公开常量的描述性契约，宿主生产代码未消费该常量，影响低。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "依赖待决事项②（公开面收窄）：若常量保留，在 validateBranchFixtures 中增加 failureTaxonomy.agentBranch===branch（或显式允许映射表）与 toolStatus===投影 toolStatus 两项检查，再修正 host-adapter fixture（改挂 unavailable，或保留 capability-mismatch 并把 toolStatus 设为 'blocked' 且登记允许映射），并由用户决定 degraded 的工具状态映射；若收窄删除该常量则一并移除。改变公开常量取值，不改导出名。",
+      "behaviorChange": "public-api"
+    },
+    {
+      "findingId": "U21-F8",
+      "verdict": "confirmed",
+      "reasoning": "rg 确认 fromHttp/fromCli/fromMcp 在 src、test 以及 ../Alembic 中均无调用方；与 AgentService 生产路径的漂移属实：HTTP stream 默认 true（AgentService 默认 false）、注释称 mode 可选 preset 而 AgentService 会剥离 mode/preset/profile、CLI 缺省共享 'cli-session'。上一轮审阅记为有意保留的公开兼容工厂，故只是死代码+漂移，低严重度。小修正：feishu-remote-removal.test.ts 只断言已移除的工厂不存在，删除这三个方法不必修改它（除非想加入同类断言）。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "依赖待决事项②：若收窄公开面，删除三个静态方法（AgentMessage 绑定保留，属 public-api 签名变化，需同步 config/agent-public-api-signatures.json 若其记录了静态成员）；若保留，则把 stream 默认值与 AgentService 对齐为 false、修正 mode 注释说明会被剥离、CLI 缺省 session 改为 randomUUID()，并补行为测试。",
+      "behaviorChange": "public-api"
+    }
+  ]
+}

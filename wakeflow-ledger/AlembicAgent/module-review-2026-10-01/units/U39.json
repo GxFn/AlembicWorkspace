@@ -1,0 +1,349 @@
+{
+  "unitId": "U39",
+  "moduleSummary": "U39 覆盖 agent/memory 的协调与读策略层：MemoryCoordinator（按 scope 管理 ActiveContext、四层预算、note_finding/前序证据桥接、持久记忆规则提取与一批兼容生命周期方法）、MemoryEmbeddingStore（可重建的向量 sidecar，按 profileId 与正文 hash 隔离）、MemoryFlushContract（DistilledContext 形状与未使用的 flush 清单）、MemoryPrompt（预算分配纯函数与 persistent section 的 deadline/降级读取）、MemoryReadPolicy（共享 deadline、取消/超时包装、诊断与向量校验）。读策略与预算纯函数实现扎实，取消、超时和迟到结果的边界清楚。主要问题都在“生产实际接线”和“公开契约”之间的落差：(1) 生产中 Coordinator 只用到 createDimensionScope/getActiveContext/buildDynamicMemoryPrompt/noteFinding/searchEvidence/recordObservation/allocateBudget，静态装配、完成生命周期、对话提取、checkpoint 等十余个公开方法没有生产调用方，ActiveContext 也从不释放；(2) scan 链路暴露 get_previous_evidence，但 Coordinator 没有 SessionStore，生产 handler 又用的是会丢诊断的 searchEvidence，结果是无日志的“没有前序证据”；(3) 向量 sidecar 在生产中没有任何写入者（embedAllMemories 无调用方），但每次带 query 的 persistent 读取仍会付一次 query embedding；(4) allocateBudget 和 scope 的隐式回退是会话全局状态，与注释里“每个 scope 独立快照、并行安全”的说法不符，目前只是还没有调用方踩到。",
+  "files": [
+    {
+      "path": "src/agent/memory/MemoryCoordinator.ts",
+      "lines": 804,
+      "readCompletely": true,
+      "responsibility": "会话级记忆协调器：负责每个 scope 的 ActiveContext 创建、查找和清理，四层记忆预算分配与快照，静态（persistent+session）和动态（working）记忆 prompt 装配，note_finding 写入回执，前序维度证据检索桥接，从对话中按规则提取持久记忆，以及对 SessionStore 缓存和 checkpoint 的代理。它不负责持久记忆的存储、检索和排序（PersistentMemory/MemoryRetriever），不负责 SessionStore 的数据结构，也不负责 ActiveContext 内部的压缩和蒸馏。",
+      "interface": [
+        {"name": "MemoryCoordinator", "kind": "class (named + default export)", "contract": "constructor(config?: {persistentMemory?, sessionStore?, conversationLog?, mode?: 'user'|'bootstrap', totalMemoryBudget?})：不抛错，默认 bootstrap 模式且预算为 4000。所有方法都按尽力而为执行，内部错误吞掉后只打 warn 日志，不向调用方抛出。"},
+        {"name": "MemoryCoordinator#configure", "kind": "method", "contract": "configure({totalContextBudget, model})：把总预算设为 totalContextBudget*0.125 后重新分配；model 参数未使用。生产中没有调用方。"},
+        {"name": "MemoryCoordinator#allocateBudget", "kind": "method", "contract": "allocateBudget(mode, totalTokens?)：修改会话全局的 #allocationMode 和 #totalBudget，重置 _lastSurplus，并清空所有 scope 的 #promptBudgets 快照。"},
+        {"name": "MemoryCoordinator#getTotalBudget/getBudgetAllocation/getMessageBudget", "kind": "method", "contract": "返回预算数值或副本，都是纯读。getMessageBudget 用固定估值扣减，结果可能为负。"},
+        {"name": "MemoryCoordinator#buildStaticMemoryPrompt", "kind": "async method", "contract": "(options: StaticMemoryOptions) => Promise<string>：先读 session section（同步，出错时报 session error 并返回空），再读 persistent section（受 deadline 和 abort 约束）。abort 时返回 ''，结果截断到静态预算，并写入按 scope 的预算快照。生产中没有调用方。"},
+        {"name": "MemoryCoordinator#buildDynamicMemoryPrompt", "kind": "method", "contract": "(options) => string：按 scope 快照或当场分配的 activeContext 预算渲染 ActiveContext。scopeId 缺省时回退到最近创建的 scope；出错、abort 或预算为 0 时返回 ''。AgentRuntime 每轮都会调用。"},
+        {"name": "MemoryCoordinator#buildMemoryPrompt", "kind": "async method", "contract": "把静态部分和动态部分合并，结果截断到 totalBudget。生产中没有调用方。"},
+        {"name": "MemoryCoordinator#recordObservation", "kind": "method", "contract": "(toolName,args,result,round,cacheHit=false)：只有 cacheHit=false 且存在 sessionStore 时才写缓存；round 参数未使用，出错只打 warn。"},
+        {"name": "MemoryCoordinator#noteFinding", "kind": "method", "contract": "(finding,evidence,importance,round,scopeId?,evidenceRefs?) => MemoryNoteFindingResult：只有 recorded=true 时才写入了 ActiveContext；scope 不存在时返回 missing-active-context，抛错时返回 target='error'。scopeId 缺省时写入最近创建的 scope。"},
+        {"name": "MemoryCoordinator#extractFromConversation", "kind": "method", "contract": "(prompt, reply, source)：user 来源按正则命中 preference/fact，所有来源都提取 [MEMORY:x] 标签，再 append 到 persistentMemory。写入失败记入 #writeFailures 并打 warn，不抛错。生产中没有调用方。"},
+        {"name": "MemoryCoordinator#getCachedResult/cacheToolResult", "kind": "method", "contract": "代理到 SessionStore 缓存，异常一律静默吞掉（读返回 null）。生产中没有调用方。"},
+        {"name": "MemoryCoordinator#createDimensionScope", "kind": "method", "contract": "(scopeId, {lightweight, maxRecentRounds}) => ActiveContext：先构造 ActiveContext（非法配置会抛错且不替换旧 scope），再替换同名 scope、删除该 scope 的快照，并把它设为当前 scope。"},
+        {"name": "MemoryCoordinator#completeDimension", "kind": "method", "contract": "(scopeId, report?)：同时有 distill 结果、report 和 sessionStore 时，写入 storeDimensionReport，然后清理 ActiveContext；中途出错只打 warn，scope 会残留。生产中没有调用方。"},
+        {"name": "MemoryCoordinator#completeSession", "kind": "async method", "contract": "只清空当前 scope，并固定返回 {consolidated:0}。注释称会触发 Consolidator，实际不会。生产中没有调用方。"},
+        {"name": "MemoryCoordinator#getActiveContext", "kind": "method", "contract": "(scopeId?) => ActiveContext|null：scopeId 为空时回退到 #currentScopeId。"},
+        {"name": "MemoryCoordinator#searchEvidence", "kind": "method", "contract": "(query, dimId?) => MemoryEvidenceSearchHit[]：只返回 results，丢掉 degraded/diagnostics；store 缺失时返回 []，且不打任何日志。"},
+        {"name": "MemoryCoordinator#searchEvidenceWithDiagnostics", "kind": "method", "contract": "返回 {ok, degraded, reason, results, diagnostics}：store 缺失时 ok=true 且 degraded；检索抛错时 ok=false、degraded 并打 warn。生产中没有调用方。"},
+        {"name": "MemoryCoordinator#getSessionStore/getPersistentMemory/getConversationLog/getDiagnostics", "kind": "method", "contract": "访问器；getDiagnostics 返回 writeFailures 的副本。"},
+        {"name": "MemoryCoordinator#onConversationUpdated", "kind": "async method", "contract": "消息数 ≥12 时调用 conversationLog.summarize，所有异常静默吞掉。生产中没有调用方。"},
+        {"name": "MemoryCoordinator#checkpoint/restore", "kind": "async method", "contract": "代理到 SessionStore.saveCheckpoint/loadCheckpoint，出错时打 warn，restore 返回 false。生产中没有调用方（宿主直接调用 SessionStore）。"},
+        {"name": "MemoryCoordinator#dispose", "kind": "method", "contract": "清空所有 scope、快照和 sessionStore 引用；persistentMemory 和 writeFailures 保留。"},
+        {"name": "MemoryCoordinator#_lastSurplus", "kind": "public field", "contract": "仅作为兼容的观测字段，没有消费者。"},
+        {"name": "MemoryCoordinatorConfig/StaticMemoryOptions/DimensionScopeConfig/MemoryNoteFindingResult/MemoryEvidenceSearchHit/MemoryEvidenceSearchDiagnostic/MemoryEvidenceSearchResult/MemoryWriteFailureDiagnostic", "kind": "type", "contract": "上述方法的输入和输出形状；其中 index.ts 只再导出 Evidence*/WriteFailure 四个类型。"}
+      ],
+      "consumers": [
+        "src/agent/service/SystemRunContextFactory.ts（scan 链路 new MemoryCoordinator({mode:'bootstrap'}) 且不传 sessionStore；createDimensionScope）",
+        "src/agent/runtime/AgentRuntime.ts:983（每轮 buildDynamicMemoryPrompt，显式传 mode 和 scopeId）",
+        "src/agent/runtime/toolPipeline/observations.ts:65（recordObservation；有 envelope 时传 cacheHit=true）",
+        "src/agent/profiles/AgentStageFactoryRegistry.ts:183（producer promptBuilder 中调用 allocateBudget('producer')）",
+        "src/tools/runtime/handlers/memory.ts:185/238（经 MemoryCoordinatorLike 端口调用 noteFinding 和 searchEvidence）",
+        "src/tools/runtime/availability.ts:153（检查 noteFinding 是否可用）",
+        "src/agent/runtime/SystemRunContext.ts / LoopContext.ts（类型引用；getActiveContext）",
+        "src/agent/memory/index.ts → @alembic/agent/memory 与根 facade（公开导出）",
+        "../Alembic/lib/recipe-pipeline/generate/execution/RuntimeInitializer.ts:100（bootstrap 会话级构造，传入 semanticMemory 与 sessionStore）",
+        "../Alembic/lib/recipe-pipeline/generate/execution/DimensionRuntimeBuilder.ts:213/268（每个维度 createDimensionScope(`${dimId}:analyst`)，并取 getActiveContext）",
+        "../Alembic/lib/recipe-pipeline/generate/execution/consumers/DimensionResultConsumer.ts:155（维度结束后通过 getActiveContext 读取并蒸馏）",
+        "../Alembic/lib/recipe-pipeline/generate/execution/AgentRunInputBuilders.ts / AiDimensionSessionRunner.ts（透传实例）"
+      ],
+      "dependencies": [
+        "@alembic/core/logging (Logger)",
+        "#shared/observers.js (observeSafely)",
+        "#shared/tokenUtils.js (estimateTokens, truncateToTokenBudget)",
+        "./ActiveContext.js",
+        "./MemoryPrompt.js",
+        "./MemoryReadPolicy.js",
+        "./SessionStore.js (type)"
+      ],
+      "failureHandling": "所有公开方法都 catch 异常并返回空值或 false/null，同时打 warn。noteFinding 返回结构化的失败回执，searchEvidenceWithDiagnostics 返回 degraded 诊断，persistent 写入失败记入 #writeFailures。静态装配在 persistent 读取前后各检查一次 abort，persistent 读取受 MemoryReadPolicy 的 deadline 和取消约束；session section 是同步读取，不受 deadline 约束。getCachedResult/cacheToolResult/onConversationUpdated/dispose 的 catch 完全静默；多处 catch 用 (err as Error).message 读取消息，而不是类型守卫。",
+      "testCoverage": "test/memory-context.test.ts 的 describe('MemoryCoordinator')（L330-548）覆盖：并发重配置时预算稳定、非法时限归一、persistent 失败时保留 session、反序完成时各 scope 预算隔离、预算传入端口、重算 profile、searchEvidence 失败或 store 缺失时的诊断、写失败诊断。test/ActiveContext.test.ts、conversation-capability、llm-input-layering、evidence-recording-phase-chain、pipeline-context-projection 间接覆盖 noteFinding 和动态 prompt。缺口：(a) L505 把 searchEvidence 在失败时静默返回 [] 固定成了预期行为，没有 handler 层 get_previous_evidence 降级用例；(b) 没有并行维度中 allocateBudget 清空其他 scope 快照的用例；(c) 没有 scopeId 缺省时回退到其他 scope 的用例；(d) completeDimension/completeSession/checkpoint/restore/onConversationUpdated 没有回归用例。注意：本机 memory-context.test.ts 因 better-sqlite3 的 ABI 问题有 28 条环境性失败。",
+      "layerFit": "放在 agent/memory 合适，没有越层依赖。但它同时承担了生产里实际在用的 scope 和工作记忆路由，以及一批早期设计遗留、已无调用方的兼容面（静态装配、会话完成、对话提取、对话摘要、checkpoint 代理、预算估算）。“所有记忆操作通过此模块路由”的设计宣称与现状不符：persistent 读取由 insightAnalyst 直接调用 readPersistentMemorySection，checkpoint 由宿主直接调用 SessionStore。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/memory/MemoryEmbeddingStore.ts",
+      "lines": 288,
+      "readCompletely": true,
+      "responsibility": "记忆向量的 JSON sidecar 缓存（.asd/context/memory_embeddings.json）：负责加载 v1（id→vector）和 v2（schemaVersion/profileId/contentHash）格式、校验向量、按正文 hash 判断是否过期，以及延迟 2s 后通过原子 rename 落盘、失败时保留 dirty 状态。SQLite 记忆表才是事实源；本文件不负责生成 embedding，也不负责相似度计算。",
+      "interface": [
+        {"name": "MemoryEmbeddingStore", "kind": "class", "contract": "constructor(projectRoot, {profileId?, filePath?, wz?, onDiagnostic?})：profileId 为空串时抛 Error。构造时同步加载 sidecar：文件损坏、profile 不匹配或条目非法时只报诊断，从不抛错。"},
+        {"name": "get(id, content?)", "kind": "method", "contract": "返回向量副本或 null。传入 content 时，contentHash 不匹配（包括 v1 条目没有 hash）返回 null 并报 stale 诊断；不传 content 时直接返回旧向量。"},
+        {"name": "set/batchSet", "kind": "method", "contract": "对非法 id 或向量报 invalid 并跳过；返回写入条数，大于 0 时安排延迟 flush。已 dispose 时抛 Error。"},
+        {"name": "delete/clear/gc", "kind": "method", "contract": "修改缓存后安排 flush；已 dispose 时抛 Error。gc 返回删除的条数。"},
+        {"name": "has/getMissingIds/size", "kind": "method/getter", "contract": "只按 id 判断是否存在，不看 contentHash，也不看是否为 v1 条目。"},
+        {"name": "flushSync", "kind": "method", "contract": "同步原子写盘，只有成功才清除 dirty；失败时报 backfill error，不抛错。"},
+        {"name": "dispose", "kind": "method", "contract": "先 flushSync 再标记为 disposed；之后写操作抛错，读操作仍可用。"}
+      ],
+      "consumers": [
+        "src/agent/memory/MemoryRetriever.ts:187/369/433（get(id,content) 排序与回填；batchSet 只在 embedAllMemories 中调用）",
+        "src/agent/memory/PersistentMemory.ts:55/91（透传给 MemoryRetriever）",
+        "src/agent/memory/index.ts → @alembic/agent/memory（公开导出）",
+        "../Alembic/lib/recipe-pipeline/generate/execution/RuntimeInitializer.ts:193（new MemoryEmbeddingStore(dataRoot,{profileId})，配合 embeddingFn）",
+        "../Alembic/lib/recipe-pipeline/generate/completion/CompletionSteps.ts:137（兜底 PersistentMemory：不传 profileId，也不传 embeddingFn）"
+      ],
+      "dependencies": [
+        "node:crypto, node:fs, node:path",
+        "@alembic/core/io (WriteZone type)",
+        "./MemoryReadPolicy.js (isMemoryVector, reportMemoryRead)"
+      ],
+      "failureHandling": "加载失败、profile 不匹配、条目非法、写盘失败和临时文件清理失败都通过 reportMemoryRead 报诊断（写日志并回调 onDiagnostic），不抛错。写盘失败时保留 dirty，下次写入或显式 flush 时重试。dispose 之后再写会抛 Error。定时器调用了 unref，因此进程退出前如果没有显式 flush，待写内容会丢失；这份缓存可以重建，只是后续要重新 embed。",
+      "testCoverage": "test/memory-context.test.ts 的 describe('MemoryEmbeddingStore')（L802-962）覆盖：dispose 时 flush、失败后重试、v1 兼容但必须重新生成、返回副本、非法向量、正文变化时丢弃、sidecar 损坏容错；L69-80 覆盖 profileId 切换。缺口：没有覆盖“不带 profileId 的实例读取带 profile 的 sidecar 并在写回时丢掉 profileId”；has/getMissingIds 在条目过期时的语义没有测试；WriteZone 模式没有用例。",
+      "layerFit": "放在 agent/memory 合适，作为 PersistentMemory 的可选缓存。路径硬编码为 '.asd/context'，与 Core WorkspaceResolver.memoryEmbeddingsPath（会跟随 folderNames 覆盖）是两套解析逻辑，宿主目前没有自定义 folderNames。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/memory/MemoryFlushContract.ts",
+      "lines": 73,
+      "readCompletely": true,
+      "responsibility": "声明 ActiveContext.distill() 的返回形状 DistilledContext（宿主 DimensionResultConsumer 会存储并消费），另外遗留了没有使用的 DimensionFlushManifest 清单和 extractHighPriorityFindings 投影函数。不负责任何运行时 flush 行为。",
+      "interface": [
+        {"name": "DistilledContext", "kind": "interface", "contract": "keyFindings（含可选 evidenceRefs）、toolCallSummary、stats、plan|null、totalObservations、compressedCount、可选 strictAnalysisContext（Core 回执投影）。"},
+        {"name": "DimensionFlushManifest", "kind": "interface", "contract": "completeDimension 的数据保全清单；仓内和宿主都没有使用。"},
+        {"name": "extractHighPriorityFindings", "kind": "function", "contract": "(distilled, threshold=7) => Finding[]：筛选 importance≥threshold 的条目，投影时丢掉 evidenceRefs。没有生产调用方。"}
+      ],
+      "consumers": [
+        "src/agent/memory/ActiveContext.ts:32（DistilledContext 类型）",
+        "src/agent/memory/index.ts → @alembic/agent/memory（公开导出 DistilledContext、DimensionFlushManifest、extractHighPriorityFindings）",
+        "../Alembic/lib：DimensionResultConsumer 通过 ActiveContext.distill() 间接消费该形状，没有直接 import"
+      ],
+      "dependencies": [
+        "../production/StrictProductionPipeline.js (type StrictAnalysisContextProjectionV1)",
+        "./SessionStore.js (type Finding)"
+      ],
+      "failureHandling": "只有类型和纯函数，不涉及失败处理。",
+      "testCoverage": "没有直接测试 extractHighPriorityFindings；DistilledContext 形状通过 ActiveContext.test.ts 的 distill 用例间接覆盖。",
+      "layerFit": "DistilledContext 应留在 memory 层。它从 memory 反向 type-import production barrel 的 Strict 类型，这一点依赖决定⑤（严格契约库归属）。文件名和头注释（“completeDimension 的显式检查表”）描述的是一个不存在的流程。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/memory/MemoryPrompt.ts",
+      "lines": 121,
+      "readCompletely": true,
+      "responsibility": "负责记忆 prompt 的预算纯计算（三种模式的四层比例，取整余数归给工作记忆）、按单个 section 截断预算并报诊断，以及在共享 deadline、取消和结果形状校验下读取 persistent section。不负责记忆排序和渲染（由 MemoryRetriever 负责）。",
+      "interface": [
+        {"name": "MemoryMode", "kind": "type", "contract": "'user'|'analyst'|'producer'。"},
+        {"name": "MemoryBudgetAllocation", "kind": "interface", "contract": "activeContext/sessionStore/persistentMemory/conversationLog 四层 token 数。"},
+        {"name": "DEFAULT_MEMORY_BUDGET", "kind": "const", "contract": "4000。"},
+        {"name": "allocateMemoryBudget", "kind": "function", "contract": "(mode,total) => allocation：四层之和恰好等于 floor(total)；total 非有限时用 4000，mode 未知时用 analyst，两种回退都不报诊断。"},
+        {"name": "MemoryPromptOptions / MemoryPromptPort / MemoryPromptSection", "kind": "type", "contract": "端口的 toPromptSection 可以同步或异步返回 string|null。"},
+        {"name": "projectMemorySection", "kind": "function", "contract": "截断到预算，有截断时报 truncated 诊断，返回 {source,content,budget,usedTokens}。"},
+        {"name": "readPersistentMemorySection", "kind": "async function", "contract": "port 缺失、预算≤0 或已 abort 时返回空 section。否则在 deadline 下调用端口（内层 deadline 预留 ≤50ms）；timeout/aborted/error/非字符串结果都报诊断并返回空 section，从不抛错。"}
+      ],
+      "consumers": [
+        "src/agent/memory/MemoryCoordinator.ts（allocateMemoryBudget/projectMemorySection/readPersistentMemorySection）",
+        "src/agent/prompts/insightAnalyst.ts:473（生产中 analyst prompt 的 persistent 记忆 section）",
+        "src/agent/memory/MemoryRetriever.ts:17（MemoryPromptOptions 类型）",
+        "test/memory-context.test.ts、test/ActiveContext.test.ts（直接测试 readPersistentMemorySection）",
+        "宿主：没有直接 import（MemoryPrompt 不在公开导出中）"
+      ],
+      "dependencies": [
+        "#shared/tokenUtils.js",
+        "./MemoryReadPolicy.js"
+      ],
+      "failureHandling": "读取失败一律降级为空 section 并报诊断。诊断出于隐私考虑不带错误内容，但连错误类别（err.name）也没有保留，status=error 时 reason 固定为 'section-unavailable'。",
+      "testCoverage": "ActiveContext.test.ts L338/485/501 和 memory-context.test.ts L352-371 覆盖 deadline、取消、非法结果和超额截断。allocateMemoryBudget 只通过 Coordinator 间接覆盖；缺少非法 mode 或非有限 total 回退时的诊断用例。",
+      "layerFit": "合适：属于 memory 内部的纯函数和读取包装，没有公开导出。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/agent/memory/MemoryReadPolicy.ts",
+      "lines": 105,
+      "readCompletely": true,
+      "responsibility": "记忆读取的共享策略：一次请求只生成一个绝对 deadline，复用 shared/runOperation 处理等待、超时和取消传播，迟到结果不会回流；诊断同时写入 logger 和 onDiagnostic，两路互相隔离；isMemoryVector 校验向量形状、有限值和非零范数。不负责任何存储。",
+      "interface": [
+        {"name": "MemoryReadOptions", "kind": "interface", "contract": "abortSignal、timeoutMs、deadlineAt（绝对时间）、onDiagnostic。"},
+        {"name": "MemoryReadDiagnostic", "kind": "interface", "contract": "phase（embedding/persistent/session/working/backfill/policy）、status（timeout/aborted/error/invalid/truncated/stale）、reason、budget?。"},
+        {"name": "MemoryReadResult<T>", "kind": "type", "contract": "ok 时带 value，timeout/aborted/error 时带可选 error。"},
+        {"name": "DEFAULT_MEMORY_READ_TIMEOUT_MS", "kind": "const", "contract": "5000。"},
+        {"name": "memoryReadDeadline", "kind": "function", "contract": "返回 min(deadlineAt, now+max(0,timeout))；timeout 或 deadline 为 NaN 或非数字时报 policy invalid 并用默认值。"},
+        {"name": "readMemoryValue", "kind": "async function", "contract": "已 abort 时返回 aborted；否则用剩余时长调用 runOperation，结束后如果已 abort，即使操作成功也改判为 aborted。从不抛错。"},
+        {"name": "reportMemoryRead", "kind": "function", "contract": "error/timeout/invalid 写 warn，其他写 debug；observer 抛错或异步 reject 时只追加一条 warn，不影响读取结果。"},
+        {"name": "isMemoryVector", "kind": "function (type guard)", "contract": "要求非空数组、元素全部为有限数、可选维度相等、范数有限且大于 0。"}
+      ],
+      "consumers": [
+        "src/agent/memory/MemoryPrompt.ts",
+        "src/agent/memory/MemoryRetriever.ts（readMemoryValue/memoryReadDeadline/isMemoryVector/reportMemoryRead）",
+        "src/agent/memory/MemoryEmbeddingStore.ts",
+        "src/agent/memory/MemoryCoordinator.ts（reportMemoryRead、MemoryReadOptions）",
+        "src/agent/memory/PersistentMemory.ts（类型）",
+        "src/agent/prompts/insightAnalyst.ts:25（reportMemoryRead）",
+        "宿主：没有直接 import"
+      ],
+      "dependencies": [
+        "@alembic/core/logging",
+        "#shared/observers.js",
+        "#shared/operation.js"
+      ],
+      "failureHandling": "超时、取消和错误都转成结构化结果；runOperation 负责清理 timer 和 listener，并用分段 timer 处理超过 32 位上限的时长；诊断通道自身的失败不会升级为业务失败。负的 timeoutMs 会被静默当成 0，即立即超时，不报诊断。",
+      "testCoverage": "通过 memory-context.test.ts（非法时限归一、observer 拒绝不改变结果）和 ActiveContext.test.ts 间接覆盖；runOperation 有 shared 层自己的测试。isMemoryVector 只通过 EmbeddingStore 用例覆盖。",
+      "layerFit": "合适。",
+      "verdict": "healthy"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U39-F1",
+      "file": "src/agent/memory/MemoryCoordinator.ts",
+      "line": 619,
+      "severity": "medium",
+      "category": "observability",
+      "title": "生产 handler 用的 searchEvidence 丢掉降级诊断，scan 链路的 get_previous_evidence 总是无日志地返回“没有前序证据”",
+      "evidence": "L619-621 `searchEvidence(query, dimId?) { return this.searchEvidenceWithDiagnostics(query, dimId).results; }`；L625-641 store 缺失分支只构造 diagnostics，不调用 #log。生产调用方 src/tools/runtime/handlers/memory.ts:238 `const results = ctx.memoryCoordinator.searchEvidence(query, dimId);`，结果为空时返回 ok({count:0, message:'没有找到…建议自行搜索。'})。scan 链路 SystemRunContextFactory.ts:41 `new MemoryCoordinator({ mode: 'bootstrap' })` 不传 sessionStore，而 ScanAnalyze.ts:21 暴露了 'get_previous_evidence'。宿主经 lib/cli/AiScanService.ts:142 和 lib/http/routes/extract.ts:37 调用 runScanAgentTask，可以走到这里。test/memory-context.test.ts:505 把 `searchEvidence(...)` 在失败时返回 [] 固定成了预期。",
+      "failureScenario": "宿主执行 scan-extract（CLI AiScanService 或 HTTP /extract）时，模型按提示调用 memory.get_previous_evidence。Coordinator 没有 SessionStore，走 degraded 分支，但 searchEvidence 丢掉了 diagnostics，且该分支不打日志。handler 返回 ok 和“没有找到相关前序证据”，模型和运维都看不出这是能力缺失，而不是真的没有证据；bootstrap 中 SessionStore.searchEvidence 抛错时也一样，只留一条 warn，工具结果仍是 ok/空。",
+      "suggestedFix": "最小改法（不改公开面）：在 searchEvidenceWithDiagnostics 的 session-store-missing 分支补一条 #log('debug'|'warn', '[MemoryCoordinator] searchEvidence degraded (MEMORY_EVIDENCE_STORE_MISSING)')，让降级可以定位。完整改法：在 tools/kernel/registry.ts 的 MemoryCoordinatorLike 端口加可选的 searchEvidenceWithDiagnostics，handler 优先调用它，并在 degraded 时返回带 degraded/reason 的 ok 结果或明确的不可用文案。这会改变工具结果文本（模型可见），并扩展导出的端口类型（public-api），需要按决定②（公开面收窄）评估是否加。另一个方向是 scan 工具集在没有 SessionStore 时不暴露 get_previous_evidence，这属于 tools 层的修改。",
+      "confidence": "high",
+      "scope": "cross-layer"
+    },
+    {
+      "id": "U39-F2",
+      "file": "src/agent/memory/MemoryEmbeddingStore.ts",
+      "line": 83,
+      "severity": "medium",
+      "category": "performance",
+      "title": "向量 sidecar 在生产中没有写入者，但每次带 query 的 persistent 读取仍会付一次 query embedding",
+      "evidence": "唯一的写入口是 L83 `batchSet(entries)`（set 也走它）；仓内唯一调用方是 MemoryRetriever.ts:433（embedAllMemories）。`rg embedAllMemories` 在 ../Alembic/lib、bin 和 src 的其他位置都没有调用方，宿主也从不调用 flushSync/dispose。与此同时，RuntimeInitializer.ts:186-195 给 PersistentMemory 配置了 embeddingFn 和带 profileId 的 store；MemoryRetriever.ts:142-147 只要有 embeddingFn 就对 query 调用 embeddingFn，L187 `this.#embeddingStore?.get(m.id, m.content)` 因 sidecar 为空而恒为 null。insightAnalyst.ts:473-476 每个维度都带 query 读取 persistent section。",
+      "failureScenario": "宿主 bootstrap 配置了 embedding provider 时，每个维度的 analyst prompt 构建都会发起一次真实的 query embedding 请求（计费，并占用 5s 记忆读取 deadline 中的一部分），但 sidecar 永远没有当前正文的向量，混合排序退化成纯词汇排序；旧 v1 sidecar 的条目还会在每条记忆上报一次 stale 诊断。结果是向量召回能力在生产中实际不存在，而成本和延迟照付，日志里也没有任何“没有可用向量”的信号。",
+      "suggestedFix": "需要先决定产品意图。方案 A（cross-repo）：宿主在 semantic memory consolidation 完成后（CompletionSteps）调用 semanticMemory.embedAllMemories(batch, {deadline})，并在会话结束时调用 store.flushSync()，让 sidecar 真正被填充和落盘。方案 B（Agent 内）：MemoryRetriever 在 store.size===0 或候选记忆中没有可用向量时跳过 query embedding，并报一次 'embedding'/'stale'/'no-usable-vectors' 诊断。B 不改公开面，只是去掉一次无效的 provider 调用，宿主可见行为是 embedding 调用减少；A 涉及宿主仓修改，需要用户授权。",
+      "confidence": "high",
+      "scope": "cross-repo"
+    },
+    {
+      "id": "U39-F3",
+      "file": "src/agent/memory/MemoryCoordinator.ts",
+      "line": 214,
+      "severity": "medium",
+      "category": "concurrency",
+      "title": "allocateBudget 会改写会话全局模式并清空所有 scope 的预算快照，与“每个 scope 独立快照”的承诺冲突；producer 阶段在并行维度里会调用它",
+      "evidence": "L149-150 注释 `每次静态装配持有自己的预算快照；不同 scope 的异步完成不能改写彼此。`；L214-226 `allocateBudget(mode, totalTokens?) { this.#allocationMode = mode; this._lastSurplus = 0; ... this.#promptBudgets.clear(); }`。调用方 AgentStageFactoryRegistry.ts:183 在 produce 阶段的 promptBuilder 中调用 `memoryCoordinator?.allocateBudget?.('producer');`，这个 coordinator 是宿主 RuntimeInitializer.ts:100 创建、由所有维度共享的实例；AiDimensionSessionRunner.ts:67 支持 enableParallel 并发执行维度。",
+      "failureScenario": "目前生产中没有人调用 buildStaticMemoryPrompt，buildDynamicMemoryPrompt 又总是显式传 mode，所以这次调用实际是空操作（无效调用）。但只要静态装配被接上（例如把 persistent section 改由 Coordinator 装配），并行时维度 B 进入 produce 阶段，就会清空维度 A 刚写入的快照（包括 surplus），并把全局 #allocationMode 改成 producer；A 后续的动态 prompt 会按另一份预算渲染，或丢失 surplus。这正是 L149 注释声称已经防住的跨 scope 污染。",
+      "suggestedFix": "把 allocateBudget 的作用限制在“默认模式和总预算”，不再清空其他 scope 的快照：可以删掉 `this.#promptBudgets.clear()`，或改为只在 totalBudget 变化时让快照失效，并且只影响调用方指定的 scope。同时，AgentStageFactoryRegistry 的 producer 调用在 AgentRuntime 已显式传 mode 的前提下是多余的，可以删除（profiles 层的修改）。前者改变一个公开方法的副作用（public-api 语义），但现有生产调用方都看不到差异；后者对宿主没有可见影响。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U39-F4",
+      "file": "src/agent/memory/MemoryCoordinator.ts",
+      "line": 606,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "scopeId 缺省时静默回退到“最近创建的 scope”，多维度共享同一实例时会把 finding 或动态记忆写到别的维度",
+      "evidence": "L605-611 `getActiveContext(scopeId?) { const id = scopeId || this.#currentScopeId; ... }`；L546 createDimensionScope 每次都把 `this.#currentScopeId = scopeId`；L576-578 只在 completeDimension 中清空，而 completeDimension 没有生产调用方。noteFinding（L415）和 #dynamicPromptForBudget（L344）都走这条回退路径，且没有日志。handler memory.ts:179-182 在 `ctx.runtime?.dimensionScopeId` 缺失时传 undefined；AgentRuntime.ts:988 在 `ctx.context?.dimensionScopeId` 缺失时也传 undefined。",
+      "failureScenario": "宿主 bootstrap 的会话级 coordinator 会为每个维度创建 `${dimId}:analyst`，并行时 #currentScopeId 指向最后创建的那个维度。只要有一条运行路径没有带上 dimensionScopeId（例如新的 profile、宿主经 ToolContextFactory 直接执行 memory.note_finding，或 context 投影漏掉该字段），note_finding 就会返回 recorded=true，却把发现写进另一个维度的 ActiveContext，QualityGate 和 DimensionResultConsumer 会据此得出错误结论；动态 prompt 也会把别的维度的工作记忆注入当前模型输入。整个过程没有任何日志或诊断。当前 bootstrap 和 scan 链路都显式设置了 scopeId，暂时没有触发。",
+      "suggestedFix": "当 scopeId 缺省且 #activeContexts.size>1 时，不再回退：noteFinding 返回 {recorded:false, target:'missing-active-context', message:'scopeId required when multiple scopes are active'}，动态 prompt 返回 ''，两者都打 warn 并写明 scope 数量。只有一个 scope 时保持现有回退，并打 debug 日志说明“implicit-current-scope”。这会改变多 scope 且不带 scopeId 时调用方的结果（目前生产中没有这类调用方），公开方法签名不变。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U39-F5",
+      "file": "src/agent/memory/MemoryEmbeddingStore.ts",
+      "line": 180,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "不带 profileId 的实例会无条件加载带 profile 的 sidecar，写回时还会去掉 profileId，导致带 profile 的读取方整份缓存失效",
+      "evidence": "L180 `if (this.#profileId !== undefined && object.profileId !== this.#profileId) { ...stale; return; }`：this.#profileId 未定义时完全不检查 profile。L240-243 写盘时 `...(this.#profileId !== undefined ? { profileId: this.#profileId } : {})`，未定义就不写 profileId。宿主 CompletionSteps.ts:137 `new MemoryEmbeddingStore(dataRoot)`（不带 profile）与 RuntimeInitializer.ts:193 `new MemoryEmbeddingStore(dataRoot, { profileId })` 指向同一个 .asd/context/memory_embeddings.json。",
+      "failureScenario": "当前 CompletionSteps 的兜底实例没有 embeddingFn，也不会 gc/delete/clear，所以还没有写盘。只要这个实例（或任何不带 profileId 的新调用方）发生一次写入，例如接上 F2 的回填或做 gc，文件就会丢掉 profileId；下一次 bootstrap 用带 profile 的 store 加载时会判定 profile-mismatch，跳过全部向量，需要整体重新 embed。反过来，如果不带 profile 的实例配了 embeddingFn，它会把另一个模型空间、维度相同的向量拿来算余弦相似度，排序结果出错，而且没有诊断。",
+      "suggestedFix": "加载时，如果 this.#profileId 未定义而文件里带 profileId，就报 'embedding'/'stale'/'embedding-profile-unbound' 诊断并跳过加载（或以只读方式加载并禁止写回），避免不带 profile 的写入覆盖带 profile 的文件。同时建议宿主 CompletionSteps 的兜底实例传入同一个 profileId，或干脆不传 embeddingStore（cross-repo）。前者会改变不带 profile 的构造方式在已有 profile 文件上的加载结果（public-api 语义）；宿主 CompletionSteps 没有 embeddingFn，目前看不到差异。",
+      "confidence": "medium",
+      "scope": "cross-repo"
+    },
+    {
+      "id": "U39-F6",
+      "file": "src/agent/memory/MemoryCoordinator.ts",
+      "line": 556,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "十余个公开生命周期和装配方法没有生产调用方，scope 也从不释放",
+      "evidence": "rg 结果显示，下列方法在 src（除本文件外）、../Alembic/lib 和 bin 中都没有调用方：buildStaticMemoryPrompt（L268）、buildMemoryPrompt（L361）、extractFromConversation（L456）、getCachedResult/cacheToolResult（L511/520）、completeDimension（L556）、completeSession（L589）、searchEvidenceWithDiagnostics（L624）、getPersistentMemory/getConversationLog（L675/680）、onConversationUpdated（L693）、checkpoint/restore（L712/723）、configure（L202，其 model 参数也未使用）、getTotalBudget/getBudgetAllocation/getMessageBudget（L228-253）、_lastSurplus（L143）、dispose（L739）。宿主 DimensionRuntimeBuilder.ts:213 每个维度只调用 createDimensionScope，从不调用 completeDimension 或 dispose。上一轮 WM06-O1/O5 已登记过 completeDimension/completeSession 没有消费者。",
+      "failureScenario": "一次 bootstrap 会话中，每个维度的 ActiveContext（包括 scratchpad、轮次观察和计划）都会一直留在 #activeContexts 里，直到会话对象被回收；#currentScopeId 始终指向最后一个维度（放大了 F4 的风险）。外部读者看到 buildStaticMemoryPrompt 和 completeDimension，会以为生产中存在 persistent+session 的静态装配和维度 flush 到 SessionStore 的流程，实际上 persistent 由 insightAnalyst 直接读取，维度报告由宿主 DimensionResultConsumer 直接写入。extractFromConversation 中未锚定的 `/approved|confirmed|decided/i` 还会把 “not approved” 这类否定句记成 importance 7 的事实，只是目前没有生产路径调用它。",
+      "suggestedFix": "依赖决定②（公开面收窄）：确认收窄后，删除或标记 deprecated 没有消费者的方法（MemoryCoordinator 的运行时方法签名本身不在 451 个绑定之内，但类是公开导出，删方法属于 public-api 变更）。在决定之前不删除。可以先做不改公开面的部分：在宿主维度结束后释放 scope（cross-repo，需要授权），或在 Agent 内提供一个只删除 scope、不蒸馏的 releaseScope 并由宿主调用。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U39-F7",
+      "file": "src/agent/memory/MemoryCoordinator.ts",
+      "line": 702,
+      "severity": "low",
+      "category": "repo-rule",
+      "title": "多处 catch 静默吞错没有日志，另有多处用 `(err as Error).message` 代替类型守卫",
+      "evidence": "完全静默的有：L514-516 `} catch { return null; }`（getCachedResult）、L523-525 `} catch { /* non-critical */ }`（cacheToolResult）、L702-704 `} catch { // 摘要失败不影响主流程 }`（onConversationUpdated）、L745-747（dispose）。使用类型断言的有：L354、L396、L435、L440、L581、L595、L718、L730，写法都是 `(err as Error).message`。",
+      "failureScenario": "SessionStore 缓存读写或对话摘要失败时，没有任何日志或诊断事件，问题无法定位，违反了“fallback/降级/跳过必须有可定位日志”的仓库规则。如果宿主端口抛出的是非 Error 值（字符串或普通对象），日志和 noteFinding 回执的 message 会变成 'undefined'，例如 `记录发现失败: undefined`。",
+      "suggestedFix": "统一改为 `err instanceof Error ? err.message : String(err)`（本文件 L651、L766 已经这样写），并在上述静默 catch 中补 `this.#log('warn', ...)`。不改公开面，只在异常路径上增加日志。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U39-F8",
+      "file": "src/agent/memory/MemoryCoordinator.ts",
+      "line": 261,
+      "severity": "low",
+      "category": "doc-drift",
+      "title": "注释描述的流程与代码不符：静态装配“包含 ConversationLog”、completeSession“触发 Consolidator”、“所有记忆操作经此路由”",
+      "evidence": "L261 `包含: PersistentMemory + ConversationLog + SessionStore 上下文`，但 #assembleStaticPrompt（L272-316）从不读 conversationLog，只是在 L307-308 把 allocation.conversationLog 计入 staticBudget，未使用的份额经 surplus 转给工作记忆。L586 `完成会话: 触发 Consolidator`，但 L589-598 只返回 {consolidated:0}。L5-7 写着“Single Coordinator: 所有记忆操作通过此模块路由 / Extract-Update Write Path: 写入经去重/合并/冲突解决”，而 insightAnalyst.ts:473 直接读 persistent。L376 recordObservation 注释“合并 WM.observe + TRC.set”，实际只有缓存。L618 仍写着“V2 memory.get_previous_evidence 桥接”，而 V2 标签已经收敛。",
+      "failureScenario": "维护者按注释推断 user 模式下 20% 的 conversationLog 预算会注入对话历史，或推断会话结束时会做 consolidation，并据此判断记忆质量或排查问题，结论就会出错；上一轮 WM06-O1 已指出不能为了让旧注释成立而去补能力。",
+      "suggestedFix": "按现状改写注释：静态装配只包含 persistent 和 session，conversationLog 的份额作为余量转给工作记忆；completeSession 只重置当前 scope；去掉“Single Coordinator / Extract-Update”的宣称和 V2 标签。只改注释，不影响任何行为。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U39-F9",
+      "file": "src/agent/memory/MemoryFlushContract.ts",
+      "line": 50,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "DimensionFlushManifest 和 extractHighPriorityFindings 没有消费者，头注释描述的是一个不存在的 flush 流程，投影还会丢掉 evidenceRefs",
+      "evidence": "L2-5 `定义 completeDimension() 保存数据的显式检查表, 确保 distill() 的结果在 ActiveContext.clear() 之前完整提取。`；但 MemoryCoordinator.completeDimension（L556-583）不使用该清单。L50-62 的 DimensionFlushManifest 在仓内和宿主都没有引用。L65-73 的 extractHighPriorityFindings 只映射 finding/evidence/importance，丢掉了 L22 声明的 evidenceRefs。index.ts:21-25 公开导出了这些符号。上一轮已登记为 WM06-O2。",
+      "failureScenario": "下一个调用方如果用 extractHighPriorityFindings 把高优先级发现转交给 Producer 或评估器，会丢掉台账引用（E3 规定的程序化引用），下游无法再按 evidenceRefs 核实证据，只能退回自由文本 evidence。",
+      "suggestedFix": "依赖决定②：如果收窄公开面，就删除 DimensionFlushManifest 和 extractHighPriorityFindings（public-api 变更），只保留 DistilledContext，并把文件头注释改成“distill() 返回形状”。如果暂时保留，就让投影带上 evidenceRefs（需要给 SessionStore.Finding 加可选字段），并修正头注释。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U39-F10",
+      "file": "src/agent/memory/MemoryEmbeddingStore.ts",
+      "line": 119,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "has/getMissingIds 只按 id 判断，与 get(id, content) 的正文绑定语义不一致",
+      "evidence": "L116-121 `has(id) { return this.#cache.has(id); } getMissingIds(candidateIds) { return candidateIds.filter((id) => !this.#cache.has(id)); }`；而 L68 的 get 在正文 hash 不匹配或 v1 条目没有 hash 时返回 null。仓内的回填路径（MemoryRetriever.ts:369）已经改用 get(id, content) 判断缺失，没有使用 getMissingIds。",
+      "failureScenario": "公开 API 的使用者如果用 getMissingIds 决定哪些记忆需要重新 embed，正文已修改的条目和旧 v1 条目都会被当成“已有向量”而跳过，这些记忆永远拿不到当前正文的向量，混合检索里它们只能走词汇分。",
+      "suggestedFix": "给 getMissingIds 增加可选的 content 映射参数（`getMissingIds(ids, contentOf?: (id)=>string|undefined)`），提供时按 contentHash 判断；或在 JSDoc 中写明它“只判断 id 是否存在、不代表向量可用”。前者扩展公开签名（public-api，向后兼容），后者只改文档。",
+      "confidence": "medium",
+      "scope": "public-api"
+    },
+    {
+      "id": "U39-F11",
+      "file": "src/agent/memory/MemoryPrompt.ts",
+      "line": 104,
+      "severity": "low",
+      "category": "observability",
+      "title": "persistent section 读取失败时诊断不带错误类别，预算回退也没有诊断",
+      "evidence": "L104-110 `if (result.status !== 'ok') { reportMemoryRead(options, { phase: 'persistent', status: result.status, reason: 'section-unavailable' }); ...}`：result.error 被完全丢弃，连 err.name 也没有保留（对比 MemoryCoordinator.ts:292 会记录 `err.name`）。L35-36 `Number.isFinite(total) ? ... : DEFAULT_MEMORY_BUDGET` 和 `PROFILES[mode] || PROFILES.analyst` 两处回退都不报诊断。",
+      "failureScenario": "生产中 insightAnalyst 每个维度都读取 persistent 记忆。如果 SQLite 端口抛出 SqliteError（例如 schema 漂移或锁冲突），日志里只有 `[MemoryRead] persistent: error (section-unavailable)`，无法区分是数据库错误、渲染错误还是 embedding 错误；prompt 中的项目记忆会被静默清空，排查要靠复现。configure 传入 NaN 时会静默回到 4000，同样没有记录。",
+      "suggestedFix": "status 为 error 时，把 reason 写成 `section-unavailable:${result.error instanceof Error ? result.error.name : 'unknown'}`（只带类别，不带消息，仍满足 L70 的隐私约束）；allocateMemoryBudget 的两处回退各报一次 'policy'/'invalid' 诊断，因为它是纯函数，可以由调用方传入 options 或直接打 Logger.debug。不改公开面，只增加诊断。",
+      "confidence": "medium",
+      "scope": "local"
+    },
+    {
+      "id": "U39-F12",
+      "file": "src/agent/memory/MemoryCoordinator.ts",
+      "line": 225,
+      "severity": "low",
+      "category": "test-gap",
+      "title": "缺少并行 scope 预算、隐式 scope 回退、handler 层证据降级和不带 profile 的 sidecar 互操作的回归测试",
+      "evidence": "test/memory-context.test.ts:400 只测试了反序完成时各 scope 的隔离，没有覆盖 allocateBudget 在快照之间被调用的情况（L225 `this.#promptBudgets.clear()`）。L505 把 searchEvidence 在失败时返回 [] 固定成了预期。test 目录下没有 get_previous_evidence 的 handler 用例（只有 tool-availability.test.ts:663 检查 action 是否存在）。L69-80 只测试了 profile-one 和 profile-two 之间的切换，没有测试不带 profile 的实例与带 profile 的文件之间的互操作。",
+      "failureScenario": "F1、F3、F4、F5 所述的行为一旦被新调用方触发，现有测试都不会报警；修复这些问题时也没有可作为 RED 的现成用例。",
+      "suggestedFix": "补充以下用例：(1) 两个 scope 各自做完静态装配后，对其中一个调用 allocateBudget('producer')，断言另一个 scope 的动态预算不变；(2) 两个 scope 并存时调用 noteFinding 且不传 scopeId，断言拒绝并产生诊断；(3) handler 层在 coordinator 没有 SessionStore 时调用 get_previous_evidence，断言能看到降级；(4) 不带 profile 的 store 先写入，再用带 profile 的 store 读取。只增加测试，不影响公开面。",
+      "confidence": "high",
+      "scope": "module"
+    }
+  ],
+  "crossFileNotes": [
+    "recordObservation（MemoryCoordinator L380-398）只做 SessionStore 缓存写入，而生产调用方 observations.ts:65 传的是 `meta.envelope ? true : meta.cacheHit`；runtimeBridge.ts:161 对所有 router 执行结果都设置了 envelope，因此生产中 cacheHit 恒为 true，该方法恒为空操作。是否保留这条缓存链路依赖决定①（重复调用缓存去留），本单元不单独报告。",
+    "tools/kernel/registry.ts:251-279 重新声明了 MemoryNoteFindingResult 和 MemoryCoordinatorLike（tools 层不能 import agent），与 MemoryCoordinator.ts:83-111 是两份形状。目前字段一致，但没有类型级的同步守护；如果 F1 采用端口扩展方案，需要同时修改两处，建议加一条类型兼容断言测试（例如在 test 中 `const _: MemoryCoordinatorLike = new MemoryCoordinator()`）。",
+    "MemoryFlushContract.ts:8 让 memory 层从 production barrel type-import StrictAnalysisContextProjectionV1，形成 memory→production 的反向类型依赖。归属依赖决定⑤（严格契约库归属）：如果严格契约下沉到 Core 或独立 contract 模块，这里应改为从那里 import。",
+    "MemoryEmbeddingStore 的路径硬编码为 '.asd/context/memory_embeddings.json'（L12、L57），WriteZone 模式下 Core WriteZone.runtime 也硬编码了 '.asd'；而 Core WorkspaceResolver.memoryEmbeddingsPath 会跟随 folderNames.project.context/runtime 的覆盖。宿主目前没有自定义 folderNames，所以暂无影响；如果以后启用自定义目录名，元数据和嵌入文件会分到两个位置。",
+    "persistent 记忆在生产中的唯一注入路径是 insightAnalyst.ts:473 直接调用 readPersistentMemorySection，没有经过 MemoryCoordinator 的静态装配和预算分配：persistent 的预算由 insightAnalyst 自己决定，与 Coordinator 的四层预算互不知情。如果保留 Coordinator 的静态装配（F6），应统一到同一条路径；否则应删除它，避免出现两套预算模型。",
+    "上一轮已登记的 WM06-O1（completeDimension/completeSession 没有消费者）和 WM06-O2（DimensionFlushManifest 未使用、extractHighPriorityFindings 丢掉 evidenceRefs）本轮仍然成立，已并入 F6 和 F9，并写明依赖决定②；WM06-O5（buildMemoryPrompt 在 await 期间读到被替换的 ActiveContext）仍然没有生产调用方，本轮不单独报告。"
+  ]
+}

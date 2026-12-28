@@ -1,0 +1,53 @@
+{
+  "packages": [
+    {
+      "key": "W1-02r1",
+      "layer": "L5-agent-execution",
+      "id": "P28",
+      "issueIds": [
+        "U27-F2"
+      ],
+      "title": "PCV 来源身份：显示名相同的文件夹导致 qualifiedPath 冲突时，按宿主与 Core 的口径判歧义、保留绝对路径",
+      "severity": "medium",
+      "category": "audit-followup",
+      "behaviorChange": "visible",
+      "files": [
+        "src/agent/runtime/PcvNodeEvidenceRecorder.ts",
+        "test/evidence-recording-phase-chain.test.ts"
+      ],
+      "deps": [],
+      "decision": {
+        "recommendation": "用户决定（decisions.md L5-P28）：方案 a 分两步，第二步“按③接线宿主的真实形状”。规划第 3 步“绝对路径映射到 qualifiedPath”是总控规划细节，规划没有考虑 qualifiedPath 冲突。",
+        "agentSidePart": "总控判定（2026-10-22，在用户决定范围内）：qualifiedPath 冲突时与宿主、Core 口径一致——冲突的 qualified 路径与 basename 判为 ambiguous，唯一的绝对路径原样保留为 active/absolute-path，不投影回有歧义的显示名路径；qualifiedPath 唯一时维持现有映射。",
+        "dependsOn": "dabfb4f 已落地；与 run21、run22 无共用文件"
+      },
+      "note": "这是第八轮审计（两名怀疑者确认）的补修，被审提交 dabfb4f（W1-02，PCV 来源身份接线）。先读 git show dabfb4f，以及规划文档（工作区台账 module-review-2026-10-01/w1-w2-plan-2026-10-21.md）第 2.3 节 W1-02 小节。逐条先写 RED 用例再修；只修这条主张，不扩大范围。提交说明单独一段“可见行为变化”逐条写明。\n【总控判定】用户决定 L5-P28 是“按宿主的真实形状接线”。宿主（Alembic/lib/.../ProjectScopeAnalysis.ts:432 附近的 normalizeProjectScopeSourceRefsForRuntime）与 Core（AlembicCore ProjectScope.ts:907 附近的 normalizeProjectScopeSourceRefs）对绝对路径保留原输入，并特意不把显式绝对路径投影回可能有歧义的显示名路径。Agent 在 qualifiedPath 冲突时必须与之一致。规划第 3 步“绝对路径映射到 qualifiedPath”只在 qualifiedPath 唯一时成立。\n【要做的事】\n1. 索引识别冲突：同一 qualifiedPath 对应多个不同身份（以 absolutePath 区分，缺 absolutePath 时以 folderId 加相对路径区分）时，把它记为冲突。byQualifiedPath 不得用 Map.set 静默覆盖。\n2. qualified 路径引用命中冲突的 qualifiedPath：status=ambiguous，进入 sourceRefDiagnostics，不进入 sourceRefs，聚合出 ambiguous-source-refs。原因名优先与 Core 对齐（Core 用 ambiguous-path）；需要在 PcvNormalizedProjectScopeSourceRef.reason 的联合里新增成员时在 notes 写明。\n3. 绝对路径引用：身份唯一、qualifiedPath 也唯一时维持现有行为（映射到 qualifiedPath，reason=absolute-path）；身份唯一但 qualifiedPath 冲突时，原样保留绝对路径（含 :行号 后缀的处理与现有一致），status=active、reason=absolute-path，并记一条诊断或日志说明“qualifiedPath 冲突，保留绝对路径”（仓库规则：每个分叉都要有日志或诊断）。同一绝对路径登记在两个 qualifiedPath 下的现有 ambiguous-absolute-path 行为保持不变。\n4. basename 唯一性按不同身份计数，不按不同 qualifiedPath 计数：两个身份共享同一 qualifiedPath 时，它们的 basename 判为 ambiguous-basename。\n5. RED：用宿主测试 sameNameIdentities 的构造（Core createProjectDescriptor 以 apps/common、tools/common 为 folders，再用 createCanonicalSourceIdentity 生成身份，见 Alembic/test/unit/ProjectScopeAnalysis.test.ts:33-62），把宿主 v1 映射注入 context 与 sharedState，内容含“<apps/common 的绝对路径>:1、common/lib/index.ts:2、index.ts:3”。期望：绝对路径原样留在 sourceRefs；common/lib/index.ts 与 index.ts 进入 sourceRefDiagnostics 且为 ambiguous；missingLinkReasons 含 ambiguous-source-refs。再加一个差分用例：对 qualified 路径与绝对路径两类输入，Agent 的 status 与 Core normalizeProjectScopeSourceRefs 的 status 一致（basename 一类是 Agent 自有规则，不参与差分）。显示名互不相同的现有用例保持通过。审计探针可作起点：<scratchpad>/w102-probe-same-name.test.ts 与怀疑者的 <scratchpad>/skeptic-w102-samename.test.ts（可能已不存在，存在就参考）。\n6. 签名与公开面不变（15 个出口、451 个绑定，或 run21 落地后的当前计数）；不改宿主与 Core。\n【可见行为变化（提交说明照写）】多目录 ProjectScope 中存在显示名相同的文件夹时：唯一的绝对路径引用不再被收成有歧义的 qualified 路径，而是原样保留，宿主 PcvObservabilityLinkage 会接受它；冲突的 qualified 路径与共享的 basename 改判为 ambiguous，进入 sourceRefDiagnostics，并出现 ambiguous-source-refs。显示名不冲突时行为不变。\n以下是审计原文：\n(1) [medium] src/agent/runtime/PcvNodeEvidenceRecorder.ts：ProjectScope 里有两个显示名相同的文件夹时（宿主自己的用例 sameNameIdentities：apps/common 与 tools/common，显示名都是 common），接入生产的规范化会把有歧义的引用当作已解析。(a) 新增的绝对路径分支（dabfb4f:1828-1834）把一个唯一的绝对路径收成有歧义的 qualifiedPath 'common/lib/index.ts'，记为 status=active、reason=absolute-path，宿主和 Core 特意保留的消歧信息就此丢失。(b) byQualifiedPath 用 Map.set 覆盖（:1758），冲突的 qualifiedPath 'common/lib/index.ts' 判为 qualified-path active。(c) basename 歧义只按“不同 qualifiedPath”计（:1772），所以 'index.ts' 被当作唯一 basename。结果是不产生任何 ambiguous 诊断，也没有 ambiguous-source-refs。这与规划 RED“歧义 basename 记为 ambiguous”相悖，也与宿主和 Core 契约相悖：Core ProjectScope.ts:907 注释写明“显式绝对路径不能再投影回一个可能有歧义的显示名alias”，宿主 ProjectScopeAnalysis.ts:432 对 absolute-path 保留原输入。可见后果：提交前生产中 sourceRefs 原样保留这个绝对路径，宿主 PcvObservabilityLinkage（normalizeProjectScopeSourceRefsForRuntime）能接受它；提交后 Agent 输出 'common/lib/index.ts'，宿主判为 ambiguous-path 并丢弃，节点因此可能缺少来源引用。(b)(c) 是旧索引逻辑，本提交第一次把它接进生产；(a) 是本提交新增的代码。规划原文要求“绝对路径映射到 qualifiedPath”，但没有考虑 qualifiedPath 冲突的情况。\n    证据：复现：在 AlembicAgent 下执行 git archive dabfb4f 到 tmp/<dir>/AlembicAgent，软链 node_modules 与 ../AlembicCore；把 <scratchpad>/w102-probe-same-name.test.ts 复制为 test/zz-audit-probe-same-name.test.ts；运行 PROBE_OUT=<out.json> npx vitest run --maxWorkers=1 test/zz-audit-probe-same-name.test.ts。探针用 Core createCanonicalSourceIdentity 构造两个 folderDisplayName='common' 的身份，把宿主 v1 映射同时放进 context 和 sharedState，读入内容 '<abs apps/common/lib/index.ts>:1 and common/lib/index.ts:2 and index.ts:3'。dabfb4f 的输出（scratchpad/w102-probe-after.json）：sourceRefs=['common/lib/index.ts','common/lib/index.ts:1','common/lib/index.ts:2','common/lib/index.ts:3']，sourceRefDiagnostics=[]，missingLinkReasons 中没有 ambiguous-source-refs。同样输入下 Core normalizeProjectScopeSourceRefs 的结果：绝对路径为 active/absolute-path，normalizedRef 是原绝对路径；'common/lib/index.ts' 为 ambiguous/ambiguous-path。d6c56fb 的输出（scratchpad/w102-probe-before.json）：sourceRefs 原样保留绝对路径。宿主契约用例见 Alembic/test/unit/ProjectScopeAnalysis.test.ts:33-62：'common/lib/index.ts' 期望 ambiguous，绝对路径期望原样 active。宿主链接层：Alembic/lib/daemon/observability/PcvObservabilityLinkage.ts:297-310、388-393。\n    怀疑者核实意见摘要：两票都确认成立。第一票指出：在“绝对路径不得原样出现”的约束下，宿主侧那条引用无论如何都留不下来，所以真正的缺陷是把歧义当成已解析、诊断缺失；总控据此按宿主口径改为冲突时保留绝对路径。第二票在 d6c56fb 与 dabfb4f 上复现了最小用例：只含一个唯一绝对路径时，dabfb4f 输出有歧义的 common/lib/index.ts:12 且无诊断，宿主判为 ambiguous 并拒绝。"
+    },
+    {
+      "key": "W1-10r1",
+      "layer": "L7-agent-evidence-production",
+      "id": "P27",
+      "issueIds": [
+        "C46"
+      ],
+      "title": "规范哈希第 6 份副本（eval-strict-production 脚本）固定 en 排序，并改正两处“待决事项⑥”注释",
+      "severity": "low",
+      "category": "audit-followup",
+      "behaviorChange": "visible",
+      "files": [
+        "scripts/eval-strict-production.mjs",
+        "src/tools/runtime/handlers/recipeProductionAdapter.ts",
+        "src/agent/production/strict/expressions.ts",
+        "test/strict-canonical-golden.test.ts"
+      ],
+      "deps": [],
+      "decision": {
+        "recommendation": "用户决定（2026-10-20 全局事项⑥，按推荐）：只收敛副本、不改排序。",
+        "agentSidePart": "总控判定：W1-10（d6c56fb）收敛了规划列出的 5 份副本，scripts/eval-strict-production.mjs 是第 6 份，同属⑥的范围；只让它与 primitives 逐字节一致，不改排序规则。",
+        "dependsOn": "d6c56fb 已落地；与 run21、run22 无共用文件"
+      },
+      "note": "这是第八轮审计的低严重度补修，被审提交 d6c56fb（W1-10，规范哈希副本收敛）。先读 git show d6c56fb、src/agent/production/strict/primitives.ts 的 sortCanonical/hashCanonical 与 test/strict-canonical-golden.test.ts、test/strict-canonical-locale.test.ts。逐条先写 RED 再修，只做下面三件事。提交说明单独一段“可见行为变化”。\n1. scripts/eval-strict-production.mjs 第 906-923 行附近的 hash/sortCanonical 是第 6 份副本：键排序用 left.localeCompare(right)，没有像 primitives 那样固定 en，所以脚本算出的 sourceRevisionVectorHash 等哈希随进程默认区域变化，可能与生产（lineage.ts 比较的 sourceRevisionVectorHash）不一致。改为与 primitives 逐字节等价（固定 en）。脚本是不经编译的 .mjs，不能直接导入 src；可以保留本地实现，但要加守护：在 test/strict-canonical-golden.test.ts 里加用例，对 golden 输入断言脚本副本与 primitives 的结果逐字节一致（例如把脚本里的纯函数以可导入的方式导出、且导入时不触发脚本主流程；或在测试里读取脚本源码抽出函数体求值——选副作用最小、最不脆的做法，在 notes 说明理由），并在非 en 区域（例如 LANG/LC_ALL 设为 sv_SE 或 tr_TR、或用 Intl 区域敏感的键如 aa/å/z、I/ı）下证明 RED 在改前失败。\n2. src/tools/runtime/handlers/recipeProductionAdapter.ts:108 与 src/agent/production/strict/expressions.ts:251 的注释仍写“待决事项⑥”，与已答复的事实不符（primitives.ts:64 已写“事项⑥已答复（2026-10-20）：本轮只收敛副本、不改排序”）。改成与 primitives 同一口径的说明，只改注释。\n3. 不改排序规则，不动已持久化哈希；test/ 下作为独立对照的测试侧副本（test/durable-semantic-review-runtime.test.ts:1772-1786、test/fixtures/strict-semantic-authority.ts:335-351）保持不动。\n【可见行为变化】只在进程默认区域不是 en 类时可见：eval-strict-production 脚本输出的哈希改为与生产实现一致。"
+    }
+  ],
+  "maxRunning": 2
+}

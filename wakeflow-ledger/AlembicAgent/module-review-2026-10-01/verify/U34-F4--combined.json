@@ -1,0 +1,12 @@
+{
+  "id": "U34-F4",
+  "verdict": "confirmed",
+  "reasoning": "机制成立：create 用 unshift 头插并在超过 100 条时 splice 尾部、同步删除对应 jsonl；append 只改 updatedAt/messageCount，不调整条目位置，因此淘汰顺序等于创建顺序而非活跃度。同文件的 cleanup() 用 updatedAt 判断“旧”，说明“旧对话”的本意是最久未更新，create 的淘汰与之不一致；无注释、测试或台账（2026-09-21 R06 files.json 中该文件 findings 为空）表明这是有意设计。淘汰时也没有任何日志（#deleteConversationFile 吞掉异常且无记录）。探针 tmp/review-probes/U34-F4/eviction.probe.test.ts 复现：对话 A 每轮都被 load+append（与宿主续聊顺序一致），期间创建 100 个新对话后，A 从索引消失、A.jsonl 被删除，随后 load(A) 静默返回 []，再 append(A) 写出不在索引中的孤儿文件。对审阅者场景的修正：当前第一方 Dashboard（AlembicDashboard/src/api/ai.ts:108 的 aiGenerateSkill，以及 Alembic/vendor 中的旧 Dashboard）调用 /ai/chat 时都不传 conversationId，所以“Dashboard 用户长期在对话 A 中聊天”这一前提目前不成立；但每次这类调用都会 create 一个新对话，100 条上限的周转在生产中真实发生。续聊路径通过公开 HTTP 契约可达：Alembic/lib/shared/schemas/http-requests.ts:349 接受 conversationId，ai.ts 响应体返回 conversationId，Alembic/test/unit/AiRouteDirectTool.test.ts 也测了续聊。因此属于“当前第一方调用方未触发、但按公开契约续聊的调用方会丢历史”的真实缺陷，严重度维持 medium。",
+  "reachable": "yes",
+  "realCallChain": "HTTP POST /api/v1/ai/chat（Alembic/lib/http/routes/ai.ts:505）→ new ConversationStore(dataRoot) → 无 conversationId 时 convStore.create()（ai.ts:522，ConversationStore.ts:85-111 头插并淘汰第 101 条及之后、删除其 jsonl）；带 conversationId 时 convStore.load()（ai.ts:519，文件不存在则返回 []）→ convStore.append()（ai.ts:520/555，ConversationStore.ts:117-147 写文件，索引条目不存在则不登记）。当前第一方 Dashboard 只走 create 分支，续聊分支由公开 HTTP 契约（schema 中的 conversationId 与响应中返回的 conversationId）承载。",
+  "probe": "AlembicAgent/tmp/review-probes/U34-F4/eviction.probe.test.ts —— 对话 A 交替 load+append，同时 create 100 个新对话；断言 A 不在 list 中、A.jsonl 被删除、load(A) 返回 []、append(A) 产生不在索引中的孤儿文件。运行 npx vitest run --config tmp/review-probes/vitest.probe.config.mts --maxWorkers=1 U34-F4：1 passed（缺陷复现）。",
+  "adjustedSeverity": "medium",
+  "fixGuidance": "在 ConversationStore 内部修复：append 更新条目时把它移到索引头部（LRU），或在 create 淘汰前按 updatedAt 降序排序，只淘汰最久未更新的条目；对每个被淘汰的对话记 info 日志（id、updatedAt、淘汰原因 index-cap），#deleteConversationFile 的失败也应记 warn 而非静默。需补单元测试：活跃对话在 100 次 create 之后仍在索引中且文件仍在。孤儿文件（append 到不在索引中的 id）属于 U34-F6，可一并考虑在 append 时补登记条目。list 的顺序会从“最近创建优先”变为“最近活跃优先”，宿主若展示对话列表会看到排序变化，需在回填中说明；当前宿主生产代码未调用 list。",
+  "behaviorChange": "visible",
+  "contractRisk": "不改导出名或签名，不属于 public-api 变更；但 list() 返回顺序与淘汰对象改变，属于宿主可见的行为变化。当前宿主 ../Alembic 只用 create/load/append，未调用 list，影响面仅限持久化文件与将来的列表消费方。"
+}

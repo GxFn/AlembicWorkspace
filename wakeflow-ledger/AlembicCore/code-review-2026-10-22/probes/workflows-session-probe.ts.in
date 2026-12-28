@@ -1,0 +1,16 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { GenerateSessionManager } from '__CORE_ROOT__/src/workflows/surfaces/host-agent/session/GenerateSession.ts';
+const dataRoot=fs.mkdtempSync(path.join(os.tmpdir(),'alembic-review-session-'));
+try {
+ const managerA=new GenerateSessionManager({dataRoot});
+ const a=managerA.createSession({projectRoot:path.join(dataRoot,'repo'),dimensions:[{id:'architecture'},{id:'quality'}]});
+ const managerB=new GenerateSessionManager({dataRoot});
+ const b=managerB.getSession(a.id)!;
+ b.markDimensionComplete('architecture',{analysisText:'saved by B'});
+ const before=new GenerateSessionManager({dataRoot}).getSession(a.id)!.getProgress();
+ a.markDimensionComplete('quality',{analysisText:'saved by A'});
+ const after=new GenerateSessionManager({dataRoot}).getSession(a.id)!.getProgress();
+ console.log(JSON.stringify({before,after,lostCompletedDimension:!after.completedDimIds.includes('architecture')},null,2));
+} finally {fs.rmSync(dataRoot,{recursive:true,force:true});}

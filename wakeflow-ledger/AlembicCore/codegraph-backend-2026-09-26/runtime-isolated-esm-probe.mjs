@@ -1,0 +1,23 @@
+import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+import {mkdir, writeFile, readdir, realpath} from 'node:fs/promises';
+import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
+const root=process.cwd();
+const coreEntry=import.meta.resolve('@alembic/core/project-context');
+const coreRequire=createRequire(coreEntry);
+const sdkEntry=await realpath(coreRequire.resolve('@colbymchenry/codegraph'));
+assert(sdkEntry.startsWith(await realpath(root)), 'SDK must resolve entirely from the isolated installation');
+const {withCodeGraphProjectContextSession}=await import(coreEntry);
+const sourceRoot=join(root,'project');
+await mkdir(sourceRoot);
+await writeFile(join(sourceRoot,'index.ts'),'export const isolatedInstalledSdk = 1;\n');
+let runtimeRoot;
+await withCodeGraphProjectContextSession({dataRoot:join(root,'private')},async(context,runtime)=>{
+ runtimeRoot=runtime.runtimeRoot;
+ const result=await context.execute({kind:'file-symbols',scope:{projectRoot:sourceRoot},payload:{filePath:'index.ts'}});
+ assert.deepEqual(result.errors??[],[]);
+ assert(JSON.stringify(result.data).includes('"name":"isolatedInstalledSdk"'));
+});
+assert.deepEqual(await readdir(runtimeRoot),[]);
+console.log(JSON.stringify({isolatedInstall:'passed',sdkResolution:'isolated dependency tree',actualExtraction:'passed',scratchCleanup:'passed'}));

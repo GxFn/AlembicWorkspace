@@ -1,0 +1,313 @@
+{
+  "unitId": "U44",
+  "moduleSummary": "U44 包含 strict 生产链里的两个评审组件。DurableSemanticReviewRuntime 把 Agent 生产 Evidence Ledger 的只读 facet、签名私钥、真实 provider 绑定到 Core V5 durable semantic-review gateway。它在 execute 时校验请求、reviewer 装载回执、完整 ledger 快照、Core 给出的 harvest group 与见证 authority，并统一处理超时、取消和错误分类。这个文件实现严密，测试覆盖充分，问题集中在可观测性和少量契约细节上。IndependentValueReviewer 冻结证据投影，构造六轴价值评审 prompt，解析 LLM 裁决并给出 pass/narrow/reject 与 decisionHash。它的主要问题都在与唯一生产宿主 Alembic StrictPrivateCorpusRuntime 及 Core createStrictG2ReceiptV1 的衔接上：(1) verdict 推导让 narrow 压过 novelty/duplicate 的拒绝条件，与 Core deriveStrictG2Verdict 不一致；(2) 轴 verdict 与 score 的配对不做校验；(3) 整体拒绝时 axes 为空。这三条都会让宿主生成 G2 时抛出 STRICT_G2_* 错误，单条 LLM 输出就能中止整个 strict 运行。另外，producerIdentity 与 reviewer 身份使用不同的坐标格式，独立性检查在生产中永远不会触发。评审调用也没有取消和超时能力，拒绝路径没有任何诊断。",
+  "files": [
+    {
+      "path": "src/agent/evaluation/DurableSemanticReviewRuntime.ts",
+      "lines": 1043,
+      "readCompletely": true,
+      "responsibility": "拥有 durable 语义处置评审的 Agent 侧运行时：在 bootstrap 时验证可信输入（签名 key 提供者、reviewer provider 与 model-load 回执、经 WeakMap 认证的生产 ledger 读 facet、witness authority 端口、timeoutMs），再交给 Core createAgentSemanticDispositionReviewDurableGatewayV5 签发 V5 attestation。execute 时负责请求校验、并发去重、ledger 快照冻结、证据加载回调（harvest group 规范性、执行收据映射、见证 bundle 子集校验）、reviewer 调用回调（无工具、temperature 0、拒绝部分输出），以及取消/超时与错误码归类。不拥有评审语义判定、prompt 编译、签名算法、trust policy 持久化（这些属于 Core 和宿主 SemanticReviewTrustStore），也不拥有 ledger 存储本身。",
+      "interface": [
+        {
+          "name": "DurableSemanticReviewRuntimeErrorCode",
+          "kind": "type",
+          "contract": "18 个 ALEMBIC_AGENT_SEMANTIC_REVIEW_* 字面量联合，是对外唯一的失败分类。"
+        },
+        {
+          "name": "DurableSemanticReviewRuntimeError",
+          "kind": "class",
+          "contract": "extends Error；字段 code: ErrorCode、cause?: unknown；message 形如 `${code}: ${message}`。runtime 对外抛出的错误全部是此类实例。"
+        },
+        {
+          "name": "SemanticReviewSigningKeyProviderV1",
+          "kind": "interface",
+          "contract": "{trustRootId, keyId, loadPrivateKey(): Promise<KeyObject>}。bootstrap 时只调用一次 loadPrivateKey，失败归为 SIGNING_KEY_FAILED；key 必须是 Ed25519，由 Core 校验。"
+        },
+        {
+          "name": "SemanticReviewProviderV1",
+          "kind": "type",
+          "contract": "Pick<AiProvider,'name'|'model'|'chatWithTools'>。name/model 必须与 modelLoadReceipt.providerId/modelId 一致（在 execute 时校验）。"
+        },
+        {
+          "name": "SemanticReviewWitnessAuthorityLookupV1",
+          "kind": "interface",
+          "contract": "传给 witness authority 端口的查询坐标：证据条目/会话、Core 期望的 harvest groups、witnessBindingHash、projectContextRefId、源版本向量、canonicalSubjectRef、相对路径、blobHash、abortSignal。"
+        },
+        {
+          "name": "SemanticReviewWitnessAuthorityBundleV1",
+          "kind": "interface",
+          "contract": "{evidenceLedgerSnapshot: StrictEvidenceLedgerSnapshotV1, witnessBinding: StrictFactDirectWitnessBindingV1}。runtime 会重建快照哈希，并校验它是权威 ledger 的历史子集，且绑定坐标逐项一致。"
+        },
+        {
+          "name": "SemanticReviewWitnessAuthorityPortV1",
+          "kind": "interface",
+          "contract": "resolve(lookup) => Promise<Bundle|null>。返回 null 或抛错归为 EVIDENCE_AUTHORITY_INVALID；如果是取消期间抛错，按取消/超时归类。"
+        },
+        {
+          "name": "DurableSemanticReviewRuntimeBootstrapV1",
+          "kind": "interface",
+          "contract": "{signingKey, reviewer:{provider, modelLoadReceipt, evaluatorRunId, createInvocationId?, maxTokens?}, evidence:{ledger: ProductionEvidenceLedgerReadFacetV1, witnessAuthority}, timeoutMs: 正安全整数, diagnostics?}。evidence 只允许这两个键，ledger 必须是生产 factory 创建的 facet。"
+        },
+        {
+          "name": "DurableSemanticReviewExecuteInputV1",
+          "kind": "interface",
+          "contract": "{semanticRequest: SemanticDispositionReviewRequestV1, abortSignal?: AbortSignal}，出现其他字段即拒绝（REQUEST_FIELDS_INVALID）。"
+        },
+        {
+          "name": "DurableSemanticReviewRuntimeV1",
+          "kind": "interface",
+          "contract": "{trustPolicy, execute(input): Promise<SemanticDispositionReviewDurableAttestationV5>}。成功时返回完整签名的 attestation。失败时抛 DurableSemanticReviewRuntimeError，不产生部分 attestation；取消/超时分别得到 CANCELLED/TIMEOUT；同一 requestHash 并发执行得到 REQUEST_CONCURRENT。"
+        },
+        {
+          "name": "createDurableSemanticReviewRuntime",
+          "kind": "function",
+          "contract": "async (bootstrap) => DurableSemanticReviewRuntimeV1。bootstrap 不完整，或 Core 拒绝 gateway 构造，抛 BOOTSTRAP_INVALID；私钥加载失败抛 SIGNING_KEY_FAILED。"
+        }
+      ],
+      "consumers": [
+        "src/evaluation.ts（公开 facade @alembic/agent/evaluation 再导出）",
+        "src/production.ts（公开 facade @alembic/agent/production 再导出）",
+        "../Alembic/lib/service/semantic-review/StrictSemanticReviewRuntimeFactory.ts（openSession 创建 runtime，timeoutMs=120000，未传 diagnostics；session.execute 直接透传 runtime.execute）",
+        "scripts/fixtures/strict-public-connected-probe.mjs（公开连通探针）",
+        "test/fixtures/public-strict-consumer/strict-facades.ts（公开类型消费夹具）"
+      ],
+      "dependencies": [
+        "@alembic/core/host-agent-workflows（createAgentSemanticDispositionReviewDurableGatewayV5、createStrictEvidenceLedgerSnapshotV1 及类型）",
+        "@alembic/core/production（assertSemanticDispositionReviewRequestV1 及请求/收据类型）",
+        "@alembic/core/knowledge（EvidenceEntry 类型）",
+        "src/ai/AiProvider.ts（ChatWithToolsResult/AiProvider 类型）",
+        "src/agent/evidence/ProductionEvidenceLedgerAuthority.ts（resolveProductionEvidenceLedgerReadBinding WeakMap 认证）",
+        "src/agent/runtime/DiagnosticsCollector.ts（可选诊断）",
+        "node:crypto（randomUUID、KeyObject）"
+      ],
+      "failureHandling": "所有失败路径都关闭，且不会产出部分 attestation。createCancellation 合并父 signal 与分段 deadline 定时器（解决了 2^31-1ms 被钳成 1ms 的问题），finally 中删除 context 并清理定时器和监听器。provider 与 witness 解析都通过 raceWithAbort 包裹，并把 abortSignal 透传给底层。classifyRuntimeFailure 先看 termination 判定超时/取消，再保留自身错误，最后按 Core 错误码子串归类，未识别的归为 FAILED。诊断只覆盖超时（recordTimedOutStage+recordCancelReason）、取消（recordCancelReason）和 provider 异常（recordAiError）。OUTPUT_INVALID、证据 authority 类、Core 分类出的各种失败都没有诊断事件，而且生产宿主根本没有传 diagnostics。",
+      "testCoverage": "test/durable-semantic-review-runtime.test.ts 共 15 个用例，覆盖：真实链 V5 attestation 与 fresh-process 校验、共享/跨 harvest group、binding 集合增删/重排/截断、序列化坐标重绑、调用方注入、结构替换 facet、证据缺失/见证错误/provider 错误/权限拒绝/畸形输出、错误会话、预先取消与超时（含诊断断言）、reviewer 装载不符与 self-review、finishReason=length、替代 trust policy、调用复用、同请求并发、Responses 'completed'、超大 timeout。缺口：飞行中取消（provider 或 witness 解析进行中 abort）没有断言 CANCELLED 错误码；witness resolve 非取消抛错、ledger 快照不完整（EVIDENCE_SNAPSHOT_INVALID）两条路径没有测试；除超时外的失败路径都没有诊断断言。",
+      "layerFit": "放在 src/agent/evaluation 合理：属于 agent 层，只依赖 ai 类型、agent/evidence 与 agent/runtime 以及 Core 子路径，不违反 agent → ai/tools/shared 分层。它承担的是 Agent 侧 host adapter 和 orchestration 职责，确定性的签名与评审语义都交给 Core，边界清晰。同时出现在 evaluation 与 production 两个 facade 中属于公开面重复出口（待决事项②）。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/evaluation/IndependentValueReviewer.ts",
+      "lines": 423,
+      "readCompletely": true,
+      "responsibility": "拥有 strict 生产链 G2 独立价值评审的 Agent 侧实现，包括四部分：一是冻结证据投影（createFrozenEvidenceProjection：校验内容哈希、行区间、ID 唯一并计算 projectionHash）；二是构造仅含完整 authored projection 与冻结证据的上下文隔离 prompt；三是调用宿主注入的 chat 并严格解析六轴 rubric、novelty/duplicate 与引用行；四是推导 pass/narrow/reject 并给出 decisionHash。不拥有 LLM 调用本身（由宿主 chat 注入）、G2 回执生成（宿主经 Core createStrictG2ReceiptV1 生成）、admission 和持久化。",
+      "interface": [
+        {
+          "name": "FrozenEvidenceEntryV1 / FrozenEvidenceProjectionV1",
+          "kind": "interface",
+          "contract": "冻结证据条目 {evidenceEntryId, relativePath, blobHash, contentHash(裸 hex sha256), startLine, endLine, content}，投影 {schemaVersion:1, sourceRevisionVectorHash, entries(按 ID 排序), projectionHash}。"
+        },
+        {
+          "name": "ReviewerIdentityV1",
+          "kind": "interface",
+          "contract": "{provider, model, method}，三者都必须是非空文本。"
+        },
+        {
+          "name": "IndependentReviewAxisV1 / IndependentReviewDecisionV1",
+          "kind": "interface",
+          "contract": "六轴结果 {axis, verdict pass|narrow|fail, score 0|1|2, reasonCode, evidenceEntryIds}；裁决 {verdict pass|narrow|reject, reasonCode, reviewerIdentity, admissionReceiptId, calibrationReceiptHash, sourceRevisionVectorHash, axes, noveltyDecision, duplicateDecision, citedLines, decisionHash}，深冻结。整体拒绝时 axes 为 []。"
+        },
+        {
+          "name": "IndependentValueReviewerOptionsV1",
+          "kind": "interface",
+          "contract": "{identity: ReviewerIdentityV1, chat: (prompt: string) => Promise<string>}。chat 不接收 AbortSignal，也没有超时参数。"
+        },
+        {
+          "name": "IndependentValueReviewInputV1",
+          "kind": "interface",
+          "contract": "{authored: FullAuthoredProjectionV1, evidence, expectedSourceRevisionVectorHash, producerIdentity: string, admissionReceiptId, calibrationReceiptHash, repairAttempt: 非负安全整数}。"
+        },
+        {
+          "name": "createFrozenEvidenceProjection",
+          "kind": "function",
+          "contract": "同步函数，输入不合法时抛 Error('STRICT_REVIEW_*')，包括源向量为空、无条目、字段为空、区间非法、内容哈希不符、行数与区间不符、ID 重复。"
+        },
+        {
+          "name": "buildIndependentReviewPrompt",
+          "kind": "function",
+          "contract": "纯函数，生成英文评审 prompt。没有经 facade 导出，只有测试使用。"
+        },
+        {
+          "name": "IndependentValueReviewer",
+          "kind": "class",
+          "contract": "constructor 校验 identity，非法时抛错。review(input) 在 admission/calibration 缺失或 repairAttempt 非法时抛错。repairAttempt>2、源漂移、producerIdentity 等于 `${provider}/${model}`、authored 证据缺失、输出解析失败、引用越界、六轴不全这几种情况都返回 verdict=reject 且 axes=[] 的裁决，不抛错。chat 抛错原样透传。"
+        },
+        {
+          "name": "computeJudgeCalibration / JudgeCalibrationRecordV1",
+          "kind": "re-export",
+          "contract": "从 MiningJudge.js 再导出，scripts/eval-strict-production.mjs 通过 dist 路径使用。"
+        }
+      ],
+      "consumers": [
+        "src/evaluation.ts（公开 facade 再导出 createFrozenEvidenceProjection、IndependentValueReviewer 及类型）",
+        "../Alembic/lib/recipe-pipeline/generate/strict/StrictAnalysisRuntime.ts（prepareStrictAnalysis 用 createFrozenEvidenceProjection 冻结整文件证据，contentHash 需 slice(7) 去掉 sha256: 前缀）",
+        "../Alembic/lib/recipe-pipeline/generate/strict/StrictPrivateCorpusRuntime.ts（createStrictIndependentReviewer 经 agentService.run 注入 chat；persistStrictProposal 调 review，再由 createStrictG2FromIndependentReview 把 axes/novelty/verdict 映射成 Core G2 回执）",
+        "scripts/eval-strict-production.mjs（离线评估，从 dist 直接导入）",
+        "scripts/fixtures/strict-public-connected-probe.mjs（公开连通探针）",
+        "test/fixtures/public-strict-consumer/strict-facades.ts（公开类型夹具）"
+      ],
+      "dependencies": [
+        "node:crypto（sha256）",
+        "src/agent/production/StrictProductionPipeline.ts（FullAuthoredProjectionV1 类型）",
+        "src/agent/evaluation/MiningJudge.ts（computeJudgeCalibration 再导出）"
+      ],
+      "failureHandling": "前置条件非法时抛 Error；LLM 输出或语义上的问题一律折叠成 reject 裁决，reasonCode 区分原因，但不记录任何日志或诊断，原始输出和 JSON.parse 错误被 `catch {}` 丢弃。chat 抛错直接上抛，没有取消和超时机制。整体 reject 时 axes 为空，而唯一宿主会把它交给 Core G2，G2 要求恰好六轴，于是抛错。",
+      "testCoverage": "test/strict-production-chain.test.ts 的 'production independent reviewers' 覆盖：畸形 score、混合 evidenceId、混合引用的拒绝，完整 projection prompt，全通过 pass，源漂移 reject。test/strict-production-rework.test.ts 只用 createFrozenEvidenceProjection 构造夹具。test/strict-canonical-locale.test.ts 钉住 sortCanonical 的 'en' 排序。缺口：narrow 分支、novelty 不是 novel-project-specific、duplicate/merge、轴 verdict 与 score 不配对、reviewer-not-independent、authored-evidence-missing、semantic-repair-limit、review-citation-invalid、review-rubric-incomplete、chat 抛错，都没有测试；也没有测试证明裁决能被 Core createStrictG2ReceiptV1 接受（与宿主契约的端到端一致性）。",
+      "layerFit": "目录位置（agent/evaluation）合理，没有越层依赖。存在两处职责错位：一是 IndependentValueReviewer 再导出 MiningJudge 的 computeJudgeCalibration，评估统计借道 reviewer 模块出口；二是 verdict 推导与 Core deriveStrictG2Verdict 各算一套，没有共享单一来源，属于待决事项⑤（严格契约库归属）的直接症状。",
+      "verdict": "needs-fix"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U44-F1",
+      "file": "src/agent/evaluation/IndependentValueReviewer.ts",
+      "line": 219,
+      "severity": "high",
+      "category": "correctness",
+      "title": "verdict 推导让 narrow 压过 novelty/duplicate 拒绝，与 Core G2 不一致，导致宿主生成 G2 时抛错",
+      "evidence": "L219-227: `const verdict = axes.some((axis) => axis.verdict === 'fail' || axis.score === 0) ? 'reject' : axes.some((axis) => axis.verdict === 'narrow' || axis.score === 1) || parsed.duplicateDecision === 'merge' ? 'narrow' : parsed.noveltyDecision === 'novel-project-specific' && parsed.duplicateDecision === 'no-match' ? 'pass' : 'reject';`。只要有一个 narrow 轴，就不再看 novelty 和 duplicate。Core deriveStrictG2Verdict（AlembicCore/src/service/production/ProductionPersistenceContracts.ts:2828）要求 revise 同时满足 noveltyPass && duplicatePass。宿主 StrictPrivateCorpusRuntime.ts:1293 写的是 `permittedRepairFields: review.verdict === 'narrow' ? ['authored-projection'] : []`，而 Core createStrictG2ReceiptV1 在 `verdict !== 'revise' && permittedRepairFields.length > 0` 时抛 STRICT_G2_REPAIR_FIELDS_INVALID。用 scratchpad 探针实测：narrow 加 not-novel 返回 narrow，narrow 加 duplicate 返回 narrow，全 pass 加 merge 返回 narrow。",
+      "failureScenario": "场景一：LLM 返回某一轴 narrow/1，其余 pass/2，noveltyDecision='not-novel'（或 'known-general'）。Agent 裁决为 narrow，宿主映射 novelty 为 'already-covered'，Core 推导出 reject，但 permittedRepairFields 非空，于是 createStrictG2ReceiptV1 抛 STRICT_G2_REPAIR_FIELDS_INVALID。persistStrictExpressionSets 没有 catch，整个 strict 冷启动运行中止。场景二：六轴全 pass，duplicateDecision='merge'。Agent 裁决为 narrow，宿主把 duplicate 硬编码成 'no-match'，Core 推导出 pass，同样因修复字段非空而抛错。场景三：narrow 加 duplicateDecision='duplicate'。Agent 裁决为 narrow（可修复），宿主丢掉 duplicate 判定，Core 给出 revise，重复候选会被当作可修复的新知识继续推进。",
+      "suggestedFix": "Agent 侧按 Core 的推导顺序重写：先看 fail/score0；再看 noveltyDecision !== 'novel-project-specific' 或 duplicateDecision === 'duplicate'，这两种直接 reject；然后才判断 narrow；全部满足才 pass。'merge' 在 Core G2 中没有对应的 pass/revise 语义，需要明确是 reject 还是交由宿主走 consolidation。这一项依赖宿主一起改：宿主不应硬编码 duplicate:'no-match'，也不应以 review.verdict 推导 permittedRepairFields 而不看 Core 结果（cross-repo，需要用户授权宿主改动）。Agent 侧修改会改变宿主可见的 verdict（更多 reject，原来抛错中止的情况变成单候选拒绝），公开类型不变。还需要补 narrow×novelty×duplicate 的组合测试，并加一条用 Core createStrictG2ReceiptV1 校验裁决可编码的契约测试。",
+      "confidence": "high",
+      "scope": "cross-repo"
+    },
+    {
+      "id": "U44-F2",
+      "file": "src/agent/evaluation/IndependentValueReviewer.ts",
+      "line": 239,
+      "severity": "high",
+      "category": "contract-drift",
+      "title": "整体拒绝裁决的 axes 为空，唯一宿主无法编码成 G2，单条 LLM 坏输出会中止整个运行，reasonCode 也随之丢失",
+      "evidence": "L239-247: `#reject(...) { return this.#decision(input, { verdict: 'reject', reasonCode, axes: [], noveltyDecision: 'not-novel', duplicateDecision: 'no-match', citedLines: [] }); }`，L176-218 有 7 个分支走这条路径（semantic-repair-limit、source-drift、reviewer-not-independent、authored-evidence-missing、review-output-invalid、review-citation-invalid、review-rubric-incomplete）。宿主 StrictPrivateCorpusRuntime.ts:719-735 拿到 review 后不检查 verdict，直接调用 createStrictG2FromIndependentReview，其中 `rows: review.axes.map(...)` 和 `evidenceRefs: review.axes.flatMap(...)`。Core normalizeStrictG2Rows（ProductionPersistenceContracts.ts:2745）要求 `normalized.length === STRICT_G2_HARD_AXES_V1.length`，否则抛 STRICT_G2_AXIS_SET_INVALID。",
+      "failureScenario": "评审模型在 JSON 前后夹了带花括号的说明文字（L277 用贪婪匹配 /\\{[\\s\\S]*\\}/），或者漏了一轴，或者引用了证据区间外的行。parseReview/verifyReviewCitations 失败后返回 reject，axes=[]。宿主构造 G2 时 Core 抛 STRICT_G2_AXIS_SET_INVALID，persistStrictExpressionSets 的 for 循环没有 catch，整个 strict 运行中止。错误信息里没有 'review-output-invalid' 等 reasonCode，运维无法判断是模型输出问题。宿主原本的设计（recordStrictRejectedTerminal('g2-rejected')）应该只让这一条候选终结为拒绝。",
+      "suggestedFix": "两种方案，需要用户选定（依赖待决事项⑤严格契约归属，属于 cross-repo）：A）宿主在调用 createStrictG2FromIndependentReview 之前检查 `review.verdict === 'reject' && review.axes.length === 0`，直接 recordStrictRejectedTerminal 并带上 review.reasonCode；B）Agent 让整体拒绝也产出 Core 可编码的六轴 fail/0 行（reasonCode 用整体原因，evidenceEntryIds 用 authored.evidenceEntryIds），这会改变 IndependentReviewDecisionV1.axes 的可见内容。无论选哪种，都应补一条“坏输出只拒绝单候选、不中止运行”的跨仓集成测试。",
+      "confidence": "high",
+      "scope": "cross-repo"
+    },
+    {
+      "id": "U44-F3",
+      "file": "src/agent/evaluation/IndependentValueReviewer.ts",
+      "line": 289,
+      "severity": "high",
+      "category": "correctness",
+      "title": "AI 输出归一化缺少轴 verdict 与 score 的配对校验，不一致的轴会进入宿主 G2 并使 Core 抛错",
+      "evidence": "L289-299 只分别校验 `['pass','narrow','fail'].includes(axis.verdict)` 和 `[0,1,2].includes(axis.score)`，不校验配对。L219-221 内部以 `axis.score === 1` 兜底推成 narrow，掩盖了不一致。宿主映射 `axisVerdict: row.verdict === 'pass' ? 'pass' : row.verdict === 'narrow' ? 'revise' : 'fail', score: row.score, repairable: row.verdict === 'narrow'`。Core strictG2ScoreMatchesVerdict（ProductionPersistenceContracts.ts:2761）要求 pass↔2、revise↔1、fail↔0。探针实测 {verdict:'pass',score:1} 得到 narrow，{verdict:'fail',score:2} 得到 reject，axes 原样保留。",
+      "failureScenario": "LLM 给出 {axis:'actionability', verdict:'pass', score:1}，这在温度 0 下也常见，因为模型会把 1 理解成“基本通过”。Agent 裁决为 narrow，宿主行变成 pass/score1/repairable=false，Core normalizeStrictG2Rows 抛 STRICT_G2_AXIS_SET_INVALID，整个运行中止。{verdict:'fail', score:2} 时 Agent 判 reject，宿主行 fail/2 同样被 Core 拒绝。这违反仓库规则“AI 输出进入核心流程前必须校验或归一化”。",
+      "suggestedFix": "在 parseReview 的轴校验中加上配对约束 `(verdict==='pass'&&score===2)||(verdict==='narrow'&&score===1)||(verdict==='fail'&&score===0)`，不满足时返回 null（review-output-invalid），并在 prompt（L149）中写明配对规则。同时把 L219/L221 的 `|| axis.score === 0/1` 兜底改为只看 verdict。注意：单独修这一条会把失败转移到 U44-F2 的空轴路径上，需要与 F2 一起落地。公开类型不变，宿主可见行为是更多 reject。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U44-F4",
+      "file": "src/agent/evaluation/IndependentValueReviewer.ts",
+      "line": 182,
+      "severity": "high",
+      "category": "security",
+      "title": "producer 与 reviewer 的身份坐标格式不同，独立性检查在生产中永远不会命中",
+      "evidence": "L182-185: `const reviewerIdentity = `${this.#identity.provider}/${this.#identity.model}`; if (input.producerIdentity === reviewerIdentity) { return this.#reject(input, 'reviewer-not-independent'); }`。唯一宿主调用 StrictPrivateCorpusRuntime.ts:723 传入 `producerIdentity: `producer/${context.input.producerModelHash}``，其中 producerModelHash 是 authorization.planning.modelHash（sha256）。'producer/<sha>' 不可能等于 '<provider>/<model>'。另外 reviewer 的 chat 走 agentService.run({profile:{id:'plan-selection'}})（StrictPrivateCorpusRuntime.ts:1203-1220），实际使用的模型与 identity 声明没有任何绑定。",
+      "failureScenario": "生产者与评审者实际是同一 provider/model（例如宿主只配置了一个 AI provider，agentService 的 plan-selection 路由到它）。Agent 的独立性检查必然放行，产出的 IndependentReviewDecisionV1 带着“独立评审”的 reviewerIdentity 和 decisionHash。Core G2 的 `producer.identity === reviewer.identity` 检查同样因格式不同（'producer/<hash>' 对比 'provider/model/method'）而失效，同模型自评被当作独立 G2 通过并持久化。",
+      "suggestedFix": "把 producerIdentity 改为与 ReviewerIdentityV1 同构的结构化身份，例如 {provider, model} 或二者的 modelHash，并在 Agent 内用同一规范化函数比较。chat 注入改为接收或返回实际执行的 provider/model 回执，用来校验 identity 声明。这会改变 IndependentValueReviewInputV1/OptionsV1 的公开形状（public-api），也需要宿主同时修改，依赖用户对公开面（待决事项②）与严格契约归属（待决事项⑤）的决定。过渡期可先在 Agent 内检测 producerIdentity 与 reviewer 坐标格式不可比时发出诊断告警，不改变 verdict。",
+      "confidence": "medium",
+      "scope": "cross-repo"
+    },
+    {
+      "id": "U44-F5",
+      "file": "src/agent/evaluation/IndependentValueReviewer.ts",
+      "line": 61,
+      "severity": "medium",
+      "category": "cancellation-timeout",
+      "title": "独立价值评审没有取消和超时契约，宿主运行被取消后评审调用仍会继续",
+      "evidence": "L61: `readonly chat: (prompt: string) => Promise<string>;`；L197-199: `const raw = await this.#chat(buildIndependentReviewPrompt({ authored: input.authored, evidence: input.evidence }));`。review() 不接收 AbortSignal，也没有 deadline。宿主 createStrictIndependentReviewer 调 agentService.run 时没有传 abortSignal。相比之下，同层的 DurableSemanticReviewRuntime 有完整的 abortSignal 与 timeoutMs 契约。",
+      "failureScenario": "strict 冷启动被用户取消，或宿主进程准备退出，此时 persistStrictProposal 正逐个评审数十个候选。每次 review 都会完整跑完 LLM 调用，取消要等所有剩余评审结束才生效。provider 卡住时，只能依赖 agentService 内部的预算兜底，Agent 侧没有归类成 TIMEOUT/CANCELLED 的可观测结果。这违反仓库规则“Agent 能力可取消、长任务能报告失败原因”。",
+      "suggestedFix": "给 IndependentValueReviewInputV1 增加可选 abortSignal（以及可选 timeoutMs），chat 签名扩展为 (prompt, {abortSignal}) => Promise<string>。review 内部在调用前后检查 aborted，复用与 DurableSemanticReviewRuntime 相同的 raceWithAbort 语义，取消时抛带明确错误码的 Error。新增的是可选字段，属于向后兼容的公开类型扩展，但仍是 public-api 变更（依赖待决事项②）。宿主需要同步透传运行级 signal。",
+      "confidence": "medium",
+      "scope": "public-api"
+    },
+    {
+      "id": "U44-F6",
+      "file": "src/agent/evaluation/IndependentValueReviewer.ts",
+      "line": 332,
+      "severity": "medium",
+      "category": "observability",
+      "title": "七种拒绝分类都没有日志或诊断，解析错误被无绑定的 catch 吞掉，原始输出也被丢弃",
+      "evidence": "L332-334: `} catch { return null; }`，没有用 `catch (err: unknown)`，JSON.parse 的错误位置被丢弃。L200-218 的 review-output-invalid、review-citation-invalid、review-rubric-incomplete 只体现为 reasonCode，原始 raw 文本、失败的轴名和越界的引用都没有记录。L176-195 的 semantic-repair-limit、source-drift、reviewer-not-independent、authored-evidence-missing 同样没有诊断事件。",
+      "failureScenario": "线上 G2 拒绝率突然升高，或者像 U44-F2 那样运行中止。运维拿不到模型原始输出，也不知道是哪一轴缺失、哪条引用越界、JSON 在哪个位置截断，无法区分是 prompt 回归、模型漂移还是证据区间问题。再叠加 F2，连 reasonCode 也丢了。",
+      "suggestedFix": "把 L332 改为 `catch (err: unknown)`，并通过可选的诊断回调（例如 options.onDiagnostic，或复用 DiagnosticsCollector.recordGateFailure('independent-value-review', reasonCode, detail)）记录拒绝分类、失败轴、越界引用和原始输出的哈希与长度（不记录全文，避免泄露）。新增可选 option 属于公开类型扩展（public-api，依赖待决事项②），也可以只在内部用 Logger 打结构化日志，那样不改公开面。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U44-F7",
+      "file": "src/agent/evaluation/DurableSemanticReviewRuntime.ts",
+      "line": 333,
+      "severity": "medium",
+      "category": "observability",
+      "title": "OUTPUT_INVALID 把三种不同原因合并成一句，不带 finishReason；超时/取消/provider 异常之外的失败都没有诊断事件",
+      "evidence": "L333-344: `if (!result || ... || result.text.trim().length === 0 || (result.functionCalls?.length ?? 0) > 0 || isPartialFinishReason(result.finishReason)) { throw runtimeError('ALEMBIC_AGENT_SEMANTIC_REVIEW_OUTPUT_INVALID', 'Reviewer returned an empty, tool-bearing, or partial response.'); }`，没有 cause，也不含 finishReason。classifyRuntimeFailure（L938-1014）只在 L944-953 记录超时/取消诊断，L960 之后的 REVIEWER_LOAD_MISMATCH、NOT_INDEPENDENT、EXECUTION_REUSED、OUTPUT_INVALID、EVIDENCE_AUTHORITY_INVALID、FAILED 都没有任何诊断。宿主 StrictSemanticReviewRuntimeFactory.ts:177-200 创建 runtime 时也没有传 diagnostics。",
+      "failureScenario": "评审模型因 max_tokens 截断（finishReason='length'/'max_tokens'）、被内容过滤（'content_filter'）或返回空文本，三种情况都只得到同一句 OUTPUT_INVALID 文案。运维无法判断是该调大 maxTokens（默认 8192）还是 prompt 触发了过滤。同理，Core 拒绝证据 authority 的失败也只能靠错误 cause 链排查，没有可聚合的诊断计数。",
+      "suggestedFix": "在 L341 的错误消息中带上具体原因与 finishReason（例如 `reason=partial finishReason=length`），并调用 `state.diagnostics?.recordAiError(...)`。在 classifyRuntimeFailure 返回前，对所有非超时/取消分支统一记录一次 `diagnostics?.recordGateFailure(RUNTIME_STAGE, code, errorMessage(err))`。只改错误消息文本与诊断，不改错误码和公开类型。宿主是否传入 diagnostics 属于宿主改动（cross-repo，可选）。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U44-F8",
+      "file": "src/agent/evaluation/IndependentValueReviewer.ts",
+      "line": 11,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "FrozenEvidenceEntryV1.contentHash 用裸 hex，与 Core EvidenceEntry 的 'sha256:' 前缀格式不一致，宿主只能手工剥前缀",
+      "evidence": "L11 `readonly contentHash: string;`，L109 `if (sha256(entry.content) !== entry.contentHash) { fail('STRICT_REVIEW_EVIDENCE_CONTENT_HASH_MISMATCH', ...) }`（sha256 返回裸 hex）。Core EvidenceEntry.contentHash 是 'sha256:<hex>'（createStrictEvidenceLedgerSnapshotV1 用 /^sha256:[0-9a-f]{64}$/ 校验）。宿主 StrictAnalysisRuntime.ts:742 写的是 `contentHash: evidenceEntry.contentHash.slice(7)`。",
+      "failureScenario": "下一个调用方直接把 Ledger 条目的 contentHash 原样传入，会得到 STRICT_REVIEW_EVIDENCE_CONTENT_HASH_MISMATCH。错误名让人以为内容被篡改，实际只是格式不一致。prompt（L142）中显示的 content= 哈希也与 Ledger 中的同一哈希格式不同，不利于人工对照。",
+      "suggestedFix": "在 createFrozenEvidenceProjection 中同时接受裸 hex 与 'sha256:' 前缀，内部归一化成一种并在注释中说明；或者在类型注释中明确“裸 hex”。归一化只改输入的接受范围，projectionHash 是否变化取决于选择的存储形式，选择存裸 hex 可以保持现有哈希不变。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U44-F9",
+      "file": "src/agent/evaluation/DurableSemanticReviewRuntime.ts",
+      "line": 913,
+      "severity": "low",
+      "category": "repo-rule",
+      "title": "内部直接抛出 abortSignal.reason，可能抛出非 Error 值",
+      "evidence": "L913 `throw context.abortSignal.reason ?? new Error('semantic review aborted');`，L920/L923 `throw signal.reason ?? ...` / `reject(signal.reason ?? ...)`，L873 `update('cancelled', parentSignal?.reason ?? new Error(...))`。调用方 `controller.abort('user stop')` 时 reason 是字符串，会在 Core gateway 回调（invokeReviewer/loadEvidenceAuthority）中被当作异常抛出。",
+      "failureScenario": "宿主用字符串 reason 取消。Core gateway 中间层收到非 Error 抛出值。虽然最终被 classifyRuntimeFailure 包装成 DurableSemanticReviewRuntimeError(CANCELLED)，不影响对外结果，但违反仓库规则“throw 只抛 Error 实例”。任何在 Core 内部对错误做 `err.message` 判断的代码都会拿到 undefined。",
+      "suggestedFix": "在 createCancellation 的 update 里把 reason 归一化：`reason instanceof Error ? reason : new Error(`semantic review cancelled: ${String(reason)}`, { cause: reason })`，之后 throwIfAborted/raceWithAbort 只抛这个 Error。不改公开面，对外错误码不变。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U44-F10",
+      "file": "src/agent/evaluation/DurableSemanticReviewRuntime.ts",
+      "line": 753,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "provider 与 modelLoadReceipt 是 bootstrap 内的静态不变量，却推迟到每次 execute 才校验",
+      "evidence": "L753-754 `reviewer.provider.name !== reviewer.modelLoadReceipt.providerId || reviewer.provider.model !== reviewer.modelLoadReceipt.modelId` 位于 assertReviewerLoadBinding，在 execute（L187）中调用。validateBootstrap（L781-796）与 isValidReviewerBootstrap（L808-820）都不检查这对不变量。",
+      "failureScenario": "下一个调用方用与 provider 不一致的回执 bootstrap，createDurableSemanticReviewRuntime 照样成功，trustPolicy 也被宿主写入 enrollment 校验，但之后每次 execute 都抛 REVIEWER_LOAD_MISMATCH，配置错误被延后到运行期才暴露。当前宿主在 assertOpenInput 与 createModelLoadReceipt 中保证了一致，所以生产路径不会触发。",
+      "suggestedFix": "在 isValidReviewerBootstrap 中加入 provider.name/model 与 modelLoadReceipt.providerId/modelId 的一致性检查，不一致抛 BOOTSTRAP_INVALID。execute 中只保留请求回执与可信回执的比较。错误发生得更早，错误码从 REVIEWER_LOAD_MISMATCH 变为 BOOTSTRAP_INVALID，这属于宿主可见的错误分类变化，当前宿主路径不受影响。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U44-F11",
+      "file": "src/agent/evaluation/IndependentValueReviewer.ts",
+      "line": 170,
+      "severity": "medium",
+      "category": "test-gap",
+      "title": "review() 的大部分分支和与 Core G2 的契约一致性没有测试，F1–F3 因此长期未被发现",
+      "evidence": "test/strict-production-chain.test.ts 只有 3 个 it.each 拒绝用例（畸形 score、混合 ID、混合引用）以及 pass/source-drift 两个断言。L176-178 repair limit、L183-185 not-independent、L190-195 authored-evidence-missing、L204-206 citation-invalid、L211-218 rubric-incomplete、L221-223 narrow 分支、L224-227 novelty/duplicate 组合都没有覆盖。全仓也没有测试把 IndependentReviewDecisionV1 交给 Core createStrictG2ReceiptV1 验证可编码性。",
+      "failureScenario": "像 F1/F3 这类“Agent 裁决合法但 Core G2 拒收”的漂移，在单元测试中全部是绿的，只会在宿主真实冷启动中以 STRICT_G2_* 异常中止运行的形式暴露。",
+      "suggestedFix": "在 test/strict-production-chain.test.ts 增加表驱动用例，覆盖 narrow×novelty×duplicate 组合、verdict/score 不配对、各拒绝 reasonCode。再加一条契约测试：用 @alembic/core/production 的 createStrictG2ReceiptV1，按宿主同样的映射喂入每种裁决，断言不会抛错，或者断言 Agent verdict 与 Core 推导的 verdict 一致。只改测试，不改公开面。",
+      "confidence": "high",
+      "scope": "module"
+    }
+  ],
+  "crossFileNotes": [
+    "G2 verdict 存在三处各自推导：IndependentValueReviewer L219-227、宿主 StrictPrivateCorpusRuntime.createStrictG2FromIndependentReview（自行映射 novelty，把 duplicate 硬编码为 no-match，并按 review.verdict 推 permittedRepairFields）、Core deriveStrictG2Verdict。三者语义不一致，F1–F3 都由此而来。建议在用户对待决事项⑤（严格契约库归属）作出决定后，把“六轴 + novelty + duplicate 推导 verdict”收敛到单一来源（Core 导出一个纯函数，Agent 与宿主都调用它）。",
+      "两个文件对“独立性”的处理方式不一致。DurableSemanticReviewRuntime 依赖 Core 以 evaluatorRunId/workflow run 判定 producer self-review（KNOWLEDGE_DISPOSITION_REVIEW_NOT_INDEPENDENT，有测试）；IndependentValueReviewer 用自由字符串 producerIdentity 与 'provider/model' 比较（F4）。宜统一成同一种结构化身份或回执比较。",
+      "两个文件对取消的处理也不一致：DurableSemanticReviewRuntime 有完整的 abortSignal/timeoutMs/诊断，IndependentValueReviewer 完全没有（F5）。同层的 InvestigatedEmptyReviewer（宿主在 StrictFinalizationRuntime 中同步调用）不在本单元，建议后续单元一并核对它与 Core 回执的可编码性。",
+      "IndependentValueReviewer 再导出 MiningJudge 的 computeJudgeCalibration/JudgeCalibrationRecordV1（L4-5），只有 scripts/eval-strict-production.mjs 通过 dist 路径使用。这是借道出口，属于公开面收窄（待决事项②）时可以清理的项。",
+      "createFrozenEvidenceProjection 的条目排序（L117）用不带 locale 的 localeCompare，而本文件 sortCanonical 已在 158f9b1 中固定为 'en'。目前 evidenceEntryId 都是 'E-<n>' 形式，projectionHash 只出现在 prompt 中、不持久化，因此没有实际影响，不单列为发现。若以后把 projectionHash 写入回执，需要按待决事项⑥统一排序规则。DurableSemanticReviewRuntime L558-563/L603-607 的规范顺序校验同样用默认 locale 的 localeCompare，但对比对象是同进程内 Core 用同一方式排好的数组，结果一致，不构成问题。",
+      "DurableSemanticReviewRuntime 同时由 src/evaluation.ts 与 src/production.ts 两个 facade 导出，宿主只从 @alembic/agent/production 使用。这是公开面重复出口，处理方式取决于待决事项②。",
+      "宿主 StrictAnalysisRuntime.toEvidenceEntry 把整文件作为一条证据（startLine 1、endLine 为行数），并要求 Ledger content 等于整文件内容。Core EvidenceEntry 单条上限为 8000 字符（超长会截断并带标记），大文件会在宿主侧抛 STRICT_ANALYSIS_EVIDENCE_LEDGER_REBOUND。这是宿主问题，不属于本单元，仅作记录。"
+  ]
+}

@@ -1,0 +1,408 @@
+{
+  "unitId": "U07",
+  "moduleSummary": "src/ai/transport 是 L2-ai 的厂商协议适配层：LLMTransport 拥有单次 HTTP/SDK 请求的期限、取消、代理 dispatcher 生命周期和 API key 门槛；四个具体 Transport（OpenAI/Ollama、DeepSeek、Google、Claude）把统一 TransportRequest 交给固定版本 AI SDK 的 doGenerate/doEmbed；sdkProtocol/sdkContinuation/sdkContext/sdkErrors 是共享的请求投影、响应校验、原生续接（推理/签名）回放、连接身份与错误归一化。重试、熔断、批次调度归 LLMGateway/ReliabilityController，不在本层。唯一生产调用方是 LLMGateway#createTransport；宿主 ../Alembic 不直接使用任何 Transport 类（只经 AiProviderManager/AiProvider 门面）。现有 166 条相关测试（transport-protocols / transport-proxy / native-provider-sdk / llm-input-correctness / structured-output-validation）全部通过。主要问题：(1) 续接投影哈希绑定的是 Transport 捕获时的完整工具参数，而 Agent 运行时自己会压缩 knowledge submit 参数并截断超过 8 个的工具调用，导致这些轮次的原生推理/签名在后续每次请求都被丢弃并重复告警，DeepSeek 退路也不再回传 reasoningContent；(2) 代理解析忽略 NO_PROXY，本机 Ollama 等目标会被强制经代理；(3) SDK 错误归一化既不保留 cause 也不打诊断；(4) 兼容 POST 对 2xx 非 JSON 正文抛原生 SyntaxError，被误归为程序员错误且可能把正文片段带进消息；(5) Gemini 思考耗尽输出预算时用量被整体置空。",
+  "files": [
+    {
+      "path": "src/ai/transport/LLMTransport.ts",
+      "lines": 427,
+      "readCompletely": true,
+      "responsibility": "抽象基类：拥有 provider 连接解析（经 resolveConnection）、单次请求期限/取消（runRequest）、代理感知 fetch 与按 proxyUrl 有界缓存的 undici ProxyAgent 借用/退役生命周期、兼容 POST 与 HTTP 错误投影、缺 key 错误。默认 embed 返回空数组、chatStructured 走 chat+JSON 校验。不拥有重试/熔断（Gateway）、参数过滤（ParameterGuard）、厂商 wire codec（SDK）。",
+      "interface": [
+        {
+          "name": "LLMTransport",
+          "kind": "abstract class (public: @alembic/agent/ai)",
+          "contract": "constructor(providerId, TransportConfig) 解析连接，timeout 默认 120000ms；abstract chatWithTools(TransportRequest)->Promise<TransportResponse>、chat()->Promise<string>；maxEmbeddingBatchSize 默认 Infinity；embed() 默认先检查取消再返回 []；chatStructured() schema 无效返回 null，文本空返回 null，校验失败返回 null 并告警；受保护工具 runRequest：外部取消抛 AbortError(code ABORT_ERR)，超时抛 Error(code ETIMEDOUT)，其余原样抛出；post：非 2xx 抛 createLlmHttpError（不含正文）；fetchWithProxy：按环境变量选代理，初始化失败缓存 null 后直连并告警一次。"
+        },
+        {
+          "name": "TransportRequest",
+          "kind": "interface (public)",
+          "contract": "model/messages/systemPrompt/tools/toolChoice/temperature/maxTokens/reasoningEffort/responseFormat/schema/abortSignal 的统一请求。"
+        },
+        {
+          "name": "TransportResponse",
+          "kind": "interface (public)",
+          "contract": "继承 ChatWithToolsResult，usage 必须显式为 TokenUsage 或 null。"
+        },
+        {
+          "name": "TransportFunctionCall",
+          "kind": "type alias (public)",
+          "contract": "= FunctionCallResult。"
+        },
+        {
+          "name": "TransportConfig",
+          "kind": "interface (public)",
+          "contract": "apiKey（undefined 继承环境，空串禁止回填）/baseUrl/embedModel/apiStyle/reasoningEffort/timeout + 索引签名扩展。"
+        },
+        {
+          "name": "__testingProxyDispatcherCache",
+          "kind": "const（模块内导出，未进入 index/公开面）",
+          "contract": "测试用：clear/keys/set/size/maxSize，clear 会退役全部 entry。"
+        }
+      ],
+      "consumers": [
+        "src/ai/gateway/LLMGateway.ts（类型 TransportConfig/TransportRequest/TransportResponse，#transports 缓存 LLMTransport 实例并调用 chatWithTools/embed/maxEmbeddingBatchSize）",
+        "src/ai/transport/{OpenAi,DeepSeek,Google,Claude}Transport.ts（继承）",
+        "src/ai/transport/sdkProtocol.ts（类型）",
+        "src/ai/transport/index.ts → src/ai/index.ts（公开再导出）",
+        "../Alembic/lib、../Alembic/bin：无直接使用"
+      ],
+      "dependencies": [
+        "@alembic/core/logging",
+        "src/shared/observers.ts（observeSafely）",
+        "src/shared/operation.ts（runOperation）",
+        "src/ai/configuration.ts（resolveConnection/providerKeyEnv）",
+        "src/ai/contracts.ts、src/ai/errors.ts、src/ai/shared/schemaValidation.ts",
+        "undici（动态 import）"
+      ],
+      "failureHandling": "取消：fetch 前与代理初始化后各检查一次，runRequest 用 runOperation 竞速并把取消/超时转成稳定错误；迟到 body 不复活调用。非 2xx：先构造错误再 observeSafely 取消响应体。代理初始化失败缓存 null 直连并 warn 一次；缓存被清空时抛 AbortError 不直连。dispatcher 关闭失败被 observeSafely 静默吞掉（无诊断）。res.json() 解析失败原样抛 SyntaxError（见 U07-F04）。",
+      "testCoverage": "test/transport-proxy.test.ts（代理优先级、dispatcher 传递、LRU 驱逐、借用中不关闭、清空中初始化）、test/transport-protocols.test.ts（取消/期限区分、兼容 POST Retry-After 与正文隐匿、响应体清理挂起）、test/structured-output-validation.test.ts（Transport.chatStructured 与 Gateway 对照）。缺口：NO_PROXY/本机目标、2xx 非 JSON 正文、非对象 JSON 正文。",
+      "layerFit": "放在 ai 层合适；只依赖 shared 与 @alembic/core 子路径，未越层。chat/chatStructured 在仓内无生产调用方，与 Gateway.chatStructured 语义重复（见 U07-F07）。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/ai/transport/DeepSeekTransport.ts",
+      "lines": 171,
+      "readCompletely": true,
+      "responsibility": "DeepSeek 适配：把 wire 协议交给 @ai-sdk/deepseek，本仓显式管理 V4 策略（工具时开启 thinking、最小推理预算 16384/32768、去掉 tool_choice/temperature）、不完整工具转录预归一化、文本工具调用兼容解析；embedding 走可配置兼容 endpoint 的手写 POST。",
+      "interface": [
+        {
+          "name": "DeepSeekTransport",
+          "kind": "class (public: @alembic/agent/ai)",
+          "contract": "chat(req) 强制 tools=undefined、toolChoice='none'，返回文本或 ''；chatWithTools(req) 缺 key 抛 API_KEY_MISSING，SDK 错误经 normalizeSdkError，工具参数非法抛 LlmResponseError（带 usage）；文本工具兼容命中时移除全部文本部分并以 tool-call 交给 sdkResponse 再校验；embed(texts) 截断 8000 字符、一次 POST 全部文本（maxEmbeddingBatchSize 继承 Infinity），数量/索引/维度不符抛普通 Error。"
+        }
+      ],
+      "consumers": [
+        "src/ai/gateway/LLMGateway.ts#createTransport（providerId=deepseek）",
+        "src/ai/transport/index.ts（公开再导出）",
+        "../Alembic：无直接使用（经 DeepSeekProvider→Gateway）"
+      ],
+      "dependencies": [
+        "@ai-sdk/deepseek、@ai-sdk/provider 类型",
+        "src/ai/deepseekToolCallCompat.ts、src/ai/toolTranscript.ts",
+        "LLMTransport、sdkContext、sdkErrors、sdkProtocol"
+      ],
+      "failureHandling": "chatWithTools 的 SDK 错误统一归一化；转录归一化与文本工具兼容都有 warn；推理预算提升有 debug。embed 走 post()：HTTP 错误带 status/retryAfterMs；2xx 非 JSON 正文直接抛 SyntaxError（U07-F04）；V4 静默丢弃 temperature（仅 Gateway 侧 ParameterGuard 有过滤审计）。",
+      "testCoverage": "test/transport-protocols.test.ts（转录归一化、V4 省略 tool_choice、reasoning_content 每轮保留、文本工具兼容、坏 body、Retry-After）、test/native-provider-sdk.test.ts（兼容 embedding endpoint、按连接绑定推理回放）、test/llm-input-correctness.test.ts（缺回执转录）。缺口：Agent 运行时压缩历史后的推理回放（U07-F01）、2xx 非 JSON embedding 正文。",
+      "layerFit": "合适；V4 策略属于 provider adapter 职责。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/ai/transport/GoogleTransport.ts",
+      "lines": 103,
+      "readCompletely": true,
+      "responsibility": "Gemini 适配：chat/chatWithTools 交给 @ai-sdk/google；embed 以 100 为批（同时告知 Gateway）逐批 doEmbed 并校验数量/维度/有限值，失败时不返回部分结果。",
+      "interface": [
+        {
+          "name": "GoogleTransport",
+          "kind": "class (public: @alembic/agent/ai)",
+          "contract": "chat(req) 原样转 chatWithTools 取文本；chatWithTools 缺 key 抛错、SDK 错误归一化；maxEmbeddingBatchSize=100；embed 失败时 warn 已完成数量并抛归一化错误（含取消）。"
+        }
+      ],
+      "consumers": [
+        "src/ai/gateway/LLMGateway.ts#createTransport（providerId=google）",
+        "src/ai/transport/index.ts",
+        "../Alembic：无直接使用"
+      ],
+      "dependencies": [
+        "@ai-sdk/google",
+        "LLMTransport、sdkContext、sdkErrors、sdkProtocol"
+      ],
+      "failureHandling": "批次失败统一 warn『partial result withheld』后抛出（取消也会打这条 warn，属轻微噪音）；校验失败抛普通 Error 再经 normalizeSdkError 原样返回。",
+      "testCoverage": "test/transport-protocols.test.ts（角色映射、tool_choice、认证头、functionCall+签名）、test/native-provider-sdk.test.ts（签名回放、投影绑定 5 种变化、批次取消/重试仅失败批次、用量）。缺口：thinking 耗尽输出预算时缺 candidatesTokenCount 的用量（U07-F05）。",
+      "layerFit": "合适。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/ai/transport/OpenAiTransport.ts",
+      "lines": 135,
+      "readCompletely": true,
+      "responsibility": "OpenAI Chat/Responses 与 OpenAI 兼容（含 Ollama）适配：按 apiStyle 选 SDK 模型，Responses 用 instructions 携带系统提示；embedding 单次 doEmbed，按原始 body 的 index 重排并校验；批上限取自 SDK maxEmbeddingsPerCall。",
+      "interface": [
+        {
+          "name": "OpenAiTransport",
+          "kind": "class (public: @alembic/agent/ai)",
+          "contract": "constructor(config, providerId='openai'|'ollama')；chat 原样转 chatWithTools；chatWithTools 设置 systemMessageMode=system、strictJsonSchema=false、可选 reasoningEffort；maxEmbeddingBatchSize 同步读取 SDK 上限，非数字抛错；embed 空输入返回 []，数量/index/维度不符抛错，所有错误经 normalizeSdkError。"
+        }
+      ],
+      "consumers": [
+        "src/ai/gateway/LLMGateway.ts#createTransport（openai、ollama）",
+        "src/ai/transport/index.ts",
+        "../Alembic：无直接使用"
+      ],
+      "dependencies": [
+        "@ai-sdk/openai",
+        "LLMTransport、sdkContext、sdkErrors、sdkProtocol（isRecord/sdkCallOptions/sdkResponse）"
+      ],
+      "failureHandling": "单次尝试，不在 Transport 内重试；embedding 校验错误与 SDK 错误一起归一化。Ollama 默认 baseUrl 为 http://localhost:11434/v1，仍经 fetchWithProxy（见 U07-F02）。",
+      "testCoverage": "test/transport-protocols.test.ts（chat/responses 路径、工具 schema、JSON 输出、取消、期限）、test/openai-sdk.test.ts、test/native-provider-sdk.test.ts（批上限、本地拒绝）。缺口：Ollama + 环境代理。",
+      "layerFit": "合适。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/ai/transport/index.ts",
+      "lines": 11,
+      "readCompletely": true,
+      "responsibility": "Transport 公开桶：再导出 5 个 Transport 类与 4 个类型；不导出 sdk* 内部助手和测试缓存。",
+      "interface": [
+        {
+          "name": "ClaudeTransport/DeepSeekTransport/GoogleTransport/LLMTransport/OpenAiTransport",
+          "kind": "re-export (class)",
+          "contract": "冻结公开面的一部分（config/agent-public-api-signatures.json 已登记）。"
+        },
+        {
+          "name": "TransportConfig/TransportFunctionCall/TransportRequest/TransportResponse",
+          "kind": "re-export (type)",
+          "contract": "同上。"
+        }
+      ],
+      "consumers": [
+        "src/ai/index.ts（export *，进入 @alembic/agent/ai 与根 facade）",
+        "../Alembic：未使用这些导出"
+      ],
+      "dependencies": [
+        "同目录 5 个 Transport 模块"
+      ],
+      "failureHandling": "无运行时逻辑。",
+      "testCoverage": "公开面签名测试/lint（agent-public-api-signatures）间接覆盖。",
+      "layerFit": "合适；是否继续公开这些类取决于待决事项②（公开面收窄），宿主生产代码当前不用。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/ai/transport/sdkContext.ts",
+      "lines": 41,
+      "readCompletely": true,
+      "responsibility": "SDK 调用身份叶子合同：SdkCallContext 类型、连接身份摘要（provider+baseUrl+apiKey 的 sha256）、续接与消息投影的规范哈希。",
+      "interface": [
+        {
+          "name": "SdkCallContext",
+          "kind": "interface（内部）",
+          "contract": "provider/model/connection/protocol(chat|responses|google|anthropic|deepseek)。"
+        },
+        {
+          "name": "sdkConnection",
+          "kind": "function（内部）",
+          "contract": "返回 hex sha256；不暴露原始 endpoint/凭据；换 key 即换身份。"
+        },
+        {
+          "name": "sdkProjectionHash",
+          "kind": "function（内部）",
+          "contract": "对 [content, toolCalls(id,name,args,thoughtSignature), kind, parts|reasoningItemIds] 先 JSON 归一再 stableStringify 后 sha256；args 不可 JSON 化时抛错。"
+        }
+      ],
+      "consumers": [
+        "src/ai/transport/sdkContinuation.ts（capture 绑定、replay 校验）",
+        "src/ai/transport/{OpenAi,DeepSeek,Google,Claude}Transport.ts（sdkConnection）",
+        "src/ai/transport/sdkProtocol.ts（类型）"
+      ],
+      "dependencies": [
+        "node:crypto",
+        "#shared/serialization.js（stableStringify）",
+        "src/ai/contracts.ts"
+      ],
+      "failureHandling": "纯函数；异常向上抛，由 replay 侧捕获。",
+      "testCoverage": "test/native-provider-sdk.test.ts（按连接绑定、projection 5 种变化）。",
+      "layerFit": "合适。哈希绑定的是 Transport 捕获时的投影，未考虑 Agent 运行时自身的历史压缩（U07-F01）。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/ai/transport/sdkContinuation.ts",
+      "lines": 242,
+      "readCompletely": true,
+      "responsibility": "原生续接的捕获与回放：Responses 记录 reasoning itemId（stored-reasoning-v1）；Google/Anthropic/DeepSeek 记录文本区间、tool-call id、推理文本与签名（content-replay-v1）；回放时校验身份、文本区间完整不重叠、工具调用一一对应和投影哈希，任一失败整体丢弃并 warn。",
+      "interface": [
+        {
+          "name": "captureSdkContinuation",
+          "kind": "function（内部）",
+          "contract": "(result, context, {content, toolCalls}) → LlmContinuation | undefined；仅在存在推理或签名时返回，并绑定 projectionHash。"
+        },
+        {
+          "name": "replaySdkContinuation",
+          "kind": "function（内部）",
+          "contract": "(message, context) → {parts, complete} | undefined；stored-reasoning 返回 complete=false（调用方继续追加文本/工具），content-replay 返回 complete=true；拒绝时 warn『continuation_filtered reason=...』；无 projectionHash 的旧回执按 legacy 放行并 warn。"
+        }
+      ],
+      "consumers": [
+        "src/ai/transport/sdkProtocol.ts（sdkResponse 捕获、toSdkPrompt 回放）"
+      ],
+      "dependencies": [
+        "@ai-sdk/provider 类型、@alembic/core/logging、#shared/observers.js",
+        "src/ai/contracts.ts、sdkContext.ts"
+      ],
+      "failureHandling": "所有拒绝路径都 warn 并返回 undefined；哈希计算异常被 `catch { void err; }` 吞掉并误报为 projection_binding_changed（U07-F06）。每次请求对历史中每条被拒消息都会重新告警（U07-F01）。",
+      "testCoverage": "test/native-provider-sdk.test.ts（Claude/Google/DeepSeek 回放、文本/参数/签名/哈希/legacy 变化）。缺口：与 ContextWindow 压缩、MAX_TOOL_CALLS_PER_ITER 截断的联动。",
+      "layerFit": "合适。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/ai/transport/sdkErrors.ts",
+      "lines": 54,
+      "readCompletely": true,
+      "responsibility": "把 AI SDK 错误转换为本仓错误合同：本地 SDK 拒绝→LLM_INVALID_REQUEST；非 API 的 AISDKError 或 2xx APICallError→LLM_INVALID_RESPONSE；其余 APICallError→createLlmHttpError（status/retryAfterMs/retryableNetwork，不复制 SDK message）；非 SDK 错误原样或包装。",
+      "interface": [
+        {
+          "name": "normalizeSdkError",
+          "kind": "function（内部）",
+          "contract": "(err: unknown, provider) → Error；不抛出；AbortError/超时 Error 原样返回。"
+        }
+      ],
+      "consumers": [
+        "src/ai/transport/{OpenAi,DeepSeek,Google,Claude}Transport.ts（chatWithTools/embed 的 catch）",
+        "间接：src/ai/shared/errorClassify.ts 按 code/status 决定重试与熔断"
+      ],
+      "dependencies": [
+        "@ai-sdk/provider 错误类",
+        "src/ai/errors.ts"
+      ],
+      "failureHandling": "分类本身无日志、不保留 cause（U07-F03）。",
+      "testCoverage": "test/native-provider-sdk.test.ts（LLM_INVALID_REQUEST）、test/transport-protocols.test.ts（LLM_INVALID_RESPONSE）、test/reliability.test.ts、test/shared-ai-utils.test.ts（分类）。缺口：无单元测试直接断言各 SDK 错误类映射与诊断字段。",
+      "layerFit": "合适。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/ai/transport/sdkProtocol.ts",
+      "lines": 281,
+      "readCompletely": true,
+      "responsibility": "统一请求/消息到 SDK V4 调用选项与 prompt 的投影、SDK 结果到 TransportResponse 的投影（工具调用 JSON/唯一 id/已声明工具/参数 schema 校验、finishReason、文本拼接、推理文本、续接捕获）、原始用量到 TokenUsage 的归一化（保留未上报与 0 的区别）。",
+      "interface": [
+        {
+          "name": "sdkCallOptions",
+          "kind": "function（内部）",
+          "contract": "(request, context) → LanguageModelV4CallOptions；responses 协议不把 systemPrompt 放入 prompt；toolChoice 非 auto/none/required 视为指定工具名。"
+        },
+        {
+          "name": "sdkResponse",
+          "kind": "function（内部）",
+          "contract": "(result, request, context) → TransportResponse；任何工具调用非法（JSON 坏、非对象、重复/空 id、providerExecuted、toolChoice=none、未知工具、schema 不符）整次抛 LlmResponseError 并携带已知 usage；SDK warnings 逐条 warn。"
+        },
+        {
+          "name": "toSdkPrompt",
+          "kind": "function（内部）",
+          "contract": "UnifiedMessage[] → LanguageModelV4Prompt；assistant 先尝试续接回放，complete 时直接使用；否则按 DeepSeek reasoningContent（仅无 continuation 时）、文本、工具调用（Google 签名仅无 continuation 或回放成功时）组装。"
+        },
+        {
+          "name": "toTokenUsage",
+          "kind": "function（内部）",
+          "contract": "原始 input/output 任一缺失返回 null；负数/非安全整数 warn 后返回 null；按协议汇总 reasoning/cacheHit/cacheWrite。"
+        },
+        {
+          "name": "isRecord",
+          "kind": "function（内部）",
+          "contract": "非 null、非数组对象判定；被 DeepSeek/OpenAi Transport 复用。"
+        }
+      ],
+      "consumers": [
+        "src/ai/transport/{OpenAi,DeepSeek,Google,Claude}Transport.ts"
+      ],
+      "dependencies": [
+        "@ai-sdk/provider 类型、@alembic/core/logging",
+        "src/ai/contracts.ts、src/ai/errors.ts（LlmResponseError）、src/ai/shared/schemaValidation.ts",
+        "sdkContext、sdkContinuation"
+      ],
+      "failureHandling": "工具参数问题整次拒绝并保留 usage（Gateway 记账）；无效用量 warn 后置 null；续接拒绝后的退路会同时丢掉 DeepSeek reasoningContent 与 Google 函数调用签名（U07-F01）；Gemini 只有 thoughtsTokenCount 时用量整体为 null（U07-F05）。",
+      "testCoverage": "test/native-provider-sdk.test.ts、test/transport-protocols.test.ts、test/llm-input-correctness.test.ts、test/ContextWindow.test.ts（间接）。缺口：运行时压缩后的回放、Gemini MAX_TOKENS 思考耗尽用量。",
+      "layerFit": "合适；是 ai 层内部共享投影，未导出到公开面。",
+      "verdict": "needs-fix"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U07-F01",
+      "file": "src/ai/transport/sdkProtocol.ts",
+      "line": 187,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "续接投影哈希与 Agent 自身的历史压缩/截断冲突：knowledge submit 与超 8 个工具调用的轮次，原生推理/签名在后续每次请求都被丢弃并重复告警，DeepSeek 退路也不回传 reasoningContent",
+      "evidence": "捕获时用 Transport 看到的完整参数绑定哈希：sdkProtocol.ts:127-130 `captureSdkContinuation(result, context, { content: text, toolCalls: functionCalls })`；sdkContext.ts:27-32 哈希包含 `call.args`。但运行时写历史时改写参数：ContextWindow.ts:326 `toolCalls: toolCalls.map(compactToolCallForProviderHistory)`，ContextWindow.ts:1066-1073 对 `knowledge` 的 submit 动作把 args 换成 `{ action, params: compactParams, payloadSummary, providerHistoryCompacted: true }`；AgentRuntime.ts:1427 `activeCalls = activeCalls.slice(0, MAX_TOOL_CALLS_PER_ITER)` 后 1452-1457 只把截断后的调用和原 `llmResult.continuation` 一起写入。回放时 sdkContinuation.ts:190-193 `if (!call) { return reject('tool_projection_changed'); }`、:117-127 哈希不符 `reject('projection_binding_changed')`。被拒后 sdkProtocol.ts:187 `if (provider === 'deepseek' && !message.continuation && message.reasoningContent != null)` 因 continuation 仍存在而不再回传推理，:199 `call.thoughtSignature && (!message.continuation || replay)` 也丢掉 Google 函数调用签名。",
+      "failureScenario": "DeepSeek V4（thinking+tools）扫描中模型调用 `knowledge` action=submit（Alembic 的主写入工具）：下一轮请求时该 assistant 消息的 continuation 必被判 projection_binding_changed，reasoning_content 只剩 SDK 补的空串，模型丢失自身同一轮的推理；Gemini 3 下签名被丢，靠 @ai-sdk/google 注入 skip_thought_signature_validator 才不 400。由于历史常驻，之后每次请求都会对每条这类消息重新打一条 `continuation_filtered ... reason=projection_binding_changed` warn，长扫描日志量随轮数平方增长，同时 ContextWindow 仍按 JSON.stringify(continuation) 估算这部分 token（ContextWindow.ts:861-863），估算与实际发送不一致。",
+      "suggestedFix": "在 Agent/Transport 边界二选一并补联动测试：(a) 由 ContextWindow 在 compactToolCallForProviderHistory 实际改写参数或运行时截断调用时，对该条消息显式移除 continuation（保留 reasoningContent），并打一条一次性的诊断事件；同时把 sdkProtocol.ts:187 的条件改为“无 continuation 或回放被拒且身份一致（同 provider/model/connection）”时回传 reasoningContent，保持 test/native-provider-sdk.test.ts『binds DeepSeek reasoning replay to its producing connection』对跨连接不回传的断言；(b) 或让运行时在压缩前把续接与压缩后投影重新绑定（需要 ai 层导出重绑定助手，属 public-api 变更，不推荐）。方案 (a) 不改变公开导出，宿主可见变化仅为 DeepSeek 在压缩轮次重新获得推理回传、warn 噪音消失。",
+      "confidence": "high",
+      "scope": "cross-layer"
+    },
+    {
+      "id": "U07-F02",
+      "file": "src/ai/transport/LLMTransport.ts",
+      "line": 324,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "代理解析忽略 NO_PROXY，且无法为单个 provider 关闭代理；本机 Ollama 等目标被强制经代理",
+      "evidence": "LLMTransport.ts:324-333 只读 `ALEMBIC_AI_PROXY || HTTPS_PROXY || https_proxy || HTTP_PROXY || http_proxy || ALL_PROXY || all_proxy`，全仓无 NO_PROXY 处理（rg 结果为空）；:404-413 只要 proxyUrl 非空就对任意 url 使用 `new undici.ProxyAgent(proxyUrl)`。provider 专属变量 :318-321 用 `||` 连接，空串无法表达“此 provider 直连”。configuration.ts:196-197 Ollama 默认 `http://localhost:11434/v1`，OpenAiTransport.ts:35 的 SDK fetch 走 fetchWithProxy。",
+      "failureScenario": "用户全局设置 HTTPS_PROXY=http://corp-proxy:8080 与 NO_PROXY=localhost,127.0.0.1（常见配置），选用 Ollama：所有 chat/embedding 请求被发往企业代理，代理无法访问用户本机 11434 端口，返回 502/连接失败，经 createLlmHttpError 被归为服务端故障并重试、累加熔断，用户看到“Ollama 不可用”而直连其实正常；DeepSeek 等国内端点同理只能被迫走代理。",
+      "suggestedFix": "在 resolveProxyUrl 之后按目标 URL 匹配 NO_PROXY/no_proxy（支持 `*`、域名后缀、host:port、IP），命中时直接 fetch 并 debug 记录 `proxy_bypassed reason=no_proxy`；或对“仅标准环境变量”的情况改用 undici EnvHttpProxyAgent。另增加 provider 级显式直连值（如 ALEMBIC_<TAG>_PROXY_HTTPS=direct）。不改变公开导出；宿主可见变化是命中 NO_PROXY 的请求改为直连。补 transport-proxy.test.ts 用例：localhost 目标 + NO_PROXY 时不传 dispatcher。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U07-F03",
+      "file": "src/ai/transport/sdkErrors.ts",
+      "line": 26,
+      "severity": "medium",
+      "category": "observability",
+      "title": "SDK 错误归一化丢弃 cause 且不打任何诊断，本地拒绝与响应校验失败无法定位",
+      "evidence": "sdkErrors.ts:26-28 `return Object.assign(new Error(`${provider} SDK request rejected (${err.name})`), { code: 'LLM_INVALID_REQUEST' });`，:32-34 `new Error(`${provider} SDK response rejected (${err.name})`)` 与 :40-45 2xx 分支都既无 `{ cause: err }` 也无日志；这是错误归类分叉，仓库规则要求可定位诊断。",
+      "failureScenario": "SDK 因 prompt 结构不合法抛 InvalidPromptError（例如某条 tool 消息 toolCallId 为空，sdkProtocol.ts:166 `message.toolCallId || ''`），或 DeepSeek 200 响应不符合 SDK schema 抛 TypeValidationError：上层只看到『deepseek SDK request rejected (AI_InvalidPromptError)』/『response rejected (AI_TypeValidationError)』，不知道是哪个参数、哪条消息、哪个字段，而 LLM_INVALID_RESPONSE 还会计入熔断（errorClassify.ts:92-95），排障只能复现。",
+      "suggestedFix": "对非 APICallError 分支保留 `{ cause: err }`（仅进程内可见，不进日志），并在归一化处用 Logger 打一条结构化诊断，仅包含安全字段：err.name、InvalidArgumentError.argument、UnsupportedFunctionalityError.functionality、TypeValidationError 只记录校验路径不记录 value、2xx APICallError 记录 statusCode 与 url 的 host 部分去除。不改变公开面与错误 code；宿主可见变化仅为多一条诊断日志和 cause 字段。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U07-F04",
+      "file": "src/ai/transport/LLMTransport.ts",
+      "line": 363,
+      "severity": "medium",
+      "category": "error-handling",
+      "title": "兼容 POST 对 2xx 非 JSON/非对象正文抛原生 SyntaxError/TypeError：被误判为程序员错误，且错误消息可能带出正文片段",
+      "evidence": "LLMTransport.ts:363 `return (await res.json()) as Record<string, unknown>;` 未捕获解析错误也未校验对象形状；DeepSeekTransport.ts:144 `const items = Array.isArray(data.data) ? data.data : [];` 在正文为 JSON `null` 时直接 TypeError。errorClassify.ts:84-88 把 SyntaxError/TypeError 归为 isProgrammerError，不重试、不计熔断；而 SDK 路径同类问题被 sdkErrors.ts:38-45 归为 LLM_INVALID_RESPONSE。test/transport-protocols.test.ts:550 断言错误消息不得含 provider 正文，只覆盖了非 2xx。",
+      "failureScenario": "用户配置 DeepSeek 兼容 embedding endpoint，中间代理/网关以 200 返回 HTML 登录页或纯文本：res.json() 抛 `SyntaxError: Unexpected token '<', \"<html><hea\"... is not valid JSON`，正文片段进入错误消息和 Gateway 的 embedding_incomplete 链路日志，并被当成代码 bug 处理，不重试也不触发熔断；同一故障走 SDK 路径时却是 LLM_INVALID_RESPONSE。",
+      "suggestedFix": "在 post() 中 try/catch `res.json()`，失败或结果非 isRecord 时抛 `Object.assign(new Error(`${providerId} response body is not a JSON object (HTTP ${res.status})`), { code: 'LLM_INVALID_RESPONSE' })`，不拼接原始消息，并 warn 一条不含正文的诊断；与 sdkErrors 的 2xx 语义对齐。不改变公开面；宿主可见变化为错误 code 与消息变化。补 2xx 非 JSON 与 `null` 正文用例。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U07-F05",
+      "file": "src/ai/transport/sdkProtocol.ts",
+      "line": 223,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "Gemini 思考耗尽输出预算时 usageMetadata 无 candidatesTokenCount，整次用量被置 null，已计费 token 不进入预算统计",
+      "evidence": "sdkProtocol.ts:219-225 `const reportedOutput = context.protocol === 'google' ? raw?.candidatesTokenCount : ...; if (typeof reportedInput !== 'number' || typeof reportedOutput !== 'number') { return null; }`；:238-240 虽然读取 `raw.thoughtsTokenCount`，但在此之前已返回。LLMGateway.ts:419-421 `if (!usage || !this.#config.onUsage) { return; }` 不记账。",
+      "failureScenario": "Gemini 2.5/3 thinking 模型在较小 maxTokens（如 Agent 收尾轮或 probe 的 16）下思考用尽输出预算，返回 finishReason MAX_TOKENS、无内容，usageMetadata 只有 promptTokenCount/thoughtsTokenCount/totalTokenCount：Transport 返回 usage=null，Gateway 不触发 onUsage，全局预算与成本统计漏记这次提示+思考 token；在重试/探活链中反复发生时预算显著低估。",
+      "suggestedFix": "Google 协议下当 candidatesTokenCount 缺失但 thoughtsTokenCount 为数字时，把可见输出视为已上报的 0（outputTokens 使用 SDK 的 outputTokens.total 或 thoughtsTokenCount），保持“两者都未上报才为 null”的语义，并 debug 记录 `usage_candidates_missing`。不改变公开面；宿主可见变化是此类调用开始产生用量回调。补 native-provider-sdk 用例（MAX_TOKENS + 仅 thoughtsTokenCount）。需要先用真实 Gemini 响应样本确认字段形态。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U07-F06",
+      "file": "src/ai/transport/sdkContinuation.ts",
+      "line": 123,
+      "severity": "low",
+      "category": "repo-rule",
+      "title": "续接哈希异常被空 catch 吞掉并误报为 projection_binding_changed；dispatcher 关闭失败同样无诊断",
+      "evidence": "sdkContinuation.ts:116-127 `try { ... sdkProjectionHash(message, continuation) ... } catch (err: unknown) { void err; } reject('projection_binding_changed');`；LLMTransport.ts:62-66 注释写“清理失败只影响资源诊断”，但 `observeSafely(..., () => undefined)` 没有任何诊断输出。",
+      "failureScenario": "历史消息的 toolCalls.args 被宿主/恢复路径塞入不可 JSON 化的值（如 BigInt）时，sdkProjectionHash 抛 TypeError，被记录成“投影被改动”，排障方向错误；undici ProxyAgent.close 拒绝（如连接仍在关闭中出错）时无法从日志看出代理连接是否泄漏。",
+      "suggestedFix": "catch 中区分原因：warn `continuation_filtered reason=projection_hash_failed error=<err.name>` 后返回 false；closeProxyDispatcher 的失败回调打 debug `[LLMTransport] proxy_dispatcher_close_failed reason=<name>`。无公开面与宿主行为变化。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U07-F07",
+      "file": "src/ai/transport/LLMTransport.ts",
+      "line": 272,
+      "severity": "low",
+      "category": "duplication",
+      "title": "Transport.chat/chatStructured 在仓内无生产调用方，且与 Gateway 同名方法语义分叉（严格 JSON.parse vs extractJSON 容错；DeepSeek.chat 剥离工具而其他 Transport 不剥离）",
+      "evidence": "LLMGateway.ts:172 只调用 `transport.chatWithTools`，Gateway.chat/chatStructured（LLMGateway.ts:189-227）自行实现，后者用 `extractJSON(...)`；LLMTransport.ts:289-297 用 `JSON.parse(text)`。DeepSeekTransport.ts:35-38 `chatWithTools({ ...request, tools: undefined, toolChoice: 'none' })`，而 GoogleTransport.ts:32-34、OpenAiTransport.ts:39-41 原样传入 request（含 tools）。rg 显示 `.chatStructured(` 在 src 中只有 Gateway 与 AiProvider→Gateway 两处。",
+      "failureScenario": "第三方直接使用公开的 OpenAiTransport.chatStructured 时，模型输出带 ```json 围栏即返回 null，而同样输出经 Gateway 能被解析；对 Google/OpenAI Transport 调用 chat 并附带 tools 时可能返回空文本（模型选择调用工具），DeepSeek 却不会——同一抽象方法在不同实现间契约不一致。",
+      "suggestedFix": "依赖待决事项②（公开面收窄）：若保留公开，则让 LLMTransport.chatStructured 复用 Gateway 的 extractJSON 路径，并在基类统一 chat 语义（明确剥离 tools 或明确保留），补跨 Transport 一致性测试；若收窄公开面，则删除 Transport 级 chat/chatStructured，仅保留 chatWithTools/embed。两者都属于 public-api 变更，需用户决定。",
+      "confidence": "high",
+      "scope": "public-api"
+    }
+  ],
+  "crossFileNotes": [
+    "续接绑定（sdkContext/sdkContinuation/sdkProtocol）与 Agent 层 ContextWindow.compactToolCallForProviderHistory、AgentRuntime 的 MAX_TOOL_CALLS_PER_ITER 截断缺少共同合同：ai 层假设历史消息是捕获时投影的原样副本，agent 层却有意改写。应在 agent↔ai 边界明确“谁改写投影谁负责处理续接”（U07-F01），并在 ContextWindow 的 token 估算中与实际回放结果保持一致。",
+    "错误分类在三处各自实现：sdkErrors.normalizeSdkError（SDK 路径）、LLMTransport.post/createLlmHttpError（兼容 POST 路径）、LLMTransport.runRequest（超时/取消）。2xx 坏正文在 SDK 路径是 LLM_INVALID_RESPONSE，在 POST 路径是原生 SyntaxError（U07-F04），建议 POST 路径复用 normalizeSdkError 同一语义。",
+    "四个具体 Transport 的 chatWithTools 结构几乎相同（构造 SdkCallContext → sdkCallOptions → 设置 providerOptions → runRequest(doGenerate) → normalizeSdkError → sdkResponse），可在基类提供受保护的 runSdkGenerate(model, options, request, context) 模板方法，减少四处复制；不影响公开面。",
+    "embedding 输入 8000 字符截断与告警在 DeepSeek/Google/OpenAI 三处重复（DeepSeekTransport.ts:133-140、GoogleTransport.ts:65-76、OpenAiTransport.ts:94-102），可上移到基类助手。",
+    "宿主 ../Alembic 不直接使用任何 Transport 类或类型（只经 AiProviderManager/AiProvider/createProvider），src/ai/transport/index.ts 的 9 个公开导出全部属于待决事项②的收窄候选。",
+    "ClaudeTransport.ts 不在本单元文件清单内但被 index.ts 再导出；其 chat 语义同样未剥离工具（与 U07-F07 相关），maxTokens 默认 4096 的策略应在其所属单元复核。"
+  ]
+}

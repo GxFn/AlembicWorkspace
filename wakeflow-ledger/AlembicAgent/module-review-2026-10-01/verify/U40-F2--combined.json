@@ -1,0 +1,12 @@
+{
+  "verdict": "confirmed",
+  "reasoning": "试图驳倒未果。(1) 可达：宿主 ../Alembic/lib/recipe-pipeline/generate/completion/CompletionSteps.ts:106 在维度完成后调用 EpisodicConsolidator.consolidate(sessionStore,{clearPrevious:true}) → PersistentMemory.consolidate → MemoryConsolidator.consolidate:122 对每个候选调用 MemoryStore.findSimilar(content,type,3) → getCandidates 只取 `ORDER BY updated_at DESC LIMIT 50`（MemoryStore.ts:358-366）；MemoryRetriever.append:318 同样走 findSimilar。(2) 非有意设计：50 没有任何注释说明，与 MAX_MEMORIES=500 不一致；上一轮台账与 test/ 中都没有关于候选窗口的记录或用例。EpisodicConsolidator 的候选顺序是全部维度 findings（无数量上限）→ 反思 topFindings（同为 fact，注释写明是'高优先级重复确认'）→ 文本事实，而 topFindings 往往引用较早维度的 findings，恰好最先被挤出窗口。(3) 探针复现（tmp/review-probes/U40-F2/window.probe.test.ts，node:sqlite 包装成 better-sqlite3 形状，含 SAVEPOINT 嵌套事务）：60 条互不相似的 importance=7 findings + topFindings 复述第 0、1、59 条：n=40 时 3 条均判 UPDATE、无重复；n=60/120 时第 0、1 条被 ADD 成重复行（dups 2 条，updated 仅 1），仅最新的第 59 条被识别为 UPDATE；真实时钟与人为推进时间戳两种情况下结果一致。append 用户记忆 60 条后再追加第 0 条同文，同样写入重复行。注意：若 findings 之间彼此相似，MERGE 会刷新 updated_at 使其留在窗口内，因此只在大量互不相似的事实下触发，属于边缘但真实可能的输入。",
+  "reachable": "yes",
+  "realCallChain": "../Alembic CompletionSteps.ts:106 consolidator.consolidate(sessionStore,{clearPrevious:true}) → EpisodicConsolidator.consolidate (EpisodicConsolidator.ts:174-198, 候选 = findings → reflections.topFindings → textFacts) → PersistentMemory.consolidate:125 → MemoryConsolidator.consolidate:122 findSimilar(content,type,3) → MemoryStore.findSimilar:524 → getCandidates:349-366 (LIMIT 50)；另一路：PersistentMemory.append:157 → MemoryRetriever.append:318 findSimilar(content,type,1)",
+  "probe": "tmp/review-probes/U40-F2/window.probe.test.ts；运行 cd AlembicAgent && npx vitest run --config tmp/review-probes/vitest.probe.config.mts --maxWorkers=1 U40-F2。输出：n=40 → added 40, updated 3, dups=[]；n=60 → added 62, updated 1, dups=2（第 0、1 条 finding 重复）；n=120 → added 122, updated 1, dups=2；append 60 条后重复追加 → dups=1。",
+  "adjustedSeverity": "medium",
+  "fixGuidance": "MemoryStore.getCandidates 的候选上限至少提升到 MAX_MEMORIES（或复用 getAllActive({type}) 全量打分，检索路径本就每次全量读取 ≤500 行），并在代码旁用中文注释说明上限与容量的关系；若出于性能保留窗口，需在窗口截断时输出诊断日志。补用例：同类型 >50 条互不相似记忆后，复述最早一条应判 UPDATE 而非 ADD（固化路径与 append 路径各一条）。不改公开签名。",
+  "behaviorChange": "visible",
+  "contractRisk": "公开签名不变；宿主可见变化是固化统计中 ADD 减少、UPDATE/MERGE 增多，semantic_memories 中重复行减少；findSimilar 每次打分行数由 50 增至最多 500，同一次固化为 O(候选数×500) 的分词开销，需关注大批量候选时的耗时。",
+  "probeNote": "本机 better-sqlite3 为 Node 22 编译无法加载，探针用 node:sqlite 适配。"
+}

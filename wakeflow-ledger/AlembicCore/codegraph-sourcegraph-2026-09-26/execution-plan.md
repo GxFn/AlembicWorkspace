@@ -1,0 +1,17 @@
+# SourceGraph 接入 CodeGraph
+
+Gate conclusion: 用户确认承接上一阶段，在main继续CodeGraph迁移。真实Main生产入口只有AiDimensionPreparation的SourceGraphLifecycleService；Plugin使用另一条ProjectContext Graph链，无需新增工具或DI。当前最小闭环是同文本SDK符号→保留SourceGraph IDs/import边/文件hash→SQLite代际→Main实际消费；首要问题是版本/预算/scope变更仍fresh-noop或混用旧事实。三仓干净baseline及只读源码参考已保存。
+
+范围：Core先实现并验证提交，再改Main必要接线。SDK 1.6.0固定不升级。新增内部共享文本SymbolExtractor作用域供ProjectContext和SourceGraph两个真实消费方使用，公开ProjectContext入口与ref不变。SourceGraph旧默认入口继续保留Node22.0兼容；Main通过codeGraph:{dataRoot}明确选择新后端（Node22.5+）。signal只传播取消，不进入语义身份。
+
+SourceGraph的文件生产与索引编排分层：文件分析负责一次读text、裸SHA256、预算、符号/导入投影；索引器负责inventory/diff、代际继承与事务。SDK路径的导入证据复用现有Core fileFlow生产方与ImportPathResolver，不把SDK缺失字段猜为确定关系。真实SDK符号的声明kind/range只加内部证据，普通ID保持path#name，module ID保留；真实同名碰撞明确消歧，不交SQLite last-write。namespace/匿名默认声明继续显式不可用。
+
+同一generation身份包含实际engineHash、SourceGraph自身投影版本、有效scope/roots、extensions/exclusions和解析预算。旧快照缺少完整身份或任一配置变化时全量重提取，不能仅换版本标签；旧generation保持可读。解析作用域先完整结束/关闭worker，再检查owner signal后进入原同步事务，不允许取消/清理失败后发布成功。新的SDK路径限制在途文件，避免所有文本堆进串行worker。
+
+Main只在原preparation中提前绑定同次session signal并传dataRoot；取消穿透既有普通失败降级。SourceGraph属于live辅助观测，不冒称来自certified closure。下游计数starter需表达真实freshness，不把partial/degraded计数当完整就绪。
+
+验证：现有SourceGraph/Repository/Query/public边界与starter基线；版本、预算、scope和混代真实SQLite RED；真实SDK符号/碰撞/注释/箭头kind/输入hash/导入行为、无变化noop、增量、取消不发布与worker清理；Core完整check；提交后Main真实装配、类型/边界/build:self；按实际变动运行Plugin消费者回归（Core公开会话必须保持）。root唯一build owner，运行消费者时不重建Core dist。
+
+不改Agent、vendor/gitlink、已安装插件缓存或发布快照；不push/publish。旧8月Wakeflow Demand与本次直接用户任务无关，不写控制状态或伪造TargetResult。
+
+后续实证收敛：SourceGraph所有解析关闭/同源private目录（包括ignore=[]）与另会话保留测试通过；显式空ProjectScope会扫描controlRoot的两条RED已确认，修复为缺source folder即报错、不启动SDK/不发布generation。根据ProjectControlRoot.includedInFolders=false，这是范围错误修复；无descriptor的旧单目录模式不变。Main将从既有resolveProjectScopeAnalysisContext取完整descriptor/controlRoot，不从认证files反造scope。

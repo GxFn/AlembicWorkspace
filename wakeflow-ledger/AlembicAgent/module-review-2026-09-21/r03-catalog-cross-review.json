@@ -1,0 +1,148 @@
+{
+  "scope": "只读交叉审查当前catalog/schemaQuery、投影clone、modelOverride diff及真实Runtime回归；不改产品/测试，不build。",
+  "reviewed": [
+    "src/tools/catalog/schemaQuery.ts (full)",
+    "src/tools/catalog/CapabilityCatalog.ts (full)",
+    "src/tools/catalog/UnifiedToolCatalog.ts (full)",
+    "src/shared/observers.ts (full)",
+    "src/tools/runtime/adapter/RuntimeCapabilityCatalog.ts (full)",
+    "test/tool-schema-projection.test.ts (changed tests and actual runtime fixture)",
+    "src/agent/runtime/AgentRuntime.ts:249,724,2277 (modelRef/query and effective action consumption)"
+  ],
+  "findings": [
+    {
+      "id": "CAT-CROSS-01",
+      "severity": "P2",
+      "status": "verified-fixed",
+      "path": "src/tools/catalog/UnifiedToolCatalog.ts",
+      "line": 107,
+      "issue": "新prefix归一化把旧API传入的带冒号裸模型ID也当作provider:model；若较早override命中tag后缀，会选错参数schema。",
+      "entrypoint": "new UnifiedToolCatalog([definition]).toToolSchemasForModel(['demo.echo'], model)",
+      "fixture": {
+        "modelOverrides": {
+          "latest": {
+            "description": "suffix-only-model",
+            "inputSchema": {
+              "type": "object",
+              "required": [
+                "suffix"
+              ],
+              "properties": {
+                "suffix": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "qwen2:latest": {
+            "description": "actual-tagged-model",
+            "inputSchema": {
+              "type": "object",
+              "required": [
+                "tagged"
+              ],
+              "properties": {
+                "tagged": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      },
+      "actualProbe": {
+        "bare": {
+          "model": "qwen2:latest",
+          "description": "suffix-only-model",
+          "required": [
+            "suffix"
+          ]
+        },
+        "qualified": {
+          "model": "ollama:qwen2:latest",
+          "description": "actual-tagged-model",
+          "required": [
+            "tagged"
+          ]
+        }
+      },
+      "expected": "裸模型qwen2:latest仍按完整裸ID选actual-tagged-model；原实现matchGlob(model,pattern)可满足。",
+      "recommendation": "在原bare API与实际Runtime qualified modelRef之间保留可区分事实；新增旧bare-colon入口回归，保留当前四项Runtime override测试。勿仅首冒号猜provider。",
+      "evidence": "受控Node source-loader内存probe，未调用模型/服务。已通知root与provider_context处理；本报告不将其计为已修复。",
+      "fix": "ToolSchemaQuery增加可选apiModelId；AgentRuntime只从明确modelRef提供API身份；catalog仅消费显式apiModelId，旧wrapper不增加参数/不拆原model。",
+      "finalProbe": {
+        "bare": {
+          "entry": "toToolSchemasForModel(['demo.echo'], 'qwen2:latest')",
+          "description": "actual-tagged-model",
+          "required": [
+            "tagged"
+          ]
+        },
+        "mixedBare": {
+          "entry": "toMixedSchemas(['demo.echo'], 'qwen2:latest', true)",
+          "description": "actual-tagged-model",
+          "required": [
+            "tagged"
+          ]
+        },
+        "qualifiedLegacy": {
+          "entry": "toToolSchemasForModel(['demo.echo'], 'ollama:qwen2:latest')",
+          "description": "base",
+          "meaning": "旧wrapper仅按原字符串匹配，保留原有精确语义"
+        },
+        "qualifiedQuery": {
+          "entry": "querySchemas({selection:['demo.echo'],model:'ollama:qwen2:latest',apiModelId:'qwen2:latest'})",
+          "description": "actual-tagged-model",
+          "required": [
+            "tagged"
+          ]
+        }
+      },
+      "finalVerification": {
+        "independentProbe": "重复原Node源码loader内存probe并新增explicit apiModelId查询，4项断言通过；无模型/服务调用。",
+        "contractSource": "src/agent/runtime/AgentRuntimeTypes.ts:230明确modelRef(provider:model)；AgentRuntime.ts:2288保留model原值并从首冒号之后提供apiModelId。",
+        "ownerRed": "tmp/agent-tools-contract-review-2026-09-21/catalog-model-compatibility-red.log：bare回归1失败/40跳过",
+        "ownerGreen": "tmp/agent-tools-contract-review-2026-09-21/catalog-model-compatibility-green.log：bare回归+既有四项真实Runtime模型覆盖5通过/36跳过",
+        "reviewResult": "该P2闭合；schemaQuery快照/同步端口/观察者隔离/投影clone范围内无新P1/P2。未重复suite/build/全检或修改产品。",
+        "fileHashes": {
+          "src/tools/kernel/toolSchema.ts": "880f99b3b3ef012045cee796f2933b1c17c28b4e3eff285e77451e514193b60e",
+          "src/tools/catalog/UnifiedToolCatalog.ts": "d31b18cecf294bff54469960dde27b6f4269ce226129b92b8a34db19d174f3d6",
+          "src/agent/runtime/AgentRuntime.ts": "24f3e6c68a6227159a1f2d08adbe9fb2deca3e7c5c0675f6768e3272307e1d5d",
+          "test/tool-schema-projection.test.ts": "941ec584b95540c2009300d2cfaaeaa1341294a422ce2745d94e67421a7dcbeb"
+        }
+      }
+    }
+  ],
+  "noAdditionalP1P2Found": [
+    {
+      "path": "src/tools/catalog/schemaQuery.ts:106",
+      "reason": "选择在宿主调用前形成immutable snapshot；宿主仅收到副本；modern返回的actions与原snapshot求交，legacy只从原snapshot求选择，未发现同步mutation扩大授权。"
+    },
+    {
+      "path": "src/tools/catalog/schemaQuery.ts:40",
+      "reason": "异步port被同步拒绝，同时观察late rejection；不等待返回后开放工具。现有四项真实Runtime测试确认未调用模型或host，避免单纯接口镜像断言。"
+    },
+    {
+      "path": "src/tools/catalog/schemaQuery.ts:187",
+      "reason": "legacy通知通过observeSafely，sync throw/async rejection和warn自身失败均被隔离，warning使用固定文案不泄漏原错误正文。"
+    },
+    {
+      "path": "src/tools/catalog/CapabilityCatalog.ts:101",
+      "reason": "base投影复制嵌套JSON schema；Unified override同样复制；定义/handler引用身份保留。现有双场景修改required/enum并二次query的回归能真实证明旧alias问题。"
+    },
+    {
+      "path": "src/tools/kernel/toolSelection.ts:22",
+      "reason": "schemaQuery复用统一selection语义；null/undefined默认不限制、[]/{}为空、own action null/undefined通配保持。snapshot辅助未新增public barrel出口。"
+    },
+    {
+      "path": "test/tool-schema-projection.test.ts:491",
+      "reason": "阶段mask三个真实Runtime路径投喂graph/write/missing/read四类调用，断言host仅read及模型schema/read mask；另外三个id列表回归覆盖port/diagnostic输入mutation。"
+    }
+  ],
+  "limits": [
+    "此交叉审查没有启动重复测试或广域全检；catalog-final-tests.log由owner生成，我仅检查结果和测试入口真实性。",
+    "未扩展host任意可执行getter/Proxy或外部catalog迟到修改schema对象的保护合同；本轮受控形状为声明数据、同步端口。",
+    "泛型flat工具不能被强加native action envelope；没有把Core业务权限搬入catalog。",
+    "modelOverride新增P2已独立重放闭合；其余已审diff无新P1/P2，不等于仓库全域无缺陷。全量验证归root。"
+  ]
+}

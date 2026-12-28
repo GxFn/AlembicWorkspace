@@ -1,0 +1,264 @@
+{
+  "unitId": "U14",
+  "moduleSummary": "U14 覆盖 tools/runtime 层的两个 handler：code.ts（code.search/read/outline/structure/write 的 IO 编排、路径约束、读视图新鲜度、搜索投影）与 evidence.ts（证据台账只读查询 get/search）。二者都只经 src/tools/runtime/registry.ts 注册、由 ToolRouter.execute 调用，不在公开面导出。上一轮 R04 修过的取消、rg 退出码、fallback 路径边界、写前新鲜度门等都还在，测试也比较密。本轮确认的主要问题：(1) code.search 多 pattern 时，只要一个常见 pattern 让 rg 输出超过 2MB 缓冲（在 ../Alembic 搜 import 就有 3.4MB，已用探针复现），后面的 pattern 会被整体跳过，诊断里也不说明，模型可能据此得出“不存在”的错误结论；(2) code.write 的 PROTECTED_PATHS 只按根目录、区分大小写、用 '/' 做前缀匹配，.env.local、子目录下的 .env、macOS 上的 .GIT/config 都能写进去（已用探针复现）。宿主 HTTP 直通入口 /api/v1/ai/agent/tool 对 code 没有 manifest，会直接放行；(3) AST 骨架分支的鸭子类型和 Core analyzeFile(source, lang) 对不上，宿主也从未注册 astAnalyzer，所以生产中 >500 行的 code.read 一律退回头尾预览，而且没有任何降级诊断；(4) 缺少 rg 时 fallback 的 glob、文件上限、忽略集都和 rg 不一致，路径型 glob 会安静地返回 0 命中（已复现）；(5) batch read 部分失败、取消或截断时，回执仍是普通 success；(6) evidence.get 对存在的条目 id 配上越界子区间时，报的是“无法解析 id”，归错了类。其余是行号计数、参数归一化、total 语义、structure 取消等低级别问题。",
+  "files": [
+    {
+      "path": "src/tools/runtime/handlers/code.ts",
+      "readCompletely": true,
+      "lines": 1402,
+      "responsibility": "Agent 侧代码智能工具的唯一 handler：负责 ripgrep 搜索（含进程级 fallback、取消/超时、输出预算投影、读视图内 searchCache 失效代数）、文件读取（单文件/批量、区间、≤500 行全文、>500 行骨架或头尾预览、deltaCache 可见性与写前指纹）、AST 骨架、目录树和带写前新鲜度门的文件写入。它不拥有 AST 解析（由宿主注入 astAnalyzer）、缓存实现（DeltaCache/SearchCache 由宿主按 run/view 创建），也不负责参数形状校验（由 router 的 Ajv validateToolParameters 承担）和权限准入。",
+      "interface": [
+        {
+          "name": "handle",
+          "kind": "async function (module-internal export, not on public API)",
+          "contract": "handle(action: string, params: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult>。action 只接受 search|read|outline|structure|write，其余返回 fail('Unknown code action')。基本不向外抛异常，失败以 ToolResult{ok:false,error} 返回；router 另有 catch 兜底。search：中断/超时/输出超限时返回 ok:true，并带 _meta.degraded 与 resultStatus partial|timeout|aborted；若无任何命中则 ok:false。single read 超出 action 上限时附 code_read_partial_view 警告，并撤销全文可见性。batch read 只要有一个文件成功就是 ok:true，各文件的失败只写在 data.files 和 data.summary 里。write 依次检查保护路径和写前新鲜度（未读/外部改动/不可读均拒绝），检查最后一个取消点，在写入前推进 searchCache 代数；写入确认后缓存维护失败只降级为 warning，不改写回执。"
+        }
+      ],
+      "consumers": [
+        "src/tools/runtime/registry.ts:136-225（CODE_SPEC 五个 action 的 handler 绑定）",
+        "src/tools/runtime/router.ts:248（ToolRouter.execute 调用 action.handler，并对 string 结果做 maxOutputTokens 截断）",
+        "src/tools/runtime/adapter/ToolRouterAdapter.ts:158（宿主契约入口，把 ToolResult 转成 envelope）",
+        "src/agent/evidence/EvidenceCapture.ts（读取 code.search structuredContent.matches 和 code.read 文本，作为逐字证据入台账）",
+        "../Alembic/lib/tools/ToolContextFactory.ts:111-130（为每次调用注入 deltaCache/searchCache/astAnalyzer/tokenBudget/abortSignal）",
+        "../Alembic/lib/tools/ToolScopeResources.ts:54（按 run/view 创建 DeltaCache(200)/SearchCache(100)）",
+        "../Alembic/lib/http/routes/ai.ts:610-635（POST /api/v1/ai/agent/tool 直通执行，code 无 manifest 时直接放行）"
+      ],
+      "dependencies": [
+        "node:child_process spawn（rg）、node:crypto md5、node:fs/promises、node:path",
+        "#shared/observers.js（observeSafely/isThenable）",
+        "#shared/projectPath.js（resolveProjectPath：词法与 realpath 双重根约束）",
+        "#tools/kernel/registry.js（ok/fail/estimateTokens/ToolContext/ToolResult 类型）",
+        "隐式依赖：DeltaCache 的 md5 指纹算法（freshnessFingerprint 必须与之一致）；宿主注入的 astAnalyzer 鸭子类型；外部 rg 可执行文件"
+      ],
+      "failureHandling": "search：只有 rg ENOENT 才切换到 JS fallback（带 code_search_fallback 警告）；rg 退出码 1 视为空成功；退出码 2 有命中时为 partial，无命中时 reject 后返回 fail；超时 15s、AbortSignal、2MB 输出上限都会 SIGKILL 并返回 partial/timeout/aborted 的 incomplete，之后整个 pattern 循环 break；不完整结果不写缓存；按预算投影时整条取舍并给出 omittedLocations。read：读失败按文件返回错误；超出 action 上限或 batch 配额时撤销 deltaCache 的可见性，只保留版本指纹；AST 失败时安静地退回头尾预览，没有诊断。outline：缺 analyzer 时 fail。structure：任何 readdir 错误都会让整次调用失败，期间不检查取消。write：取消检查在 mkdir 前后各做一次，写入开始后以真实 IO 结果为准；ENOENT 以外的新鲜度读取失败一律拒绝；缓存刷新失败（同步或异步）只降级为 warning 或 console.warn。",
+      "testCoverage": "test/tool-resource-scope.test.ts：rg 超时/abort/late close（it.each 46,115）、无效 regex（178）、rg exit1/exit2（199,216）、上下文行（256）、预算投影（319,365）、写入使搜索缓存失效（393）、写入取消边界（459）、新鲜度读取错误（435）、fallback 路径边界（523）、单读/区间/batch 截断后的可见性（552,566,586）。test/tool-runtime-contract.test.ts：B-1 写前新鲜度四态（1158-1290）、symlink 结构/写入（1071-1144）、搜索 key 不复用（1039）。test/evidence-collector-fidelity.test.ts：search/read 输出格式被采集端逐字解析。缺口：多 pattern 时前一个 pattern 输出超限后，后续 pattern 被跳过；PROTECTED_PATHS 的 .env.* / 嵌套 / 大小写变体；fallback 路径型 glob 与 5000 文件上限；batch 部分失败或取消时的 resultStatus；恰好 500 行带结尾换行的文件；负数或小数 startLine/endLine；structure 的取消与超大目录；outline 的 kinds/maxDepth。",
+      "layerFit": "放在 tools/runtime/handlers 层合适，只依赖 shared 和 tools/kernel，符合分层契约。职责偏多：一个文件里同时有 rg 进程管理、JS fallback 引擎、结果投影、读视图缓存语义、AST 适配和写入门。建议按 action 拆成 search（含 rg/fallback）、read（含 batch/clamp）、write（新鲜度门）几个私有模块，入口 handle 和公开面不变。AST 适配的鸭子类型属于宿主边界，应和 Core 的 analyzeFile 契约对齐（跨仓库）。",
+      "verdict": "needs-fix"
+    },
+    {
+      "path": "src/tools/runtime/handlers/evidence.ts",
+      "readCompletely": true,
+      "lines": 78,
+      "responsibility": "evidence 工具的只读 handler：通过 ctx.runtime.evidenceLedger 按 id（可带 @start-end 子区间）取回条目，单次最多返回 120 行；也可按路径片段或内容关键词检索，最多 8 条，返回首行预览。它不访问项目文件系统，不写台账，不负责解析 ref 或做区间切片（这些由 EvidenceLedgerStore 负责）。",
+      "interface": [
+        {
+          "name": "EVIDENCE_GET_MAX_LINES",
+          "kind": "const number (120)",
+          "contract": "evidence.get 单次返回的行数上限；超过时保留前 119 行，并追加一行提示用子区间缩小范围。只被本文件和测试使用。"
+        },
+        {
+          "name": "handle",
+          "kind": "async function (module-internal export, not on public API)",
+          "contract": "handle(action, params, ctx): Promise<ToolResult>。台账不在场时返回 fail。get：ref 为空时 fail；ledger.get 返回 null 时 fail，并附最近 3 个条目作为候选；成功时返回 {id,file?,range?,lineCount,capped,content}。search：query 为空时 fail；limit 被钳制到 1..8；返回 {count, items:[{id,file?,range?,preview}]}。未知 action 返回 fail。台账 #refresh 的 IO 异常会直接抛出，由 router 的 catch 兜底。"
+        }
+      ],
+      "consumers": [
+        "src/tools/runtime/registry.ts:705,727（EVIDENCE_SPEC get/search 的 handler 绑定）",
+        "src/tools/runtime/router.ts:248（执行）",
+        "src/tools/runtime/availability.ts:162-168（台账不在场时把工具标为不可用）",
+        "宿主：通过 ToolRouterAdapter 在维度运行（runtime.evidenceLedger 在场）时间接使用；../Alembic/lib 与 ../Alembic/bin 没有直接 import"
+      ],
+      "dependencies": [
+        "#tools/kernel/registry.js（ok/fail/ToolContext/ToolResult）",
+        "隐式依赖：ToolRuntimeCallContext.evidenceLedger（EvidenceLedgerLike：get/search/listRecent），由 src/agent/evidence/EvidenceLedgerStore.ts 实现"
+      ],
+      "failureHandling": "台账缺席、ref/query 为空、解析失败都显式 fail。条目超过 120 行时截断并提示。不处理 abortSignal（同步路径）。台账内部 IO 异常不在本层捕获，由 router 统一转成 'Tool execution error'。“id 不存在”和“id 存在但子区间越界或尾部被截断不可达”共用同一条 fail 文案。",
+      "testCoverage": "test/EvidenceToolAndQuota.test.ts：整条与子区间取回、无效引用给出候选、无台账失败（39）、超行数截断（70，仅覆盖无 range 条目）、search 双匹配与 limit 钳制（83）、RECORD 相位放行（111）。缺口：带文件 range 的条目被截断后，提示所指的坐标系；id 存在但子区间越界时的错误文案；台账 IO 异常路径。",
+      "layerFit": "放在 tools/runtime/handlers 合适：只依赖 kernel 契约，通过 runtime 上下文消费 agent 层注入的台账，没有反向 import agent。",
+      "verdict": "minor-issues"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U14-F1",
+      "file": "src/tools/runtime/handlers/code.ts",
+      "line": 137,
+      "severity": "high",
+      "category": "correctness",
+      "title": "某个 pattern 的 rg 输出超过 2MB 时，整个多 pattern 搜索被 break，后续 pattern 不执行，诊断里也不说明",
+      "evidence": "code.ts:415-420 `chunks.push(chunk.subarray(0, remaining)); totalBytes += chunk.length; if (totalBytes > MAX_BUFFER) { terminate('partial', `ripgrep output exceeded ${MAX_BUFFER} bytes.`); }`；code.ts:137-140 `if (result.incomplete) { incomplete = result.incomplete; break; }`。rg 以 `--max-count maxResults` 按文件计数，扫完全仓才停；handler 只需要前 maxResults 条，却把逐文件的全部命中都缓冲进来。实测：在 ../Alembic 中 `rg --json --max-count 10 --context 2 import` 输出 3,388,051 字节。探针 handle('search',{patterns:['import','ToolScopeResources']}) 返回 ok:true、resultStatus partial、shown 10、total 3096，第二个 pattern 一条命中都没有（hasSecond=false）。唯一的警告是 'ripgrep output exceeded 2097152 bytes. total represents observed matches only.'。",
+      "failureScenario": "生产中 code.search 是 GenerateAnalyze/ScanAnalyze/Conversation 能力的主要探索工具。模型一次批量传入 ['import','FooService']（或 const/function/export 这类常见词加一个目标符号），第一个 pattern 在中大型仓库必然超过 2MB，第二个 pattern 就不会执行。返回的结果只有第一个 pattern 的 10 条命中，警告也没提到 FooService 未被搜索。模型或证据采集端可能据此认为 FooService 不存在（负空间结论），或者重复浪费轮次。即使只有一个 pattern，结果也会被标成 degraded/partial，但其实已经拿到了足够的 maxResults 条命中。",
+      "suggestedFix": "在 spawnRg 中流式统计 match 事件：收集到足够命中（≥maxResults）且已超出缓冲时，按“已满足请求”提前终止。此时 total 改为下界语义（例如 totalIsLowerBound:true），不再标为 partial。handleSearch 中只有 timeout/aborted 才 break；单个 pattern 因输出上限产生的 partial 应继续执行后续 pattern，并在 warning 里列出受影响或被跳过的 pattern 名单。也可以给 rg 加 `--max-filesize`/`--max-columns` 来降低单条 JSON 体积。这样改不变公开面；宿主可见行为上，常见词搜索不再是 degraded，批量 pattern 都会执行。需要补一个“前一个 pattern 输出超限、后一个 pattern 仍有结果”的用例。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U14-F2",
+      "file": "src/tools/runtime/handlers/code.ts",
+      "line": 1122,
+      "severity": "medium",
+      "category": "security",
+      "title": "code.write 的保护路径只按根目录精确匹配、区分大小写、只认 '/' 分隔：.env.local、子目录的 .env、.GIT/config 都能写",
+      "evidence": "code.ts:1095 `const PROTECTED_PATHS = ['.git', 'node_modules', '.env'];`；code.ts:1122-1126 `if (resolved.relPath === p || resolved.relPath.startsWith(`${p}/`)) { return fail(...) }`。registry.ts:215 描述为 'Protected paths (.git, node_modules, .env) are blocked.'。探针：handle('write',{path:'.env.local'}) 返回 ok:true；handle('write',{path:'pkg/.env',createDirectories:true}) 返回 ok:true。macOS 上 realpathSync('casecheck/.GIT/config') 的相对路径仍是 '.GIT/config'（大小写不归一），可绕过 '.git' 前缀。Windows 上 relPath 使用 '\\' 分隔，startsWith('.git/') 也不成立。",
+      "failureScenario": "code.write 可经 system_interaction 能力调用，也可经宿主 POST /api/v1/ai/agent/tool 调用：RuntimeCapabilityCatalog.getManifest 恒返回 null，ensureDirectToolAllowed 因此直接放行。调用方（模型或 HTTP 客户端）可以新建 .env.local/.env.production 注入环境变量（新文件不需要先读），可以覆写 packages/x/.env 或 packages/x/node_modules/**，也可以在 macOS 上先 code.read '.GIT/config' 再 code.write '.GIT/config' 改 git hooks 或 remote，绕过声明的保护。",
+      "suggestedFix": "按路径段匹配保护规则：把 relPath 按 path.sep 和 '/' 拆段，统一小写（至少在 darwin/win32 上）。任一段等于 .git 或 node_modules，或任一段匹配 /^\\.env(\\..*)?$/（可对 .env.example 白名单放行）时拒绝。拒绝时记录诊断。这会收紧宿主可见的写入行为（原来可写的 .env.* 会被拒），但不改公开导出。宿主 HTTP 直通入口对无 manifest 工具默认放行的问题属于跨仓库（../Alembic lib/http/routes/ai.ts），需要另行决定，这里只修 Agent 侧的保护判定。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U14-F3",
+      "file": "src/tools/runtime/handlers/code.ts",
+      "line": 948,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "AST 骨架的鸭子类型与 Core analyzeFile 的真实签名不一致，宿主也从未注册 astAnalyzer；骨架分支在生产中是死路径",
+      "evidence": "code.ts:948-952 期待 `analyzeFile?: (filePath: string) => Promise<AstFileResult | null>`，返回 `{definitions:[{name,kind,startLine,endLine?,signature?,depth?}]}`；code.ts:939-941 注释写 'AstAnalyzer 接口来自 lib/core/AstAnalyzer.ts'（旧单仓路径）。Core 的真实签名是 ../AlembicCore/src/core/ast/analyzeFile.ts:81 `export function analyzeFile(source: string, lang: string, options = {}): AstFileSummary | null`，同步执行、以源码文本为输入、没有 definitions 字段。宿主 ../Alembic/lib/tools/ToolContextFactory.ts:163 `astAnalyzer: tryGet(c, 'astAnalyzer')`，但在 lib/ 和 bin/ 中都搜不到注册 'astAnalyzer' 的地方，所以生产中它恒为 undefined。availability.ts:68-74 因此把 code.outline 标为不可用。",
+      "failureScenario": "现状：生产中 >500 行的 code.read 永远走不到 AST 骨架，只能退回头尾 45 行预览（见 U14-F4），而 registry 的描述却承诺 '>500 lines returns AST outline'。下一个调用方：如果宿主按 Core 模块注册 astAnalyzer（它确实有 analyzeFile 方法），availability 会把 outline 标为可用；handler 却会拿绝对路径当源码文本、lang 为 undefined 去调用 analyzeFile，结果返回 null 或没有 definitions 的摘要，于是 code.outline 恒报 'AST analyzer not available or language not supported'，已上架的工具一直失败。",
+      "suggestedFix": "在 kernel 里定义明确的 AstOutlinePort（例如 outlineFile(absPath, relPath) => Promise<OutlineDefinition[] | null>），由宿主把 Core 的 analyzeFile(source, lang) 结果适配成 definitions，Agent 不直接猜测 Core 的形状；availability 按新端口方法检查。同时修正 939-941 的注释路径。这涉及宿主接线和 Core 契约，属于跨仓库变更，需要先确认由谁实现适配（参考待决事项⑤ 契约归属的思路）；Agent 侧的端口类型新增可以不改现有公开导出。",
+      "confidence": "high",
+      "scope": "cross-repo"
+    },
+    {
+      "id": "U14-F4",
+      "file": "src/tools/runtime/handlers/code.ts",
+      "line": 874,
+      "severity": "medium",
+      "category": "observability",
+      "title": ">500 行读取的 AST 失败或缺席会安静地退回头尾预览，没有 degraded 标记或诊断；analyzer 异常被吞后又被误报为“不可用”",
+      "evidence": "code.ts:869-876 `try { const outline = await buildAstOutline(...); if (outline) { return ... } } catch { // AST 不可用，使用头尾预览 }`；code.ts:978-980 `} catch { return null; }` 吞掉 analyzer 抛出的异常；code.ts:852-860 返回 mode:'outline'，但 handleRead 的 ok(result.content, {tokensEstimate}) 不带 degraded、fallbackUsed 或 diagnosticWarnings；code.ts:934-936 outline 失败时统一报 'AST analyzer not available or language not supported'。仓库规则要求 fallback、降级、错误归类都要有可定位的诊断。",
+      "failureScenario": "模型读取一个 1200 行的文件，拿到 1-30 行和 1186-1200 行，envelope 却是 success、没有降级标记，trace 和诊断汇总看不出这是一次降级读取。tracker 会把它当作有效探索，模型也不知道 AST 不可用，可能反复整文件读取。如果 analyzer 因为 parser 崩溃而抛错，异常被吞掉，只能看到“不可用”，无法定位真正原因。",
+      "suggestedFix": "generateOutlineForRead 返回 {content, source:'ast'|'head-tail', reason}。handleRead 和 batch 在 head-tail 时附 `fallbackUsed:true, degraded:true` 和 diagnosticWarnings code 'code_read_outline_fallback'，说明是“未注入 analyzer”“语言不支持”还是“analyzer 抛错（附错误类名）”。buildAstOutline 改成 catch (err: unknown)，区分抛错与 null。同时把 registry.ts:145 的描述改为 'AST outline when available, otherwise head/tail preview'。这只新增诊断字段，公开面不变。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U14-F5",
+      "file": "src/tools/runtime/handlers/code.ts",
+      "line": 1367,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "rg 缺席时的 fallback 搜索与 rg 语义不一致：路径型 glob 安静地返回 0 命中，5000 文件上限和读失败都没有诊断，忽略集也与 rg 不同",
+      "evidence": "code.ts:1369-1374 `glob.replace(/\\*/g, '').split(',')` 把 'src/**/*.ts' 变成 'src//.ts'，code.ts:1391 再用 `entry.name.endsWith(ext)` 只匹配文件名，所以带目录的 glob 永远不会命中；code.ts:1393-1395 `if (files.length >= 5000) { return; }` 只退出当前递归层，且不产生 incomplete；code.ts:587-589 `} catch { // 读取失败跳过 }` 没有计数或诊断；code.ts:1380 子目录 readdir 抛错会让整个 fallback 失败；code.ts:304 注释称 RG_EXCLUDE_GLOBS '与 IGNORED_DIRS 对齐'，但 IGNORED_DIRS 还包含 Packages/.swiftpm/.idea/.vscode，rg 侧没有；fallback 也不读 .gitignore。探针（PATH=/nonexistent）：glob 'src/**/*.ts' 时返回 ok:true、total 0，只有 code_search_fallback 警告；glob '*.ts' 时 total 500。宿主 ../Alembic 不打包 rg（package.json 与 lib 中没有 ripgrep 依赖），没装 rg 的用户机器会走这条路径。",
+      "failureScenario": "用户机器未安装 ripgrep，模型调用 code.search {patterns:['createStore'], glob:'src/**/*.ts'}，得到成功的 0 命中（只有一条“用了 fallback”的提示），于是认定符号不存在，证据采集端也把它记成负空间信号。在大仓库里，超过约 5000 个文件之后命中会被截掉却不标 incomplete；gitignore 掉的生成目录（如 out/、tmp/）会被搜进来，结果与 rg 不一致。",
+      "suggestedFix": "fallback 用与 rg 一致的 glob 匹配（node:path 的 matchesGlob 在 Node 22+ 可用，或 minimatch），对整个相对路径匹配；不能支持的 glob 形状要显式 fail 或给出 code_search_fallback_glob_unsupported 诊断。文件上限触发时设置 incomplete {status:'partial', reason:'fallback file cap'}；读失败和 readdir 失败要计数并写入 warning；把 RG_EXCLUDE_GLOBS 与 IGNORED_DIRS 收成一个来源，或修正注释。公开面不变；宿主可见行为上，fallback 结果会变得诚实（可能出现 partial）。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U14-F6",
+      "file": "src/tools/runtime/handlers/code.ts",
+      "line": 749,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "batch read 部分失败、取消或截断时，回执是普通 success，没有 resultStatus/degraded/diagnosticWarnings，与单读和 search 的约定不一致",
+      "evidence": "code.ts:715-717 取消后剩余文件写成 `{ ok: false, path, error: 'Read aborted' }`；code.ts:724-729 per-file 截断只设 `truncated`；code.ts:749-758 只在 succeeded===0 时返回 ok:false，其余情况一律 `return ok(data, { tokensEstimate })`。单读截断附 code_read_partial_view（code.ts:657-668），search 不完整时附 degraded+resultStatus（code.ts:194-196）。ToolRouterAdapter.ts:173 只在 `!result.ok` 时把状态改成 aborted。探针：filePaths ['src/a/x.ts','missing.ts'] 返回 ok:true，_meta 为 {cached:false,tokensEstimate:347,durationMs:0}，没有任何降级信号。另外 code.ts:747 用紧凑 JSON 估算 tokens，而 adapter 实际展示的是缩进 JSON（search 在 code.ts:191 的注释明确要求两者一致），所以 batch 的预算会被低估。",
+      "failureScenario": "用户中途取消 run，批量读取 5 个文件时第 2 个之后都写成 'Read aborted'，但 envelope.status 仍是 success、diagnostics.degraded 为 false。trace、诊断汇总和 tracker 会把这次调用计为成功的完整读取。部分文件不存在时也一样，只有模型能从 data 里看到。估算偏低会让 ContextWindow 的预算记账少算，整体用量超出 5000 token 声明。",
+      "suggestedFix": "failed>0 或任一文件 truncated 时，`_meta` 设 `degraded:true, resultStatus: aborted ? 'aborted' : 'partial'`，并给出 diagnosticWarnings（code_read_batch_partial / code_read_partial_view），与单读和 search 对齐；tokensEstimate 改用 `JSON.stringify(data, null, 2)`。宿主可见的 envelope 状态会从 success 变成 partial/aborted，属于行为修正，公开面不变。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U14-F7",
+      "file": "src/tools/runtime/handlers/evidence.ts",
+      "line": 34,
+      "severity": "medium",
+      "category": "error-handling",
+      "title": "evidence.get 把“id 存在但子区间越界或尾部被截断不可达”误报为“无法解析 id”；截断提示也没说明 range 条目要用文件行号",
+      "evidence": "evidence.ts:33-41 `const entry = ledger.get(ref); if (!entry) { ... return fail(`evidence.get 无法解析 \"${ref}\"（只能引用 [evidence] 标注过的条目 id）。近期条目: ...`) }`。EvidenceLedgerStore.ts:105-121 的 sliceEntry 在 `requested.start < entry.range.start || requested.end > entry.range.end` 或越过截断行时返回 null，也就是说 range 条目的子区间用的是文件行号坐标。evidence.ts:46 的截断提示 `narrow with \"${entry.id}@start-end\"` 不说明坐标系；registry.ts:700 把参数描述为 '1-indexed sub-range'。",
+      "failureScenario": "模型执行 evidence.get('E-3')，E-3 对应 lib/a.ts:200-450，返回被截断（119 行）。模型按提示以为是 1 起的相对行号，调用 'E-3@120-200'，sliceEntry 返回 null，错误文案却说 E-3 不是 [evidence] 标注过的 id，并列出近期条目。模型可能放弃这条有效证据，或改引用别的条目；在 RECORD/produce 自救通道里，这会直接导致引用修正失败。",
+      "suggestedFix": "ledger.get(ref) 返回 null 时，先用 ref.split('@')[0] 再查一次基础条目。如果基础条目存在，就返回“子区间越界”类错误，写明可用区间（range 条目用 `${range.start}-${range.end}` 的文件行号；无 range 条目用 1-${capturedLineCount}），以及被截断的尾部不可取。截断提示按条目是否有 range 给出具体示例（如 `E-3@319-450`）；registry 描述改为“range 条目用文件行号，无 range 条目用 1 起相对行号”。补对应测试。公开面不变，只是错误文案变化。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U14-F8",
+      "file": "src/tools/runtime/handlers/code.ts",
+      "line": 783,
+      "severity": "low",
+      "category": "correctness",
+      "title": "行数按 split('\\n') 计算，结尾换行被算成额外一行：恰好 500 行的文件被降级为头尾预览，全文读还会多出一个空的编号行",
+      "evidence": "code.ts:783-786 `const lines = content.split('\\n'); const lineCount = lines.length; const isFullRead = ... && lineCount <= 500;`；code.ts:840-841 全文编号包括末尾的空串。同文件 fallback 搜索在 code.ts:563-566 用 `if (content.endsWith('\\n')) { lines.pop(); }` 处理了这个问题，两处不一致。探针：500 行且以 '\\n' 结尾的文件，code.read 返回 '// src/a/x.ts — 501 lines (showing head + tail)'。",
+      "failureScenario": "规范的 POSIX 文本文件都以换行结尾。行数在 500 附近的文件本应整读，结果只显示 45 行头尾预览，模型需要额外轮次补读。全文读末尾的 'N+1|' 空行会被证据采集端当作源码行，报告的 lineCount 也比真实多 1。CRLF 文件每行还会残留 '\\r'。",
+      "suggestedFix": "与 fallback 一致：以 /\\r?\\n/ 切分，内容以换行结尾时 pop 掉最后的空串，再计算 lineCount、阈值和编号；deltaCache 指纹仍对原始 content 计算（不影响写前门）。这是行为修正，不涉及公开面。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U14-F9",
+      "file": "src/tools/runtime/handlers/code.ts",
+      "line": 766,
+      "severity": "low",
+      "category": "correctness",
+      "title": "startLine/endLine 没有像 maxLines 那样归一化：负数 endLine 会从文件尾反向切片，小数会产生错位的行号",
+      "evidence": "code.ts:766-768 `const startLine = params.startLine as number | undefined; const endLine = params.endLine as number | undefined; const maxLines = normalizePositiveInteger(params.maxLines);`；code.ts:816-822 `const end = Math.min(lineCount, endLine ?? maxLineEnd); lines.slice(start - 1, end).map((l, i) => `${start + i}|${l}`)`。schema 只约束 type:'number'（registry.ts:155-156）。探针：{startLine:10, endLine:-480} 返回 ok:true 和 12 行，从 '10|line10' 开始，实际是 slice(9,-480) 的结果；回执中的 endLine 为 -480。",
+      "failureScenario": "模型传入 endLine:-1（想表示“读到末尾”），得到的是去掉最后一行的切片，被当作成功的区间读取，最后一行静默丢失；startLine:1.5 会产生 '1.5|...' 这种不存在的行号，被采集端当作逐字证据定位。",
+      "suggestedFix": "startLine/endLine 统一用 normalizePositiveInteger 处理，非法值返回 fail('code.read startLine/endLine must be positive integers')；startLine > endLine 或 startLine > lineCount 时返回明确错误或空区间警告。也可以在 registry schema 加 `type:'integer', minimum:1`（这会改变 schema，属于对模型可见的参数契约收紧）。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U14-F10",
+      "file": "src/tools/runtime/handlers/code.ts",
+      "line": 909,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "code.outline 在 schema 中声明了 kinds/maxDepth 过滤参数，handler 完全忽略",
+      "evidence": "registry.ts:177-185 声明 `kinds: { enum: ['class','function','interface','type','method','enum'] }` 和 `maxDepth`；code.ts:913 只读取 `params.path`，code.ts:970-975 输出全部 definitions，不做任何过滤。",
+      "failureScenario": "宿主注入 analyzer 后，模型调用 code.outline {path, kinds:['class'], maxDepth:1} 想压缩输出，拿到的却是全部嵌套定义。在 2000 token 上限下会被 router 头尾截断，模型以为过滤生效，误判文件中只有这些类。",
+      "suggestedFix": "在 buildAstOutline 中按 def.kind ∈ kinds、(def.depth ?? 0) < maxDepth 过滤；或者从 schema 删掉这两个参数（会改变模型可见的 schema）。应和 U14-F3 的端口对齐一起做。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U14-F11",
+      "file": "src/tools/runtime/handlers/code.ts",
+      "line": 106,
+      "severity": "low",
+      "category": "observability",
+      "title": "searchCache 命中的回执仍是 cached:false，命中结果不随视图内的外部改动失效",
+      "evidence": "code.ts:105-111 命中后直接 `allMatches.push(...cachedResult.matches); continue;`，不记录是否命中；code.ts:190-199 `ok(data, {...})` 不设置 cached，kernel ok() 默认 `cached:false`；ToolRouterAdapter.ts:251-253 用 `result._meta?.cached` 填 envelope.cache.hit。SearchCache 没有 TTL（SearchCache.ts:39-49），只有 code.write 会推进代数（code.ts:1151-1157）。",
+      "failureScenario": "在同一 run 的同一读视图里，用户在编辑器中改了文件，或宿主重扫写了文件，模型再次用相同参数 code.search，拿到的是旧的行内容。envelope.cache.hit=false，看起来像一次新鲜搜索；EvidenceCapture 把这份旧 content 当作逐字证据入账，之后 code.read 读到的是磁盘新内容，两者矛盾，事后也无法从 trace 判断是缓存造成的。",
+      "suggestedFix": "缓存命中时累计 hit 数；全部 pattern 都命中时设置 `_meta.cached:true`，部分命中时附 diagnosticWarnings 'code_search_cache_hit'，写明命中的 pattern 数。是否引入按文件 mtime 失效或 TTL，取决于待决事项①（重复调用缓存去留），这里不擅自扩展。公开面不变。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U14-F12",
+      "file": "src/tools/runtime/handlers/code.ts",
+      "line": 502,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "search 回执的 total 在两种引擎下语义不同，都不是真实总数",
+      "evidence": "code.ts:502-503 rg 路径 `total = obj.data?.stats?.matches ?? total;`。rg summary 的 stats.matches 统计的是子匹配次数（同一行出现多次就算多次），而且受逐文件 `--max-count` 截断；fallback 路径在 code.ts:546-548 `if (matches.length >= opts.maxResults) { break; }` 收满即停，total 只覆盖已扫描的文件、按行计数。code.ts:213 的注释只对 incomplete 情形说明 total 是“仅已观察数量”。",
+      "failureScenario": "模型看到 {total: 37, shown: 10}，以为全仓共有 37 处引用，据此判断影响面或用作量化证据。实际上 rg 每个文件最多计 10 次、同行多次也重复计数；同一仓库在没有 rg 时 total 会显著不同。",
+      "suggestedFix": "rg 路径改用 stats.matched_lines，与 match 事件的行粒度一致；返回中加 `totalScope:'per-file-capped'|'scan-stopped'` 或改名为 observedTotal，并在 guidance 中说明。改字段名会影响模型可见数据和 EvidenceCapture 读取，需要同步检查 src/agent/evidence/EvidenceCapture.ts。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U14-F13",
+      "file": "src/tools/runtime/handlers/code.ts",
+      "line": 1039,
+      "severity": "low",
+      "category": "cancellation-timeout",
+      "title": "code.structure 递归遍历期间不检查 abortSignal，也不限制条目数；单个子目录 readdir 失败会让整次调用失败",
+      "evidence": "code.ts:1039-1089 buildDirectoryTree 对每个子目录 `await fs.readdir(absDir, ...)` 递归最多 5 层，全程没有读取 ctx.abortSignal（handleStructure 在 code.ts:1008 调用时也没有传入）；不对条目计数，完整构造后才由 router 的 2000 token 头尾截断；code.ts:1010-1011 任一 readdir 异常（如 EACCES）都会变成 fail('Cannot list structure: ...')。",
+      "failureScenario": "在大型 monorepo（例如带有大量未列入 IGNORED_DIRS 的 vendor/ 或生成目录）上调用 depth:5，会遍历数万个目录，取消或超时期间仍在运行，而 router 最终只展示约 8000 字符。任一子目录无权限时，整棵树都拿不到。",
+      "suggestedFix": "把 signal 传入 buildDirectoryTree，在每次 readdir 前检查；中途取消时返回已构造部分并标记 incomplete aborted。设置条目上限（例如按 2000 token 估算约 400 行），超限时停止并给出 'code_structure_truncated' 诊断。子目录 readdir 失败只把该节点标成 '<unreadable>'，并计入 warning。公开面不变。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U14-F14",
+      "file": "src/tools/runtime/handlers/code.ts",
+      "line": 66,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "单数 pattern 参数的兼容读取不可达",
+      "evidence": "code.ts:65-66 `(params.patterns as string[]) ?? (params.pattern ? [params.pattern as string] : [])`；registry.ts:134 `required: ['patterns']`，parameters.ts:124-141 的 Ajv 校验会在进入 handler 前拒绝缺少 patterns 的调用，所以 `params.pattern` 分支永远走不到，code.ts:67-69 的空数组分支也只能由 `patterns: []` 触发。",
+      "failureScenario": "目前没有直接的错误结果。维护者会误以为 pattern 单数参数仍被支持，并在提示词或测试中依赖它；模型如果只传 pattern，拿到的是 router 的 Missing required param，而不是这里看似存在的兼容分支。",
+      "suggestedFix": "删掉 `params.pattern` 回退，直接用 `params.patterns as string[]`，对 patterns: [] 保留现有 fail。没有公开面或宿主可见变化。",
+      "confidence": "high",
+      "scope": "local"
+    }
+  ],
+  "crossFileNotes": [
+    "宿主 HTTP 直通入口 ../Alembic/lib/http/routes/ai.ts:190-213 ensureDirectToolAllowed 在 manifest 为 null 时放行，而 RuntimeCapabilityCatalog.getManifest（src/tools/runtime/adapter/RuntimeCapabilityCatalog.ts:122）恒返回 null，ToolRouterAdapter 也不带 capability 构造。因此 code.write（以及 terminal 等 side-effect 工具）可以经 POST /api/v1/ai/agent/tool 直接调用，'具有副作用' 这条拒绝分支实际不可达。这是跨仓库的权限边界问题，应与 U14-F2 一起交给负责宿主与 RuntimeCapabilityCatalog 的单元或用户决定。",
+    "code.ts 的 freshnessFingerprint（md5）与 DeltaCache.ts 的 md5 是两份实现，靠注释约定保持一致（code.ts:1097-1099）。建议由 DeltaCache 导出指纹函数，或在 DeltaCacheLike 上加 fingerprint 方法，作为单一来源，避免 DeltaCache 换算法后写前门恒拒。",
+    "输出预算的来源不一致：单读用 ctx.toolRegistry.code.actions.read.maxOutputTokens（code.ts:649），search 用 min(tokenBudget, action 上限)（code.ts:160-161），batch read 硬编码 5000（code.ts:707），router 的 enforceOutputLimit 只截断 string 数据（router.ts:438-441）。建议统一由 action 规格和 tokenBudget 推导一个 helper。",
+    "IGNORED_DIRS（code.ts:1015-1037）同时用于 structure 和 fallback 搜索，RG_EXCLUDE_GLOBS（code.ts:305-321）用于 rg，两者内容不同，rg 还会额外遵循 .gitignore。建议以单一忽略集生成 rg 的 --glob，并在 fallback 中至少读取根目录的 .gitignore。",
+    "rg 默认多线程遍历，JSON 输出顺序不确定；deduplicateMatches 之后 slice(0, maxResults)（code.ts:154）意味着同一查询在不同 run 中展示的 10 条命中可能不同，影响证据可复现性。可以考虑加 --sort path（会关闭并行，有性能代价），或在 handler 内按 file/line 排序后再截取。",
+    "code.ts 约 1400 行，同时承担 rg 进程管理、JS fallback 引擎、结果投影、读视图缓存语义、AST 适配和写入门。建议按 action 拆成私有子模块（search/read/write/structure），handle 入口和 registry 绑定不变，不触及公开面。",
+    "evidence.ts 的 get 截断与 EvidenceLedgerStore.sliceEntry 的坐标系（range 条目用文件行号，无 range 条目用 1 起相对行号）应在 registry 描述、memory.ts 的 note_finding 错误文案、NudgeGenerator 的示例（'E-7@5-12'）中统一说明。目前多处示例都暗示相对行号，与 range 条目的实际语义冲突。"
+  ]
+}

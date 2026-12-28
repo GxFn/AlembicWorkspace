@@ -1,0 +1,18 @@
+{
+  "verdict": "confirmed",
+  "reasoning": "探针稳定复现。repairStyleViolations 在提示里只放 markdown.slice(0,1800)，要求模型在 markdown「追加」对比块，却用返回的 markdown 整体替换 content.markdown，没有任何前缀/长度校验，也不按违规码限定可采纳字段。单元探针：3883 字符原文、仅报 CONTENT_CONTRAST_MISSING，模型照做（回显看到的前缀+对比块）后返回正文 1875 字符，尾部标记丢失；仅报 DO_CLAUSE_NON_IMPERATIVE 时模型顺带回显 markdown，同样被整体替换为截断正文。端到端探针（handleKnowledge('submit')，真实临时项目+文件型 EvidenceLedgerStore+mock aiProvider，不依赖 better-sqlite3/网络/API key）：门禁报 DO_CLAUSE_NON_IMPERATIVE+CONTENT_CONTRAST_MISSING，修复子调用后 authoring.ts 只比较违规数量（日志 'violations 2→0'）即采纳，recipeGateway.createOrStage 收到的候选 content.markdown 从 3954 字符变成 1875 字符，原文中 1800 字符之后的段落、代码块和 '(来源: lib/a.ts:1-3)' 全部丢失，result.ok=true，只有 info 日志，无任何截断告警。更糟的是：若不修复，这两条软违规本会降级为 styleAdvisories 并保留完整正文入库，修复层反而让结果变差。生产可达：runtimeBridge.ts:105 把 runtime.aiProvider 注入工具上下文，authoring.ts:267 在纯风格违规时调用。截断依赖模型回显行为，但提示本身就引导模型返回「追加后的 markdown」，而模型只能看到前 1800 字符，因此这是该提示设计下的常态结果而非偶发。",
+  "reachable": "yes",
+  "realCallChain": "AgentRuntime 工具管线 runtimeBridge.ts:105（aiProvider: runtime.aiProvider）→ knowledge handler 'submit' → knowledge/authoring.ts prepareSubmission:257 isStyleRepairable → :267 repairStyleViolations(effectiveItem, gateViolations, ctx.runtime.aiProvider, …) → submitEvidenceExpansion.ts:378 markdown.slice(0,1800) 进提示 → :415/:424 nextMarkdown 整体替换 content.markdown → authoring.ts:288 reVerified.length < gateViolations.length 即采纳 → recipeGateway.createOrStage 持久化为 pending 候选",
+  "probe": "文件：AlembicAgent/tmp/review-probes/U16-F3/markdownTruncation.probe.test.ts；命令：cd AlembicAgent && npx vitest run --config tmp/review-probes/vitest.probe.config.mts --maxWorkers=1 U16-F3（加 --silent=false --reporter=verbose 看输出）。结果：3/3 通过（断言的是错误行为）。unit-1 CONTENT_CONTRAST_MISSING：originalLen 3883 → repairedLen 1875，tailKept=false；unit-2 仅 DO_CLAUSE_NON_IMPERATIVE 但模型回显 markdown：同样 3883→1875；e2e handleKnowledge('submit')：日志 'style repair sub-call fixed … violations 2→0'，ok=true，持久化 markdown 3954→1875，tailKept=false，doClause 被改为 'Use import type for type-only imports'。",
+  "adjustedSeverity": "high",
+  "fixGuidance": "在 repairStyleViolations 内部修复，不改导出签名：①按违规码限定可采纳字段（DO_CLAUSE_* 只收 doClause/dontClause；CONTENT_CONTRAST_MISSING 只收 markdown；STAGE3_TITLE_TOO_GENERIC 只收 title；GRAPH_REF_INVALID 收 markdown/doClause/dontClause；STAGE3_MARKDOWN_TOO_SHORT 收 markdown），越界字段丢弃并 warn；②markdown 修复对 CONTENT_CONTRAST_MISSING 改为「只返回要追加的对比块」由程序拼到原文末尾；对需要改写正文的 GRAPH_REF_INVALID，原文超过 1800 字符时要求返回值以展示前缀为界并由程序拼回未展示尾部，或返回值长度明显短于原文/不含原文未展示尾部时丢弃该字段并记 warn；③authoring.ts:288 的采纳条件可额外拒绝正文显著缩短的修复产物；④补 >1800 字符正文的回归测试（可直接参考本探针）。",
+  "behaviorChange": "visible",
+  "contractRisk": "导出签名与公开面不变（repairStyleViolations/isStyleRepairable 签名不动）。宿主可见变化：经风格修复子调用的候选将保留完整 content.markdown，越界字段改写被丢弃；修复产物不合格时回落到既有 styleAdvisories 软降级路径。不涉及 Core 或宿主仓库改动，不依赖待决事项①–⑥。",
+  "_meta": {
+    "findingId": "U16-F3",
+    "file": "src/tools/runtime/handlers/submitEvidenceExpansion.ts",
+    "line": 378,
+    "category": "correctness",
+    "scope": "module"
+  }
+}

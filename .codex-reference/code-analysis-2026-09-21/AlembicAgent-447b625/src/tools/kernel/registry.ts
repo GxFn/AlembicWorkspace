@@ -1,0 +1,339 @@
+/**
+ * Tool registry + handler execution contract — tool/action specs, the parsed
+ * tool call, the handler-facing result and DI context, the capability model,
+ * and the lightweight DI service interfaces. Canonical home (formerly
+ * src/tools/v2/types.ts); the registry DATA (TOOL_REGISTRY) stays in its
+ * implementation module.
+ */
+
+import type { ToolAvailabilitySnapshot } from './availability.js';
+import type { ToolRuntimeCallContext } from './context.js';
+import type { ToolDecisionResultStatus } from './decision.js';
+import type { KnowledgeManagementPort, KnowledgeReadPort } from './knowledge.js';
+import type { ToolActionAllowlist } from './toolSchema.js';
+
+/** JSON Schema 类型简化定义，避免外部依赖 */
+export type JSONSchema4 = Record<string, unknown>;
+
+/* ------------------------------------------------------------------ */
+/*  Tool Spec & Registry                                               */
+/* ------------------------------------------------------------------ */
+
+/** 单个 action 的完整定义 */
+export interface ToolAction {
+  /** 一行描述 — 用于轻量 schema（首轮发给 LLM） */
+  summary: string;
+  /** 完整描述 — meta.tools 展开时返回 */
+  description: string;
+  /** 参数 JSON Schema */
+  params: JSONSchema4;
+  /** 实际执行函数 */
+  handler: ActionHandler;
+  /** 缓存策略: none=不缓存, session=会话级, delta=文件hash增量 */
+  cache?: 'none' | 'session' | 'delta';
+  /** 并发模式: parallel=并行, single=同工具互斥, exclusive=全局独占 */
+  concurrency?: 'parallel' | 'single' | 'exclusive';
+  /** 风险等级 */
+  risk?: 'read-only' | 'write' | 'side-effect';
+  /** 输出 token 上限（超出由 compressor 截断） */
+  maxOutputTokens?: number;
+}
+
+/** 一个工具的完整规格（包含多个 action） */
+export interface ToolSpec {
+  name: string;
+  description: string;
+  actions: Record<string, ToolAction>;
+}
+
+/** 工具注册表类型 */
+export type ToolRegistry = Record<string, ToolSpec>;
+
+/* ------------------------------------------------------------------ */
+/*  Tool Call & Result                                                 */
+/* ------------------------------------------------------------------ */
+
+/** LLM 发出的工具调用（router 解析后） */
+export interface ParsedToolCall {
+  tool: string;
+  action: string;
+  params: Record<string, unknown>;
+}
+
+/** 结果元信息 — 对 LLM 不可见，供 ContextWindow 消费 */
+export interface ToolResultMeta {
+  /** 路由准入/取消层的明确终态事实；普通业务 handler 可不提供，由 adapter 按 ok 归一化。 */
+  resultStatus?: ToolDecisionResultStatus;
+  cached: boolean;
+  compression?: { parser: string; ratio: number };
+  tokensEstimate: number;
+  durationMs: number;
+  /**
+   * The handler produced a degraded / partial result rather than a full one — e.g.
+   * a timeout-killed command's partial output. The adapter surfaces this on the
+   * per-call envelope diagnostics so the ordinary-output diagnosticSummary is honest.
+   */
+  degraded?: boolean;
+  /**
+   * The handler fell back to a secondary path to produce this result — e.g. a regex
+   * scan after the primary ripgrep search failed. Surfaced like {@link degraded}.
+   */
+  fallbackUsed?: boolean;
+  /** Optional warning diagnostics lifted by host adapters. */
+  diagnosticWarnings?: ToolDiagnosticWarning[];
+}
+
+/** 工具返回值统一结构 */
+export interface ToolResult {
+  ok: boolean;
+  data: unknown;
+  error?: string;
+  _meta?: ToolResultMeta;
+}
+
+/* ------------------------------------------------------------------ */
+/*  Handler Context (DI)                                               */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Handler 执行上下文 — 通过 DI 注入外部依赖。
+ *
+ * 设计约束:
+ * - 各字段为可选（不是所有 handler 都需要全部依赖），由 ToolContextFactory 在调用前按需组装
+ * - 知识读写端口定义在 kernel 叶子合同中，由宿主绑定真实服务；
+ *   尚未迁移的 projectGraph/searchEngine 等保留 unknown，由 handler 检查最小能力，
+ *   不让 kernel 反向依赖 handler 或具体宿主模块
+ * - 轻量级工具组件 (deltaCache/searchCache 等) 通过 DI 接口 (*Like) 定义最小契约
+ */
+export interface ToolContext {
+  /** 宿主当前接线事实；缺省是旧宿主未声明，不代表 actor 获得任何额外权限。 */
+  toolAvailability?: ToolAvailabilitySnapshot;
+  /** 项目根目录绝对路径 */
+  projectRoot: string;
+
+  // ── 重量级 DI 服务 (duck-typed, 真实接口见各 handler) ──
+
+  /** AST 图谱 — graph handler 内部 cast 为 ProjectGraphLike */
+  projectGraph?: unknown;
+
+  /** 代码实体图谱 — graph handler 内部 cast 为 CodeEntityGraphLike */
+  codeEntityGraph?: unknown;
+
+  /** 知识搜索引擎 — knowledge 查询先检查运行时 search 能力。 */
+  searchEngine?: unknown;
+
+  /** 知识提交网关 — knowledge handler 内部 cast 为 RecipeGatewayLike */
+  recipeGateway?: unknown;
+
+  /** 显式知识读取端口；提供后即不再回落 knowledgeRepo。 */
+  knowledgeRead?: KnowledgeReadPort;
+
+  /** 显式知识管理端口；缺少具体方法必须报告不可用，不回落原始仓储。 */
+  knowledgeManagement?: KnowledgeManagementPort;
+
+  /** 旧宿主兼容入口；仅对应的显式端口未提供时使用，不能冒充 Core 管理服务。 */
+  knowledgeRepo?: unknown;
+
+  /** staging 复核通道 — knowledge.manage(review) cast 为 StagingManagerLike（recordReview）。 */
+  stagingManager?: unknown;
+
+  /** 进化决策网关 — knowledge.manage(evolve/deprecate/skip_evolution) 的唯一写入口 */
+  proposalGateway?: unknown;
+
+  /** AST 分析器 — code handler 内部 cast 为 AstAnalyzerLike */
+  astAnalyzer?: unknown;
+
+  /** 安全策略 — terminal handler 可选引用 */
+  safetyPolicy?: unknown;
+
+  /** Seatbelt 沙箱执行器 — terminal handler 通过 DI 注入，未注入时降级为 plain exec */
+  sandboxExecutor?: unknown;
+
+  /** Optional audit sink. Mirrors the host AuditLogger.log(entry) duck type. */
+  auditSink?: ToolAuditSinkLike;
+
+  /** Optional positive command allowlist for read-mostly terminal capabilities. */
+  commandAllowlist?: TerminalCommandAllowlist;
+
+  // ── 轻量级工具组件 (通过 DI 接口约束) ──
+
+  /** 文件读取增量缓存 */
+  deltaCache?: DeltaCacheLike;
+
+  /** 搜索结果缓存 */
+  searchCache?: SearchCacheLike;
+
+  /** 会话记忆存储 */
+  sessionStore?: SessionStoreLike;
+
+  /** 终端输出压缩器 */
+  compressor?: OutputCompressorLike;
+
+  // ── 运行时参数 ──
+
+  /** 本次调用 token 预算 (影响输出截断) */
+  tokenBudget: number;
+
+  /** 取消信号 */
+  abortSignal?: AbortSignal;
+
+  /** 工具注册表引用 (meta.tools 自省需要，由 router 自动注入) */
+  toolRegistry?: ToolRegistry;
+
+  /** Agent 记忆协调器 — memory 工具的 note_finding action 桥接到 ActiveContext.#scratchpad */
+  memoryCoordinator?: MemoryCoordinatorLike;
+
+  /** Runtime metadata from AgentRuntime, used by write tools to inject system-owned fields. */
+  runtime?: ToolRuntimeCallContext;
+}
+
+export interface ToolDiagnosticWarning {
+  code: string;
+  message: string;
+  stage?: string;
+  tool?: string;
+}
+
+export interface ToolAuditEntry {
+  requestId?: string;
+  actor: string;
+  action: string;
+  resource: string;
+  result: 'success' | 'failure';
+  error?: string;
+  duration: number;
+  data: { commandHash: string };
+  context: Record<string, unknown>;
+}
+
+export interface ToolAuditSinkLike {
+  log(entry: ToolAuditEntry): void | Promise<void>;
+}
+
+/** action handler 函数签名 */
+export type ActionHandler = (
+  params: Record<string, unknown>,
+  ctx: ToolContext
+) => Promise<ToolResult>;
+
+/* ------------------------------------------------------------------ */
+/*  Capability                                                         */
+/* ------------------------------------------------------------------ */
+
+/** Capability 定义 — tool → 允许的 action 列表 */
+export interface CapabilityDef {
+  name: string;
+  description: string;
+  promptFragment?: string;
+  allowedTools: ToolActionAllowlist;
+  commandAllowlist?: TerminalCommandAllowlist;
+}
+
+export interface TerminalCommandAllowlist {
+  bins: readonly string[];
+  intent?: {
+    network?: 'none';
+    filesystem?: 'read-only';
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/*  DI 接口 (Lightweight)                                              */
+/* ------------------------------------------------------------------ */
+
+/** MemoryCoordinator 最小接口 — memory 工具通过此接口桥接 Agent 记忆系统 */
+export interface MemoryNoteFindingResult {
+  recorded: boolean;
+  target: 'activeContext' | 'missing-active-context' | 'error';
+  importance: number;
+  message: string;
+  scratchpadSize?: number;
+  scopeId?: string;
+}
+
+export interface MemoryCoordinatorLike {
+  noteFinding(
+    finding: string,
+    evidence: string,
+    importance: number,
+    round: number,
+    scopeId?: string,
+    evidenceRefs?: string[]
+  ): MemoryNoteFindingResult | string;
+
+  /** 检索前序维度的代码证据 — get_previous_evidence 桥接 */
+  searchEvidence?(
+    query: string,
+    dimId?: string
+  ): Array<{
+    filePath: string;
+    evidence: { dimId?: string; importance?: number; finding: string };
+  }>;
+}
+
+/** DeltaCache 最小接口 */
+export interface DeltaCacheLike {
+  get(path: string): { hash: string; content: string } | undefined;
+  set(path: string, hash: string, content: string): void;
+  check(
+    path: string,
+    currentContent: string
+  ): { mode: 'unchanged' | 'delta' | 'full'; content: string; lineCount: number };
+}
+
+/** SearchCache 最小接口 */
+export interface SearchCacheLike {
+  get(key: string): unknown | undefined;
+  set(key: string, value: unknown): void;
+}
+
+/** SessionStore 最小接口 */
+export interface SessionStoreLike {
+  save(key: string, content: string, meta?: Record<string, unknown>): void;
+  recall(
+    query?: string,
+    opts?: { tags?: string[]; limit?: number }
+  ): Array<{
+    key: string;
+    content: string;
+    meta?: Record<string, unknown>;
+  }>;
+}
+
+/** OutputCompressor 最小接口 */
+export interface OutputCompressorLike {
+  compress(raw: string, opts: CompressOpts): string | Promise<string>;
+}
+
+export interface CompressOpts {
+  command?: string;
+  tokenBudget?: number;
+}
+
+/* ------------------------------------------------------------------ */
+/*  Helpers                                                            */
+/* ------------------------------------------------------------------ */
+
+/** 快速构建成功结果 */
+export function ok(data: unknown, meta?: Partial<ToolResultMeta>): ToolResult {
+  return {
+    ok: true,
+    data,
+    _meta: {
+      cached: false,
+      tokensEstimate: 0,
+      durationMs: 0,
+      ...meta,
+    },
+  };
+}
+
+/** 快速构建失败结果 */
+export function fail(error: string): ToolResult {
+  return { ok: false, data: null, error };
+}
+
+/** 简易 token 估算（1 token ≈ 4 chars） */
+export function estimateTokens(text: string): number {
+  return Math.ceil(text.length / 4);
+}

@@ -1,0 +1,26 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { registerHooks } from 'node:module';
+// Node 24 local review loader: production .js imports resolve to the corresponding .ts sources.
+registerHooks({resolve(specifier,context,next){try{return next(specifier,context)}catch(error){if(specifier.endsWith('.js')&&(specifier.startsWith('.')||specifier.startsWith('/')))return next(specifier.slice(0,-3)+'.ts',context);throw error}}});
+const source = rel => pathToFileURL(path.resolve(process.cwd(),rel)).href;
+const { knowledgeReadPortFromService } = await import(source('src/service/recipe-context/adapters/knowledgeReadPort.ts'));
+let received;
+const inputFilter={moduleName:'payments',tags:['safe','reviewed']};
+const port=knowledgeReadPortFromService({get:async()=>{throw Error('unused')},list:async(filters,pagination)=>{received=filters;return {data:[],pagination}}});
+await port.listRecipes(inputFilter,{page:1,pageSize:10});
+console.log(JSON.stringify({probe:'list-filters',input:inputFilter,received}));
+const { makeSourceRefsHandler } = await import(source('src/service/recipe-context/handlers/sourceRefs.ts'));
+const row={recipeId:'r1',sourcePath:'src/main.ts:3-9',status:'active'};
+const handler=makeSourceRefsHandler({read:{},sourceRefs:{findBySourcePath:()=>[row]}});
+const result=await handler({kind:'source-refs',payload:{sourcePath:'src/main.ts'}});
+console.log(JSON.stringify({probe:'source-ref-ranges',repositoryRows:[row],returnedRefs:result.data.refs,errors:result.errors}));
+const {createFsSourceRefResolver}=await import(source('src/service/knowledge/FsSourceRefResolver.ts'));
+const temp=fs.mkdtempSync(path.join(os.tmpdir(),'alembiccore-ref-review-'));
+try {
+ const root=path.join(temp,'project'), outside=path.join(temp,'outside.txt'); fs.mkdirSync(root); fs.writeFileSync(outside,'outside project evidence\n'); fs.symlinkSync(outside,path.join(root,'linked.ts'));
+ const result=createFsSourceRefResolver()({projectRoot:root,sourcePath:'linked.ts',startLine:1,endLine:1,sourceRef:'linked.ts:1',itemIndex:0,title:'symlink evidence'});
+ console.log(JSON.stringify({probe:'source-ref-symlink',accepted:'evidence' in result,externalBytes:'evidence' in result?result.evidence.rangeText:null,symlinkEscapesRoot:path.relative(fs.realpathSync(root),fs.realpathSync(path.join(root,'linked.ts'))).startsWith('..')}));
+} finally { fs.rmSync(temp,{recursive:true,force:true}); }

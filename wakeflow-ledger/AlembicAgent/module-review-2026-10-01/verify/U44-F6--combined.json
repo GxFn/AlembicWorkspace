@@ -1,0 +1,11 @@
+{
+  "verdict": "confirmed",
+  "reasoning": "当前代码 L170-237 的七种拒绝分类（semantic-repair-limit、source-drift、reviewer-not-independent、authored-evidence-missing、review-output-invalid、review-citation-invalid、review-rubric-incomplete）都只经 #reject 生成 reasonCode，整个文件不引入 Logger、不接收诊断回调；parseReview L332 是无绑定的 `catch {}`，JSON.parse 的错误原因被丢弃。#reject 固定 axes=[]、citedLines=[]，raw、缺失或越界的轴名、越界引用都不会进入 decision。探针 7/7 通过：每个分类的 reasonCode 都符合预期，Core Logger 的 info/warn/error/debug 和 console 都没有被调用，decision 中也没有原始输出标记和越界引用。宿主的 AgentService.run 不记录 reply 文本，宿主 persistStrictProposal 和 recordStrictRejectedTerminal 也不写日志。更关键的是，所有 #reject 路径的 axes 都为空，传给 Core createStrictG2ReceiptV1 后，normalizeStrictG2Rows 必然抛出泛化的 STRICT_G2_AXIS_SET_INVALID，reasonCode 随之丢失（与 F2 叠加）。因此线上任何一种拒绝都只会留下一个无法定位的通用错误。上一轮台账 R07 没有把“拒绝不记日志”登记为有意决定；decisionHash 只要求 decision 本身不含原始输出，并不排斥旁路日志。可反驳的地方只有一点：无绑定 catch 在仓内 27 个文件中普遍存在，这部分单独看只是 low 级的仓库规则问题。但可观测性缺失的核心结论成立，medium 合适。",
+  "reachable": "yes",
+  "realCallChain": "Alembic/lib/recipe-pipeline/generate/strict/StrictPrivateCorpusRuntime.ts persistStrictProposal (L719 reviewer.review) <- createStrictIndependentReviewer (L1203, chat = agentService.run profile plan-selection, 不记录 reply) -> IndependentValueReviewer.review L170 -> 前置检查 L176-195 或 chat 后的 parseReview（L276-335，L332 catch {}）/ verifyReviewCitations / 轴完整性 L211-218 -> #reject(axes=[]) -> 宿主 createStrictG2FromIndependentReview -> Core createStrictG2ReceiptV1 -> normalizeStrictG2Rows 抛出 STRICT_G2_AXIS_SET_INVALID（拒绝分类与原始输出均无痕迹）",
+  "probe": "tmp/review-probes/U44-F6/reject-observability.probe.test.ts：对七种拒绝分类各构造一个输入，并 spy Core Logger 与 console。结果 7 passed：reasonCode 正确，axes/citedLines 为空，decision 序列化后没有 SECRET_RAW_MARKER，也没有 'handler.ts:99'，任何日志方法都没有被调用。",
+  "adjustedSeverity": "medium",
+  "fixGuidance": "在模块内用 Core Logger（参照 gateEvaluators.ts 的 lazy logger 写法）。每次 #reject 时记录：拒绝分类、admissionReceiptId、repairAttempt；在 chat 之后的分支额外记录 raw 的 sha256 和长度（不记全文）、parse 失败原因（L332 改为 catch (err: unknown) 并保留 err.message）、缺失或越界的轴名，以及越界引用列表。不要把这些信息放进 decision，以免改变 decisionHash。用内部日志不改变公开面；如果改为新增 options.onDiagnostic，就属于 public-api 变更。宿主空 axes 触发 STRICT_G2_AXIS_SET_INVALID、导致 reasonCode 丢失的问题归 F2 处理（跨仓）。",
+  "behaviorChange": "internal",
+  "contractRisk": "仅新增日志时，decision 结构、decisionHash 和公开签名都不变。不要把诊断字段并入 IndependentReviewDecisionV1，否则会改变冻结的公开类型和历史哈希；新增可选回调属于 public-api 变更，需要单独决定。"
+}

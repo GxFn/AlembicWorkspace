@@ -1,0 +1,60 @@
+{
+  "verdicts": [
+    {
+      "findingId": "U39-F6",
+      "verdict": "confirmed",
+      "reasoning": "rg 复核：buildStaticMemoryPrompt、buildMemoryPrompt、extractFromConversation、completeDimension、completeSession、searchEvidenceWithDiagnostics、getPersistentMemory、getConversationLog、onConversationUpdated、checkpoint/restore、configure、getTotalBudget/getBudgetAllocation/getMessageBudget、dispose 在 src（除本文件）和 ../Alembic/lib、bin 中都没有调用方。getCachedResult/cacheToolResult 与 kernel 的 ToolResultCacheProvider 形状一致，但没有任何地方把 coordinator 当作 cache 注入。生产中只用到 createDimensionScope（宿主 DimensionRuntimeBuilder.ts:213 与 SystemRunContextFactory）、allocateBudget、buildDynamicMemoryPrompt、recordObservation、noteFinding、searchEvidence 和 getActiveContext。宿主每个维度都创建 scope，但从不 completeDimension 或 dispose，所以会话期间 #activeContexts 会一直增长，直到会话结束。DECISION_PATTERNS 里的 /approved|confirmed|decided/i 确实没有锚定，但 extractFromConversation 没有生产调用方。scope 只活到会话结束，不是常驻泄漏，所以严重度保持 low。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "依赖决定②（公开面收窄）：MemoryCoordinator 是公开导出的类，删除方法属于 public-api 变更，决定前不删。决定前可以做的、不改公开面的部分有两项：一是在 Agent 内新增只释放、不蒸馏的 scope 释放方法；二是由宿主在维度结束时调用它，这一步是 cross-repo 改动，需要授权。",
+      "behaviorChange": "public-api"
+    },
+    {
+      "findingId": "U39-F7",
+      "verdict": "confirmed",
+      "reasoning": "复核当前代码：getCachedResult（`catch { return null; }`）、cacheToolResult、onConversationUpdated、dispose 四处 catch 完全静默；buildDynamicMemoryPrompt、recordObservation、noteFinding（日志和回执 message 两处）、completeDimension、completeSession、checkpoint、restore 都用 `(err as Error).message`。同一文件中 searchEvidenceWithDiagnostics 和 #recordMemoryWriteFailure 已经用 instanceof 守卫，写法不一致。noteFinding 在生产中经 note_finding handler 调用，宿主端口抛出非 Error 值时，回执里会出现 'undefined'。静默的几处目前大多没有生产调用方，影响有限。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "把各处 `(err as Error).message` 统一改为 `err instanceof Error ? err.message : String(err)`；在四处静默 catch 中补 `this.#log('warn'|'debug', ...)` 并带上操作名。只改异常路径的日志，正常路径行为不变。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U39-F8",
+      "verdict": "confirmed",
+      "reasoning": "逐条与代码核对。L261 声称静态装配包含 ConversationLog，但 #assembleStaticPrompt 只读 session 和 persistent，conversationLog 的份额只计入 staticBudget，未用部分成为 surplus。completeSession 注释写“触发 Consolidator”，实际只返回 {consolidated:0}。头注释写 Single Coordinator / Extract-Update，但 insightAnalyst.ts:473 直接调用 readPersistentMemorySection 读取 persistent。recordObservation 注释写“合并 WM.observe + TRC.set”，实际只写缓存。searchEvidence 注释仍带 V2 标签。这些都是注释与代码不符。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "只改注释，按现状描述：静态装配只含 persistent 和 session，conversationLog 份额作为余量转给工作记忆；completeSession 只清空当前 scope；recordObservation 只写 SessionStore 缓存；删去 Single Coordinator / Extract-Update 的宣称和 V2 标签。不要为了让旧注释成立去补能力（WM06-O1）。",
+      "behaviorChange": "none"
+    },
+    {
+      "findingId": "U39-F9",
+      "verdict": "confirmed",
+      "reasoning": "DimensionFlushManifest 和 extractHighPriorityFindings 只在本文件和 index.ts 中出现，src、test、宿主 lib 都没有引用；extractHighPriorityFindings 在公开签名清单中（L454、L1734）。completeDimension 不使用该清单，头注释描述的流程并不存在。投影只映射 finding/evidence/importance，丢掉了 DistilledContext 中声明的 evidenceRefs。当前没有消费者，属于死代码加契约漂移。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "依赖决定②（公开面收窄）：如果收窄公开面，就删除 DimensionFlushManifest 和 extractHighPriorityFindings（public-api 变更），并把头注释改为“distill() 返回形状”。如果暂时保留，就修正头注释，并让投影带上 evidenceRefs（需要给 SessionStore.Finding 加可选字段，属于向后兼容的类型扩展）。",
+      "behaviorChange": "public-api"
+    },
+    {
+      "findingId": "U39-F10",
+      "verdict": "confirmed",
+      "reasoning": "复核 MemoryEmbeddingStore.ts:116-121：has 和 getMissingIds 只检查 #cache.has(id)。而 get(id, content) 在 contentHash 不匹配时返回 null。仓内的 MemoryRetriever 回填路径用的是 get(id, content)，宿主也没有调用 getMissingIds，所以当前不会触发问题；但 MemoryEmbeddingStore 是公开导出，两组方法语义不一致，下一个调用方容易误用。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "最小改法：在 has/getMissingIds 的 JSDoc 写明“只判断 id 是否存在，不代表向量与当前正文一致”，不改行为。如果要增加可选的 content 参数，属于向后兼容的公开签名扩展，应随决定②一起处理。",
+      "behaviorChange": "none"
+    },
+    {
+      "findingId": "U39-F11",
+      "verdict": "confirmed",
+      "reasoning": "readMemoryValue → runOperation 返回 {status:'error', error}，readPersistentMemorySection 在 status 不是 ok 时只报 reason:'section-unavailable'，没有保留 error，日志里看不出错误类别。对比 #assembleStaticPrompt 的 session 分支会记录 err.name，两处不一致。生产中 insightAnalyst.ts:473 每个维度都走这条路径。allocateMemoryBudget 在 NaN 时回退到 DEFAULT_MEMORY_BUDGET，这个回退确实没有诊断，但只在 configure 传入非有限数时触发，当前没有生产调用方，影响很小。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "status 为 error 时，把 reason 写成 `section-unavailable:${result.error instanceof Error ? result.error.name : 'unknown'}`，只带类别，不带消息，仍满足 reportMemoryRead 的隐私约束。allocateMemoryBudget 是纯函数，回退诊断可以选做：在其中打一条 Logger.debug，或由调用方检测后再报。只增加诊断，不改返回值。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U39-F12",
+      "verdict": "confirmed",
+      "reasoning": "复核 test 目录：get_previous_evidence 只在 tool-availability.test.ts:663 检查 action 是否存在，没有 handler 用例。handler（memory.ts:230-238）调用的是 searchEvidence 而不是 searchEvidenceWithDiagnostics，降级诊断到 handler 层就丢了，确实没有测试守护。allocateBudget 在生产中由 AgentStageFactoryRegistry.ts:183 以 'producer' 调用，并会清空 #promptBudgets，并行 scope 场景也没有用例。embedding 测试只覆盖了 profile-one 和 profile-two 之间的切换。这条发现依赖同单元的 F1/F3/F4/F5，那几条的真实性不在本批次核实范围内，所以用例应以那几条核实后的结论为准。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "随 F1/F3/F4/F5 的修复一起补 RED 用例，不单独新增只为锁定现状的测试：(1) 并行 scope 下 allocateBudget('producer') 对其它 scope 动态预算的影响；(2) 多 scope 并存且不传 scopeId 时调用 noteFinding 的行为；(3) handler 层在没有 SessionStore 或检索抛错时的 get_previous_evidence 结果，断言能看到降级；(4) 不带 profile 的 store 与带 profile 的文件之间的互操作。只增加测试。",
+      "behaviorChange": "none"
+    }
+  ]
+}

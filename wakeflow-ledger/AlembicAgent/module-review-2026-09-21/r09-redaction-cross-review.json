@@ -1,0 +1,105 @@
+{
+  "reviewType": "independent R09 redaction cross review",
+  "status": "resolved-see-final-review",
+  "file": "src/agent/utils/Redaction.ts",
+  "sha256AtReport": "a8b8a47c81d41f251c8c1444dc1d6b598c42c4f53d11528dbfdac23539bd5159",
+  "scope": "Only existing known-key/value and encoded-carrier behavior requested by root; all samples synthetic, no new scanner categories or historical ledger edits.",
+  "findings": [
+    {
+      "id": "REDACT-CROSS-01",
+      "severity": "P2",
+      "location": "quoted assignment processing before JSON literal decoding",
+      "title": "Encoded single-quoted escape sequences leak the remaining value",
+      "observed": "A password assignment containing escaped single quotes masks correctly raw, but after JSON.stringify in an object, array, or second encoded layer, outer raw quoted matching closes at the wrong escape layer and exposes the synthetic tail.",
+      "tests": [
+        "redacts escaped single-quoted values under JSON object carrier",
+        "redacts escaped single-quoted values under JSON array carrier",
+        "redacts escaped single-quoted values under twice encoded object"
+      ],
+      "repair": "Process/guard each JSON literal at its correct decoded level before applying raw assignment rules. Preserve encoding and unchanged literal bytes; do not let raw outer regex reinterpret escaped quotes inside carriers.",
+      "status": "resolved",
+      "verification": "Same13cross probes pass in redaction-final-cross.log; see final source hash and scoped conclusions."
+    },
+    {
+      "id": "REDACT-CROSS-02",
+      "severity": "P2",
+      "location": "Bearer whitespace regex",
+      "title": "Known multiline Bearer values are no longer masked",
+      "observed": "Authorization: Bearer followed by CRLF and a synthetic token leaks the token. Previous rule used whitespace including line separators; new horizontal-only separator loses this case.",
+      "test": "continues to mask multiline Bearer text while preserving the original line separator",
+      "repair": "Preserve supported whitespace/newline prefix while masking the credential; restoring whitespace support need not collapse the line separator.",
+      "status": "resolved",
+      "verification": "Same13cross probes pass in redaction-final-cross.log; see final source hash and scoped conclusions."
+    },
+    {
+      "id": "REDACT-CROSS-03",
+      "severity": "P2",
+      "location": "JSON_FIELD sensitive-value replacement",
+      "title": "Quoted-key multiline scalar loses source line positions",
+      "observed": "Quoted password key with a multiline double-quoted scalar is matched by JSON_FIELD and replaced without retaining its embedded physical newline; following ordinary content shifts by one line. Raw multiline input need not itself be valid JSON (e.g. quoted YAML scalar).",
+      "test": "preserves multiline scalar line positions even when the key is quoted",
+      "repair": "Distinguish valid serialized JSON from raw quoted multiline text, or preserve its physical line separators as the quoted-assignment path already does. Do not shift downstream evidence source line coordinates.",
+      "status": "resolved",
+      "verification": "Same13cross probes pass in redaction-final-cross.log; see final source hash and scoped conclusions."
+    },
+    {
+      "id": "REDACT-CROSS-04",
+      "severity": "P2",
+      "location": "BARE_ASSIGNMENT value charset",
+      "title": "Excluding backslash exposes a supported bare password suffix",
+      "observed": "A synthetic bare password containing a backslash is only masked before the backslash, leaving the suffix visible; the old broad bare-value rule masked it.",
+      "test": "does not expose a bare supported password tail separated by a backslash",
+      "repair": "Do not treat a raw credential backslash as the end of its value. Keep JSON carrier escaping protected separately so broadening the bare raw value does not corrupt encoded quotes.",
+      "status": "resolved",
+      "verification": "Same13cross probes pass in redaction-final-cross.log; see final source hash and scoped conclusions."
+    },
+    {
+      "id": "REDACT-CROSS-05",
+      "severity": "P2",
+      "location": "UNTERMINATED_ASSIGNMENT trailing escape handling",
+      "title": "A value truncated immediately after an escape character is left unmasked",
+      "observed": "Known password opening quote + synthetic prefix + final lone backslash matches neither the terminated nor unterminated pattern, leaving the complete visible synthetic prefix.",
+      "test": "masks the visible prefix of a quoted value truncated after an escape character",
+      "repair": "Accept a trailing incomplete escape in the explicitly truncated-value branch and mask the visible value without inventing a closing quote or removing physical newlines.",
+      "status": "resolved",
+      "verification": "Same13cross probes pass in redaction-final-cross.log; see final source hash and scoped conclusions."
+    }
+  ],
+  "validation": [
+    {
+      "config": "tmp/agent-public-review-2026-09-26/redaction-probe.config.ts",
+      "log": "tmp/agent-public-review-2026-09-26/redaction-cross-original.log",
+      "result": "Original5probes allGREEN, including actual new production capture/persistence/freshness"
+    },
+    {
+      "config": "tmp/agent-public-review-2026-09-26/redaction-cross-probe.config.ts",
+      "log": "tmp/agent-public-review-2026-09-26/redaction-cross-initial.log",
+      "result": "Initial12cross probes:6RED/6PASS"
+    },
+    {
+      "config": "tmp/agent-public-review-2026-09-26/redaction-cross-probe.config.ts",
+      "log": "tmp/agent-public-review-2026-09-26/redaction-cross-escape-red.log",
+      "filter": "truncated after an escape|short-value",
+      "result": "Trailing-escape case RED;3strengthened short-value literal/idempotence controls PASS;9skipped"
+    }
+  ],
+  "crossProbeCounts": {
+    "distinct": 13,
+    "failed": 7,
+    "passed": 6
+  },
+  "passedControls": [
+    "Raw single-quoted escaped value masks completely and idempotently.",
+    "Short password, Bearer and Basic values are masked; explicit synthetic literals do not remain.",
+    "Unrelated JSON whitespace, escaping, metrics and paths remain byte-identical.",
+    "Normal multi-encoded array carrier remains valid JSON and hides its value.",
+    "Depth-bound output stays valid outer JSON, uses visible nested-value marker, and is idempotent."
+  ],
+  "boundaries": [
+    "No real credentials accessed or printed; all failures use literal SYNTHETIC/non-secret fixture values.",
+    "No src/test, ledger/history, neighboring repository writes, build or fullcheck.",
+    "Source/ledger freshness protection still depends on using the same redaction transformation and preserving line geometry; no automatic rewrite of historical append-only rows is claimed."
+  ],
+  "reviewerChanges": "Ignored probes/config/report only.",
+  "finalReview": "tmp/agent-public-review-2026-09-26/redaction-final-review.json"
+}

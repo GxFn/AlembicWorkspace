@@ -1,0 +1,44 @@
+{
+  "verdicts": [
+    {
+      "findingId": "U35-F6",
+      "verdict": "confirmed",
+      "reasoning": "normalizeToolSummary（l4MemoryPackage.ts:291-312）依次放入 distilled.toolCallSummary（ActiveContext.distill，memory/ActiveContext.ts:673-676，覆盖已压缩和滑动窗口内全部观察）、evidence.explorationLog，最后为 input.toolCalls 每项追加 safeJson(body,220)，再 slice(-12)。AgentRuntime.ts:830-843 的 l4MemoryPackageProvider 同时传 activeContext=ctx.trace 和 toolCalls=ctx.toolCalls，两者描述同一批调用。只要 toolCalls 不少于 12 条，蒸馏摘要和 explorationLog 必然全部被截掉，保留的是最近调用的原始 body 前缀，和文件头“摘要结构化记忆包而非原始 transcript”的意图相反。影响限于 L4 摘要输入质量，没有错误持久化，严重度维持 low。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "在 normalizeToolSummary 内按来源分别设上限：有 distilled.toolCallSummary 时，toolCalls 只追加失败回执（!observation.ok），成功回执不再追加原始 body；或者按固定配额组合，例如蒸馏摘要 8 条、失败回执 4 条。补一条单测：传入 20 个成功 toolCalls 和非空 toolCallSummary 时，输出仍包含蒸馏摘要。函数签名和导出不变。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U35-F7",
+      "verdict": "confirmed",
+      "reasoning": "readDistilled（l4MemoryPackage.ts:165-174）用不带绑定的 catch {} 吞掉 distill() 异常并返回 {}，没有任何诊断，违反“catch (err: unknown) + 类型守卫”和“降级必须留下诊断”两条仓库规则。当前 ActiveContext.distill 本身不抛错（只读取私有字段、getStats、getPlan），实际触发概率低；但 activeContext 是鸭子类型输入，其他实现可能抛错，届时 L4 包会静默变空。同文件 safeJson（约 L151-155）也有同样形态的 catch {}，可以一并处理。按小的仓库规则违规定为 low。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "改为 catch (err: unknown)，并让降级原因进入包内：readDistilled 返回 {distilled, error}，构建包时把 `distill_failed:${err instanceof Error ? err.message : String(err)}` 合并进 failureState，让摘要和校验都能看到。ContextWindow.compactL4 已有 logger，可在发现该项时打 warn。safeJson 的 catch 至少改为 catch (_err: unknown)，回退到 String(value) 时可以不记日志。导出签名不变。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U35-F8",
+      "verdict": "confirmed",
+      "reasoning": "NudgeGenerator.ts:115-121 在 PRODUCE 阶段要求“直接输出总结 JSON”，而同文件的 producer 和 scan SUMMARIZE 文本（L197-213）都要求 Markdown 生产总结。生产中进入 PRODUCE 的只有 STRATEGY_PRODUCER（PipelineStrategy.ts:1267-1268；pipelineType 为 producer 或 scan）。这段文本沿用自 bootstrap 的 dimensionDigest JSON 契约。另一点：ExplorationTracker.onTextResponse 在 PRODUCE 阶段只有 !hasRemainingProducerSubmits 且 isProducerCompletionText 时才接受完成文本；而 nudge 的“没有新的非重复候选也可以停止”分支，在提交目标未满时会被 tracker 驳回并要求继续提交。两边指令互相冲突。isProducerCompletionText 的正则能匹配部分 JSON 字段（totalSubmitted、unsubmittedFindings），所以输出 JSON 不一定会卡住，但格式契约确实漂移。nudge 一次性且只在第 10 轮以后触发，影响有限，定为 low。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "按 state.pipelineType 生成 convergence 文本：producer 和 scan 改为“停止读取/搜索，直接输出生产总结（Markdown，说明已提交数量和未提交原因）”；只有 bootstrap 保留 dimensionDigest JSON。同时把“没有新的非重复候选”的停止条件和 tracker 的完成判定对齐，例如说明在目标数未满时需要在总结中写明未提交原因或阻塞项，确保能命中 isProducerCompletionText 的 hasNoRemaining 条件。只改文本，签名不变；补一条 producer PRODUCE 收敛 nudge 的文本断言测试。",
+      "behaviorChange": "visible"
+    },
+    {
+      "findingId": "U35-F9",
+      "verdict": "confirmed",
+      "reasoning": "生产调用方只传 'analyst' 或 'producer'：SystemRunContextFactory 默认 analyst，ScanAgentRun 用 analyst，PipelineStrategy.ts:1267-1268 用 producer 或 analyst，宿主 DimensionRuntimeBuilder.ts:273 用 analyst。stageBuilders 显式设置的 pipelineType 只有 'scan'。因此 createGenerateStrategy 和 pipelineType='bootstrap' 在生产中不可达，只有测试或公开 API 使用者能走到。潜在缺陷属实：L112 和 L139 在调用 #emitNudge 之前就把一次性标志置为 true，而 #emitNudge（L255-274）在 bootstrap 管线下可能因预算、TTL 或 PRODUCE 规则返回 null，且没有日志，这条 nudge 就会永久丢失。死代码加潜在静默丢弃，定为 low。删除相关代码涉及冻结公开面（createGenerateStrategy、NudgeGenerator、PipelineType），属于 public-api 范围。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "本地可做的修复：只在 #emitNudge 返回非 null 后才设置 #convergenceNudged 和 #budgetWarningInjected，并在限流丢弃时留下 'bootstrap nudge suppressed (budget|ttl|produce)' 诊断（返回值带原因，或由 ExplorationTracker 打日志）。这项修复不改签名。是否删除 createGenerateStrategy、'bootstrap' PipelineType 及其文本分支，取决于待定决定②“公开面收窄”和④“旧 insight 链与 strict 链收敛”，在这两项决定之前不要删除。",
+      "behaviorChange": "public-api"
+    },
+    {
+      "findingId": "U35-F10",
+      "verdict": "confirmed",
+      "reasoning": "当前 L14-15 仍写着“无状态（flags 从外部传入并返回更新）”，但类内有 4 个私有状态字段（L76-79）。上一轮台账 R06 对该文件的结论明确要求“Correct stale stateless comment”，并记录 force-exit 经当前 Tracker.getNudge 路径不可达、保留为兼容面，但注释至今未改。L8 仍把 force_exit 列为第一优先级，没有注明不可达。L86 和 L320 的 '@returns |null}' 是残缺 JSDoc。只涉及注释漂移，定为 low。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "只改注释：设计原则改为“每次运行一个实例，有状态（convergence 和 budget 一次性标志、bootstrap 限流计数），不可跨 tracker 复用”；force_exit 一行注明“经 ExplorationTracker.getNudge 不可达（终结阶段直接返回 null），保留为公开兼容面，见 R06 决定”；两处 @returns 改为完整类型描述，例如 @returns nudge 对象或 null。",
+      "behaviorChange": "none"
+    }
+  ]
+}

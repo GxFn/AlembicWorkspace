@@ -1,0 +1,298 @@
+{
+  "schemaVersion": 1,
+  "baseline": "6178e0bd53dee546a581f3ca9cb1e6430654d30c",
+  "scope": {
+    "readOnly": true,
+    "noProductEdits": true,
+    "noFormalTestEdits": true,
+    "noBuild": true,
+    "noCommit": true,
+    "noSpawn": true,
+    "noNeighborWrites": true
+  },
+  "outcome": "actionable-boundary-design",
+  "files": [
+    {
+      "path": "src/agent/runtime/AgentRuntime.ts",
+      "sha256": "71d52c8d6b2b6ecdd6dae508afa0d41c57dd5c488a77433357911af3afca78a1",
+      "reviewDepth": "selected event/presentation paths, public type contract, exact observer/PCV seams and tests"
+    },
+    {
+      "path": "src/agent/runtime/AgentRuntimeTypes.ts",
+      "sha256": "7fe53fd31c751fd8fc298326b5fe6b1313eb67462efd9f5e6683f298e5b84770",
+      "reviewDepth": "selected event/presentation paths, public type contract, exact observer/PCV seams and tests"
+    },
+    {
+      "path": "src/agent/runtime/PcvNodeEvidenceRecorder.ts",
+      "sha256": "f9d61685a4af402c87f220f1e50768f29003b4119463d3fded874b4426867009",
+      "reviewDepth": "selected event/presentation paths, public type contract, exact observer/PCV seams and tests"
+    },
+    {
+      "path": "src/agent/runtime/HookSystem.ts",
+      "sha256": "9f3201376ee749e6199577eaadc7987f55a62947f42b282fb708b56a65cab985",
+      "reviewDepth": "selected event/presentation paths, public type contract, exact observer/PCV seams and tests"
+    },
+    {
+      "path": "src/agent/utils/Redaction.ts",
+      "sha256": "53fc9ce70ef57b2b8f0e2d372503e3079969beaace18af2c813b8b789a3d206d",
+      "reviewDepth": "selected event/presentation paths, public type contract, exact observer/PCV seams and tests"
+    },
+    {
+      "path": "test/AgentRuntime.test.ts",
+      "sha256": "f12f129ec5c212a8e25251c79aa38879437ed83e09d061305a716a88a7d1bcd0",
+      "reviewDepth": "selected event/presentation paths, public type contract, exact observer/PCV seams and tests"
+    },
+    {
+      "path": "test/llm-input-layering.test.ts",
+      "sha256": "144349166d2d6f9753957277a7c042a38e68626f2fd578c8b37c65fba54af562",
+      "reviewDepth": "selected event/presentation paths, public type contract, exact observer/PCV seams and tests"
+    },
+    {
+      "path": "test/hook-system.test.ts",
+      "sha256": "6408fe3de25d7e8eaf2ac344709697a00298a9ea49f3960e7e2b1fccbf0c0059",
+      "reviewDepth": "selected event/presentation paths, public type contract, exact observer/PCV seams and tests"
+    },
+    {
+      "path": "test/helpers/developerRedaction.ts",
+      "sha256": "4d883a58b3f18546a9def60389559b8304a48cd30178d67b4610e2799ff84c8f",
+      "reviewDepth": "selected event/presentation paths, public type contract, exact observer/PCV seams and tests"
+    }
+  ],
+  "recommendation": {
+    "module": "src/agent/runtime/processEvents.ts (internal, root selected)",
+    "purpose": "Pure developer-visible presentation/event assembly, not an emitter, task loop, policy engine or host recorder.",
+    "publicSurface": "Do not export new helpers from runtime/index.ts or package facades; keep existing AgentProgressProcessEvent/ProgressEvent contracts in AgentRuntimeTypes.ts.",
+    "move": [
+      "createAgentProcessEvent(origin snapshot,input) pure assembly and its input/origin types; keep existing buildAgentProcessEvent(ctx,input) as a small Runtime bridge",
+      "buildLlmOutputCompletenessMetadata, formatLlmOutputSummary, normalizeFinishReason, isProviderOutputTruncated and private completeness types",
+      "buildSemanticNudgeProcessEvent, classifySemanticNudgeKind, formatSemanticNudgeTitle, formatSemanticNudgeSummary, isDeveloperVisibleReflectionNudge",
+      "formatDeveloperVisibleLlmInput, formatDeveloperVisibleMessage, formatFunctionCallsForDeveloperContent, formatToolCallForDeveloperContent",
+      "stringifyDeveloperData, sanitizeDeveloperData, isSecretLikeKey, isSafeNumericTokenMetric"
+    ],
+    "keepInRuntime": [
+      "buildAgentProcessEvent(ctx,input) small bridge resolves identity and captures createdAt before the existing PCV metadata projector; buildSemanticNudgeProcessEvent bridge supplies resolved nudge identity",
+      "#emitProgress and #emitProcessProgress (onProgress/EventBus ownership and ordering)",
+      "All recordPcv* mutation calls and lifecycle/budget/cancellation decisions",
+      "Four stderr writes, their MCP guard, and raw appendUserNudge calls; continue importing redactDeveloperText for terminal copies",
+      "isEvidenceGroundingToolCall, input validation/budget resolution, direct note-finding schemas, evidence ledger construction",
+      "describeLoopCall/formatLoopTrace/inferFunctionCallSource and related operational tracing unless a separate scoped contract is established"
+    ],
+    "minimumInput": {
+      "preferredContext": {
+        "createdAt": "string captured once in Runtime bridge at original event-construction point",
+        "iteration": "number",
+        "source": "string (current ctx.source value)",
+        "phase": "string|null using original nullish precedence",
+        "dimensionId": "string|null using original dimension fallback order",
+        "targetName": "string|null using original target fallback order",
+        "pcvNodeEvidence": "PcvNodeEvidenceProcessMetadata plain projected snapshot, no PCV state/write port"
+      },
+      "reason": "Root selected pure data boundary: presentation accepts only origin snapshot and narrow event/input/output fragments. Runtime bridges remain the sole readers of LoopContext/tracker/sharedState.",
+      "clockAndPCV": "Runtime buildAgentProcessEvent bridge preserves identity resolution -> new Date().toISOString() -> existing buildPcvNodeEvidenceProcessMetadata. processEvents.ts receives captured data, does not read the clock or PCV state. Input formatting remains before bridge invocation; LLM durationMs is still computed in Runtime at its original metadata point.",
+      "llmInput": "Pick<LLMInputAssembly, sections|messages|inputLayerMessage|tools>; no access to loop control or provider service.",
+      "llmOutput": "Pick<LLMResult, text|functionCalls|usage|finishReason|reasoningContent|continuation>; use counts/flags for hidden reasoning, never stringify the full result.",
+      "toolText": "toolName:string + args:Record<string,unknown>",
+      "eventInput": "Existing kind/title/summary/content/correlationId/phase/retention/severity/sourceClass/displayPolicy/metadata fields retained verbatim.",
+      "semanticNudge": "Nudge bridge supplies resolved dimensionId/targetName/phase/pipelineType/source to pure title/summary/content/metadata formatting. Common event construction still goes through Runtime bridge."
+    },
+    "optionalSmallConsolidation": "Root selected grouped LLM output display/completeness fragments; Runtime still adds trace and computes durationMs at the old point. Preserve all old field names/strings and never return an emitter or full LLM business result replacement.",
+    "runtimeDependencies": [
+      "Redaction.ts only; other dependencies are type-only as needed"
+    ],
+    "forbiddenDependencies": [
+      "AgentRuntime value import or instance",
+      "LoopContext value import or whole object",
+      "PCV mutation functions or mutable state",
+      "container,provider,tools,budget controller",
+      "new clock/observer/emitter class"
+    ]
+  },
+  "preservationContract": {
+    "identity": [
+      "stringValue checks trim only for emptiness but returns the original string; do not start trimming visible IDs/labels.",
+      "Explicit input.phase uses nullish fallback; empty string remains distinct from absent. Preserve fallback ordering.",
+      "Common event defaults remain content/correlation/summary null, displayPolicy full, retention job-retained, severity info, sourceClass developer-facing.",
+      "metadata spread order remains iteration, source, pcvNodeEvidence, then caller metadata; no authority/order changes in a refactor."
+    ],
+    "presentation": [
+      "Long LLM output is not clipped by Agent; Main independently projects and stores a full-redacted artifact candidate.",
+      "Input sections retain title/static suffix and exact separator order: sections -> Messages -> Provider runtime layer -> Available tools.",
+      "Tool args/schema stringify stays two-space JSON; seen-set Circular behavior is unchanged. Do not swap in kernel ordinary-output sanitization, which has different semantics.",
+      "Hidden reasoning/continuation remains a placeholder plus counts, never raw content.",
+      "R09 safe numeric token metrics include cacheWriteTokens; scalar credential rules and business bytes unchanged."
+    ],
+    "completenessFields": [
+      "agentOutputTruncated=false",
+      "developerContentChars",
+      "finishReason",
+      "functionCallCount",
+      "functionCallNames first12",
+      "hasHiddenReasoningContent",
+      "hasText",
+      "outputCompleteness",
+      "providerOutputTruncated",
+      "reasoningContentChars",
+      "reasoningContentOmitted",
+      "reasoningTokens",
+      "textChars",
+      "usage or null",
+      "visibleTextChars"
+    ],
+    "branchDetails": [
+      "Known provider truncation reasons remain length/max_tokens/max_output_tokens.",
+      "Summary precedence: visible text -> tool calls -> empty truncated -> empty; retain current raw-finishReason text fallback in last branch.",
+      "Nudge semantic override must remain open string: evidence-grounding-nudge is a real caller, not one of the basic classifier cases.",
+      "Planning/replan/convergence/digest/continue are developer-visible reflection nudges; transition is emitted separately after tool round."
+    ],
+    "eventMutability": "Return ordinary mutable AgentProgressProcessEvent. HookSystem appends hookErrors after initial assembly; freezing the event/metadata would silently drop diagnostics."
+  },
+  "emissionOrder": [
+    {
+      "kind": "LLM input",
+      "order": [
+        "recordPcvInputAssembly",
+        "build developer content + process event",
+        "emitSync llm:call:before (can attach hookErrors)",
+        "emit agent_process_event via #emitProgress",
+        "provider request"
+      ]
+    },
+    {
+      "kind": "LLM output",
+      "order": [
+        "record usage and abort check",
+        "recordPcvLlmOutput",
+        "optional turn telemetry",
+        "build redacted output + completeness + event",
+        "emitSync llm:call:after",
+        "emit agent_process_event",
+        "continue loop interpretation"
+      ]
+    },
+    {
+      "kind": "tool start",
+      "order": [
+        "build process event",
+        "onProgress tool_call then PROGRESS bus",
+        "TOOL_CALL_START bus",
+        "await tool:execute:before hook",
+        "execute tool"
+      ]
+    },
+    {
+      "kind": "tool end",
+      "order": [
+        "store toolEntry and run observer",
+        "recordPcvToolResult and per-receipt round outcome",
+        "budget limit + dedup output",
+        "build tool process event",
+        "onProgress tool_end then PROGRESS bus",
+        "TOOL_CALL_END bus",
+        "tool:execute:after hook",
+        "append business tool result to messages"
+      ]
+    },
+    {
+      "kind": "nudge",
+      "order": [
+        "append original nudge to model messages",
+        "record diagnostics",
+        "emit redacted semantic process event",
+        "stderr redacted body only when existing MCP guard permits"
+      ]
+    }
+  ],
+  "hostConsumption": {
+    "readOnlyPaths": [
+      "Alembic/lib/recipe-pipeline/generate/execution/SessionExecutionBuilder.ts attachGenerateAgentProgressBridge",
+      "Alembic/lib/recipe-pipeline/generate/execution/AgentRunProcessEvents.ts buildGenerateAgentProgressProcessEvents",
+      "Alembic/lib/daemon/jobs/DaemonJobRunner.ts process-events subscription"
+    ],
+    "facts": [
+      "Main bridge accepts only ProgressEvent.type=agent_process_event, sourceClass=developer-facing, displayPolicy!=hidden.",
+      "Current tool process payload is attached to tool_call/tool_end and tool bus events; do not normalize its progress type to agent_process_event during extraction.",
+      "Main consumes current field names to create content/artifact candidates, LLM metrics, correlation IDs and trace envelopes; it owns job IDs, durable sequence and storage.",
+      "Main directly forwards createdAt (with fallback only if absent) and uses metadata.iteration/stage/PCV references; do not defer timestamp or reuse a cached PCV snapshot."
+    ]
+  },
+  "uniqueTestsToKeep": [
+    {
+      "file": "test/AgentRuntime.test.ts",
+      "cases": [
+        "emits developer-safe LLM input and output process payloads",
+        "emits developer-safe reflection and tool process payloads",
+        "emits semantic digest and continue nudge process payloads"
+      ],
+      "unique": [
+        ">6000 visible output retained",
+        "hidden reasoning excluded and provider truncation completeness",
+        "reflection/transition/digest/continue semantic fields",
+        "four stderr copies masked while true provider requests still contain synthetic original nudge text",
+        "tool process payload PCV fields"
+      ]
+    },
+    {
+      "file": "test/llm-input-layering.test.ts",
+      "cases": [
+        "projects explicit input sections into both provider messages and developer-visible llm.input",
+        "uses canonical stage node identity in llm input process metadata",
+        "developer-visible output redaction and business fidelity"
+      ],
+      "unique": [
+        "section and provider layer rendering",
+        "canonical node identity and PCV inputAssembly references",
+        "8 exact JSON/quoted/numeric/nested event cases preserve business tool receipts and LLM reply",
+        "cacheWriteTokens + other numeric usage metadata preserved"
+      ]
+    },
+    {
+      "file": "test/hook-system.test.ts",
+      "cases": [
+        "HookSystem diagnostics",
+        "hook failure text redaction"
+      ],
+      "unique": [
+        "hook error metadata attachment timing",
+        "sync/async observer failures do not block later hooks",
+        "frozen-metadata diagnostic failure isolation",
+        "four exact nested/scalar Hook redaction cases"
+      ]
+    },
+    {
+      "file": "test/agent-lifecycle.test.ts",
+      "cases": [
+        "keeps confirmed tool receipts when cancellation interrupts a later model request",
+        "does not accept a late provider reply after cancellation or emit duplicate abort events"
+      ],
+      "unique": [
+        "No late output event after cancel; tool/usage facts retained"
+      ]
+    },
+    {
+      "file": "test/pcv-observe-only-baseline.characterization.test.ts + test/pcv-observe-only-five-scenario.acceptance.test.ts",
+      "unique": [
+        "observe-only baseline must not be turned into a control gate by presentation extraction",
+        "evidence-grounding-nudge metadata and absent event in off mode"
+      ]
+    }
+  ],
+  "duplicateAssemblyCandidates": [
+    "Dimension/target/phase resolution duplicated between buildAgentProcessEvent and buildSemanticNudgeProcessEvent can be one explicit Runtime identity adapter; nudge adds pipelineType only.",
+    "Keep shared test/helpers/developerRedaction.ts as the fixture owner for the R09 13-case matrix; do not duplicate it into a new helper-module test file.",
+    "Runtime tool envelope fixtures in AgentRuntime/hook tests have small shape repetition but different behavioral seams; only merge fixture builders when exact fields/options remain controllable.",
+    "Do not delete original long-output or stderr tests as duplicates of pure Redaction tests; those prove real runtime integration and provider-input isolation."
+  ],
+  "validationPlan": [
+    "For the selected origin snapshot, compare real event content/metadata/default fields and creation/emission order at existing Runtime seams; never pass mutable LoopContext/PCV state into new leaf.",
+    "Before/after same existing AgentRuntime + llm-input-layering + hook-system owners for behavior, without testing merely private helper relocation.",
+    "Run existing relevant PCV/lifecycle controls if orchestration lines change; no new blanket snapshot of entire LoopContext.",
+    "Assert public import/export census unchanged and update layer-contract ownership only for the new internal leaf.",
+    "Inspect final diff for unchanged #emitProgress/onProgress/Bus order, four MCP guarded stderr sites, and original appendUserNudge arguments.",
+    "Inspect new module runtime imports: Redaction only; verify capture of createdAt and read-only PCV projection remain Runtime bridge-local and LLM duration calculation stays at original site."
+  ],
+  "validationPerformed": "Read-only source tracing, actual host consumer inspection and existing test inventory; no new implementation was made and no new test pass is claimed by this design report.",
+  "findings": [],
+  "scopeDiscipline": "No new defects promoted without a reproduction; old logger/getter/secret-category behavior is not changed by this refactor proposal.",
+  "noCommitReason": "Read-only design assistance; report in ignored tmp only.",
+  "selectedDecision": "Root confirmed pure origin snapshot design; earlier read-only PCV-domain-input alternative is not selected."
+}

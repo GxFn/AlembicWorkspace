@@ -1,0 +1,24 @@
+# 四条恢复链的增量语义复核
+
+依据用户确认的0.3第一阶段，源码基线仍为35302912ac2efaa6a1bc65fdc112a16da75d845f，实施入口提交6ea8203。范围为Core Atlas的删除、syncAll后置维护、prepared端口重放与WAL checkpoint，不改产品实现或其他仓库。
+
+本次增量审阅覆盖01/10/12/15的变更、J01/J04与独立J05、O01/O08与O09，以及V06–V09的case声明。原专题未改部分继承原L3审阅；没有宣称本轮逐字重读全库。当前正典为121功能、124失败、57手工图加17依赖图、5旅程36步骤、9对象；运行状态和实际渲染在独立回执中保存，本记录不预先签发尚未完成的验证。
+
+## 已核对的语义
+
+- delete先activeDeletes/find、remove、逐个referrer持久更新、目标/FK事务，之后才有兼容清理、non-blocking审计和同步emit。文件/DB分歧使用原id delete；listener失败时目标已无，不能以再次delete重放消费者。审计异常本身被warn，不冒充必然导致delete拒绝。根概览及旧正文的sync指引已限定create/update等persist路径。
+- syncAll先同步改DB，再await注入维护；reject无SyncAllReport、无DB回滚。resolve时completed仅表示调用完成，unknown业务report可能failed。真实probe接Core VectorService与HNSW，只有精确remove点注入故障；把reconcileIndex.errors转reject是fixture策略，不能当作Core或宿主默认行为。读取失败对照区分dryRun、正式写、重扫恢复与真实无文件；风险观察不等于产品修复。
+- prepared先同步投影/authority，再await授权和inspection；精确existing不create，missing才create并再次inspect。相同ID不足以证明preparedHash/完整链一致。V08现成case使用内存stored和注入端口，db/file hashes为预期值；Core不自动journal consumed、重算现场hash或重试。Main消费者的初始化、Gateway调用、receipt绑定与inspection各自保留原含义，预期hash限制只写在相关接线条目。
+- checkpoint重验注册handle/runtime/context，执行FULL、integrity/FK，再读主DB字节并签receipt；旧reader阻挡时不回滚writer提交，FULL可部分推进。释放由reader owner执行。同handle注册的新连接可用，错误是未注册或不同revision的runtime。validator单独校验context与回执，不读取当前磁盘。
+
+## 图边、观察与证据边界
+
+四张专用图保留call/state/data/binding/recovery/boundary差别。恢复箭头明确是调用者显式动作，不能根据reconcileVia/nextAction提示画成Core自动执行。源码摘录必须在真实owner内，断言必须在选定case中；prepared inspection冲突使用DIVERGENCE片段，通过Gateway间接执行。
+
+V06–V09使用精确testFile/fullName、稳定case ID、业务结论与fixture类型。probe观察绑定scenario/case/observation身份和实际字段；对已保存hash做直接字段比较，派生true不能掩盖矛盾。执行pass和正常/恢复/拒绝/边界/风险结论分别展示。原V01–V05仍为run级证据，不自动细化映射；共享harness改变须重新执行并保留旧原始记录。
+
+回执只允许执行字段，不能覆盖正典claim/outcome/refs。runner与维护复验重算同一组case/观察评估，零测、缺字段、错归属、未满足观察、额外映射、材料变动和环境漂移分别拒绝或标旧。这里保证相对于固定来源的材料一致和语义检查，不声称本地文件具备抵抗协调伪造的密码学权威。
+
+四条链的故障与恢复动作在隔离fixture进行；没有外部embedding/API或真实项目数据修改。prepared只签端口合同；HNSW是同进程新adapter重开；WAL为单进程双连接。没有断电、完整宿主发布或任意并发保证。R01–R11保留；本轮新观察不自动形成产品修复任务。
+
+自审修正和最终运行/浏览器/范围验证由本目录其他记录追加，本语义记录固定后不改写。

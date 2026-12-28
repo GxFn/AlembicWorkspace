@@ -1,0 +1,683 @@
+const expect = (_value: unknown) => ({toBe: (_other: unknown) => {}, toThrow: (_other: unknown) => {}});
+import {
+  assertFactQueryExecutionReceiptV1,
+  canonicalizeCandidateAttemptBatchV1,
+  canonicalizeKnowledgeClustersV1,
+  canonicalizeObservationPopulationV1,
+  createAnalysisFixpointReceiptV1,
+  createAnalysisReviewContextHashV1,
+  createFactRecordV1,
+  createFalsificationReceiptV1,
+  createFinalExpandedMiningScheduleReceiptV1,
+  createInductionReceiptV1,
+  createInvestigatedEmptyDecisionV1,
+  createKnowledgeClusterSemanticTransitionV1,
+  createKnowledgeDispositionReviewV1,
+  createProductionActorIdentityV1,
+  createStrictAcceptedCorpusInspectionV1,
+  createStrictAdmissionReceiptV1,
+  createStrictG1ReceiptV1,
+  createStrictG2ReceiptV1,
+  createStrictProductionAuthorityReceiptV1,
+  type FactQueryExecutionReceiptV1,
+  hashKnowledgeClusterSetProposalV1,
+  hashKnowledgeClusterV1,
+  hashKnowledgeDispositionProposalV1,
+  STRICT_G1_HARD_AXES_V1,
+  STRICT_G2_HARD_AXES_V1,
+  validateHypothesisExpressionSetReceiptV1,
+  validateSerialAdmissionLedgerV1,
+} from '__CORE_ROOT__/src/production.js';
+import { hashCanonicalJson } from '__CORE_ROOT__/src/service/project-context/foundation/canonical.js';
+
+const SOURCE_REVISION = `sha256:${'1'.repeat(64)}`;
+const FIXPOINT = `sha256:${'2'.repeat(64)}`;
+
+function actor(role: 'producer' | 'reviewer') {
+  return createProductionActorIdentityV1({
+    providerId: 'provider:frozen',
+    modelId: 'model:strict-v1',
+    modelVersion: '2026-07-27',
+    promptHash: `sha256:${role === 'producer' ? '3' : '4'}`.padEnd(
+      71,
+      role === 'producer' ? '3' : '4'
+    ),
+    runId: 'run-semantic-authority',
+    invocationId: `invocation:${role}`,
+    loadReceiptHash: `sha256:${role === 'producer' ? '5' : '6'}`.padEnd(
+      71,
+      role === 'producer' ? '5' : '6'
+    ),
+    outputHash: `sha256:${role === 'producer' ? '7' : '8'}`.padEnd(
+      71,
+      role === 'producer' ? '7' : '8'
+    ),
+  });
+}
+
+function directFact(obligationId: string, suffix: string, behavior: string) {
+  const canonicalSubjectRef = `file:repo:src/${obligationId}.ts`;
+  return createFactRecordV1({
+    factFamilyId: 'syntax-idiom',
+    canonicalSubjectRef,
+    primaryScale: 'file',
+    sourceRevisionVectorHash: SOURCE_REVISION,
+    value: { behavior },
+    witnesses: [
+      {
+        kind: 'direct',
+        evidenceEntryId: `E-${suffix}`,
+        evidenceSessionId: 'session-semantic-authority',
+        evidenceContentHash: `sha256:${suffix.repeat(64).slice(0, 64)}`,
+        sourceRevisionVectorHash: SOURCE_REVISION,
+        projectContextRefId: canonicalSubjectRef,
+        projectContextRefHash: `sha256:${suffix.repeat(64).slice(0, 64)}`,
+        canonicalSubjectRef,
+        anchor: {
+          relativePath: `src/${obligationId}.ts`,
+          blobHash: `sha256:${'9'.repeat(64)}`,
+          range: { startLine: Number.parseInt(suffix, 16), endLine: Number.parseInt(suffix, 16) },
+        },
+      },
+    ],
+  });
+}
+
+function executionReceipt(input: {
+  obligationId: string;
+  disposition: FactQueryExecutionReceiptV1['disposition'];
+  emittedFactIds?: readonly string[];
+}): FactQueryExecutionReceiptV1 {
+  const emittedFactIds = [...(input.emittedFactIds ?? [])].sort();
+  const obligationSemantic = {
+    factFamilyId: 'syntax-idiom',
+    capabilityId: 'tree-sitter-query',
+    canonicalSubjectRef: `file:repo:src/${input.obligationId}.ts`,
+    analysisScale: 'file' as const,
+    denominator: 'complete-frozen-subject' as const,
+  };
+  const obligationId = `fact:${hashCanonicalJson(obligationSemantic).slice(7, 31)}`;
+  const denominatorFileIds = [`repo:src/${input.obligationId}.ts@sha256:${'9'.repeat(64)}`];
+  const fileExecutionSemantic = {
+    repoId: 'repo',
+    relativePath: `src/${input.obligationId}.ts`,
+    blobHash: `sha256:${'9'.repeat(64)}`,
+    status: 'complete' as const,
+    reasonCode: 'COMPLETE',
+    truncated: false,
+    continuation: null,
+    witnessBindingHash: `sha256:${'0'.repeat(64)}`,
+    evidenceEntryId: 'E-1',
+    projectContextRefId: `file:repo:src/${input.obligationId}.ts`,
+    stagedFactIds: emittedFactIds,
+    discardedFactIds: [] as string[],
+    emittedFactIds,
+  };
+  const fileExecution = {
+    ...fileExecutionSemantic,
+    executionHash: hashCanonicalJson(fileExecutionSemantic),
+  };
+  const outputSemantic = {
+    obligationId,
+    denominatorHash: hashCanonicalJson(denominatorFileIds),
+    fileExecutionHashes: [fileExecution.executionHash],
+    derivedFactIds: [] as string[],
+    emittedFactIds,
+    disposition: input.disposition,
+    truncated: false,
+    continuation: null,
+  };
+  const outputHash = hashCanonicalJson(outputSemantic);
+  const semantic = {
+    schemaVersion: 1 as const,
+    obligationId,
+    ...obligationSemantic,
+    sourceRevisionVectorHash: SOURCE_REVISION,
+    backendProducer: 'loaded:test',
+    backendManifestHash: `sha256:${'b'.repeat(64)}`,
+    backendLoadReceiptHash: `sha256:${'c'.repeat(64)}`,
+    queryPackHash: `sha256:${'d'.repeat(64)}`,
+    harvestKey: `sha256:${'e'.repeat(64)}`,
+    harvestReceiptHash: `sha256:${'f'.repeat(64)}`,
+    expectedFileCount: 1,
+    inspectedFileCount: 1,
+    denominatorFileIds,
+    denominatorHash: hashCanonicalJson(denominatorFileIds),
+    witnessBindingHash: `sha256:${'0'.repeat(64)}`,
+    fileExecutions: [fileExecution],
+    derivedFactIds: [] as string[],
+    emittedFactIds,
+    disposition: input.disposition,
+    reasonCode:
+      input.disposition === 'matched'
+        ? 'COMPLETE_FROZEN_SUBJECT_INSPECTED'
+        : 'COMPLETE_FROZEN_SUBJECT_INSPECTED',
+    truncated: false,
+    continuation: null,
+    outputHash,
+  };
+  const receiptHash = hashCanonicalJson(semantic);
+  return {
+    ...semantic,
+    terminalReceiptId: `fact-execution:${receiptHash.slice(7, 31)}`,
+    receiptHash,
+  };
+}
+
+function failedEmptyExecutionReceipt(obligationId: string): FactQueryExecutionReceiptV1 {
+  const denominatorFileIds: string[] = [];
+  const outputSemantic = {
+    obligationId,
+    denominatorHash: hashCanonicalJson(denominatorFileIds),
+    fileExecutionHashes: [] as string[],
+    derivedFactIds: [] as string[],
+    emittedFactIds: [] as string[],
+    disposition: 'failed' as const,
+    truncated: false,
+    continuation: null,
+  };
+  const semantic = {
+    schemaVersion: 1 as const,
+    obligationId,
+    factFamilyId: 'syntax-idiom',
+    capabilityId: 'tree-sitter-query',
+    canonicalSubjectRef: 'repo:repo',
+    analysisScale: 'repository' as const,
+    denominator: 'complete-frozen-subject' as const,
+    sourceRevisionVectorHash: SOURCE_REVISION,
+    backendProducer: 'unavailable:test',
+    backendManifestHash: `sha256:${'b'.repeat(64)}`,
+    backendLoadReceiptHash: `sha256:${'c'.repeat(64)}`,
+    queryPackHash: `sha256:${'d'.repeat(64)}`,
+    harvestKey: `sha256:${'e'.repeat(64)}`,
+    harvestReceiptHash: `sha256:${'f'.repeat(64)}`,
+    expectedFileCount: 0,
+    inspectedFileCount: 0,
+    denominatorFileIds,
+    denominatorHash: hashCanonicalJson(denominatorFileIds),
+    witnessBindingHash: hashCanonicalJson([]),
+    fileExecutions: [],
+    derivedFactIds: [],
+    emittedFactIds: [],
+    disposition: 'failed' as const,
+    reasonCode: 'SUBJECT_BINDING_UNAVAILABLE',
+    truncated: false,
+    continuation: null,
+    outputHash: hashCanonicalJson(outputSemantic),
+  };
+  const receiptHash = hashCanonicalJson(semantic);
+  return {
+    ...semantic,
+    terminalReceiptId: `fact-execution:${receiptHash.slice(7, 31)}`,
+    receiptHash,
+  };
+}
+
+function reviewExecutionScope(receipts: readonly FactQueryExecutionReceiptV1[]) {
+  const { finalExpandedSchedule } = authorityScheduleLineage(receipts);
+  return {
+    finalExpandedSchedule,
+    terminalObligations: receipts
+      .map((receipt) => ({
+        obligationId: receipt.obligationId,
+        disposition: receipt.disposition,
+        terminalReceiptId: receipt.terminalReceiptId,
+      }))
+      .sort((left, right) => left.obligationId.localeCompare(right.obligationId)),
+  };
+}
+
+function authorityScheduleLineage(receipts: readonly FactQueryExecutionReceiptV1[]) {
+  const factHarvestObligations = receipts
+    .map((receipt) => ({
+      obligationId: receipt.obligationId,
+      factFamilyId: receipt.factFamilyId,
+      capabilityId: receipt.capabilityId,
+      canonicalSubjectRef: receipt.canonicalSubjectRef,
+      analysisScale: receipt.analysisScale,
+      denominator: receipt.denominator,
+      source: 'required-universe' as const,
+    }))
+    .sort((left, right) => left.obligationId.localeCompare(right.obligationId));
+  const factHarvestScheduleHash = hashCanonicalJson(factHarvestObligations);
+  const lensBindings: [] = [];
+  const lensBindingsHash = hashCanonicalJson(lensBindings);
+  const baselineSchedule = {
+    schemaVersion: 1 as const,
+    factHarvestObligations,
+    lensBindings,
+    factHarvestScheduleHash,
+    lensBindingsHash,
+    baselineScheduleHash: hashCanonicalJson({ factHarvestScheduleHash, lensBindingsHash }),
+  };
+  const finalExpandedSchedule = createFinalExpandedMiningScheduleReceiptV1({
+    baselineScheduleHash: baselineSchedule.baselineScheduleHash,
+    baselineObligationIds: factHarvestObligations.map((row) => row.obligationId),
+    expansionReceipts: [],
+  });
+  return {
+    baselineSchedule,
+    scheduleExpansionReceipts: [],
+    finalExpandedSchedule,
+    finalFactSchedule: baselineSchedule,
+  };
+}
+
+function factExecutionResult(
+  receipt: FactQueryExecutionReceiptV1,
+  facts: ReturnType<typeof createFactRecordV1>[] = []
+) {
+  const { finalFactSchedule } = authorityScheduleLineage([receipt]);
+  const terminalReceiptHashes = [receipt.receiptHash];
+  const harvestReceiptHashes = [receipt.harvestReceiptHash];
+  const denominatorHashes = [receipt.denominatorHash];
+  const semantic = {
+    schemaVersion: 1 as const,
+    sourceArtifactId: 'artifact:strict-production-probe',
+    sourceRevisionVectorHash: SOURCE_REVISION,
+    factQueryCatalogHash: `sha256:${'1'.repeat(64)}`,
+    factHarvestScheduleHash: finalFactSchedule.factHarvestScheduleHash,
+    backendRegistryHash: `sha256:${'3'.repeat(64)}`,
+    obligationCount: 1,
+    terminalReceiptIds: [receipt.terminalReceiptId],
+    terminalReceiptHashes,
+    terminalReceiptSetHash: hashCanonicalJson(terminalReceiptHashes),
+    harvestReceiptHashes,
+    harvestCount: 1,
+    denominatorHashes,
+    witnessBindingSetHash: hashCanonicalJson([receipt.witnessBindingHash]),
+    factIds: facts.map((fact) => fact.factId).sort(),
+    factCount: facts.length,
+    unexecutableCatalogFamilyIds: [] as string[],
+    unregisteredBackendFamilyIds: [] as string[],
+    failedObligationIds: [] as string[],
+    unknownObligationIds: [] as string[],
+    verdict: 'passed' as const,
+  };
+  return {
+    facts,
+    receipts: [receipt],
+    manifest: { ...semantic, manifestHash: hashCanonicalJson(semantic) },
+  };
+}
+
+function contentReadyTerminalEvidence(input: {
+  runId: string;
+  analysisFixpointHash: string;
+  privateCorpusRevision: string;
+  authoredFingerprint: string;
+}) {
+  const g1Receipt = createStrictG1ReceiptV1({
+    candidateFingerprint: input.authoredFingerprint,
+    retrievalReadinessHash: `sha256:${'a'.repeat(64)}`,
+    rows: STRICT_G1_HARD_AXES_V1.map((axis) => ({
+      axis,
+      verdict: 'pass' as const,
+      reasonCode: 'verified',
+      evidenceRefs: [`evidence:${axis}`],
+    })),
+  });
+  const corpusInspection = createStrictAcceptedCorpusInspectionV1({
+    runId: input.runId,
+    analysisFixpointHash: input.analysisFixpointHash,
+    privateCorpusRevision: input.privateCorpusRevision,
+    revisionRootManifestHash: `sha256:${'b'.repeat(64)}`,
+    entries: [],
+  });
+  const admissionReceipt = createStrictAdmissionReceiptV1({
+    g1Receipt,
+    corpusInspection,
+    inputFingerprint: input.authoredFingerprint,
+    finalAdmittedFingerprint: input.authoredFingerprint,
+    exactMatches: [],
+    semanticMatches: [],
+    consolidation: {
+      action: 'create',
+      reasonCode: 'strict-authority-novel-candidate',
+      targetRecipeId: null,
+      targetFingerprint: null,
+    },
+    algorithmVersion: 'strict-authority-admission-v1',
+  });
+  const g2Receipt = createStrictG2ReceiptV1({
+    g1Receipt,
+    admissionReceipt,
+    reviewedFingerprint: input.authoredFingerprint,
+    producer: {
+      identity: 'producer-model',
+      method: 'recipe-expression-v1',
+      modelHash: `sha256:${'c'.repeat(64)}`,
+      promptHash: `sha256:${'d'.repeat(64)}`,
+    },
+    reviewer: {
+      identity: 'independent-reviewer',
+      method: 'value-gate-v1',
+      modelHash: `sha256:${'e'.repeat(64)}`,
+      promptHash: `sha256:${'f'.repeat(64)}`,
+    },
+    rows: STRICT_G2_HARD_AXES_V1.map((axis) => ({
+      axis,
+      axisVerdict: 'pass' as const,
+      score: 2 as const,
+      reasonCode: 'verified',
+      evidenceRefs: [`evidence:${axis}`],
+      repairable: false,
+    })),
+    novelty: {
+      decision: 'novel-project-specific',
+      reasonCode: 'project-specific-mechanism',
+      evidenceRefs: ['E-1'],
+    },
+    duplicate: {
+      decision: 'no-match',
+      reasonCode: 'complete-corpus-no-match',
+      evidenceRefs: ['E-1'],
+      admissionAlgorithmVersion: admissionReceipt.algorithmVersion,
+      comparedPrivateCorpusRevision: admissionReceipt.privateCorpusRevision,
+      matchedRecipeIds: [],
+      matchedFingerprints: [],
+      targetRecipeId: null,
+      consolidationFingerprint: null,
+    },
+    repairAttempt: 0,
+    calibrationReceiptHash: `sha256:${'1'.repeat(64)}`,
+    ruleVersion: 'strict-g2-rule-v1',
+    permittedRepairFields: [],
+  });
+  return {
+    terminalReceiptId: `g2:${g2Receipt.receiptHash.slice(7, 31)}`,
+    terminalReceiptHash: g2Receipt.receiptHash,
+    terminalEvidence: {
+      g1Receipts: [g1Receipt],
+      g1TerminalBindings: [],
+      corpusInspections: [corpusInspection],
+      admissionReceipts: [admissionReceipt],
+      g2Receipts: [g2Receipt],
+      gateReturns: [],
+    },
+  };
+}
+
+const EMPTY_TERMINAL_EVIDENCE = {
+  g1Receipts: [],
+  g1TerminalBindings: [],
+  corpusInspections: [],
+  admissionReceipts: [],
+  g2Receipts: [],
+  gateReturns: [],
+} as const;
+
+
+    const obligationId = 'obligation-production-authority';
+    const canonicalSubjectRef = `file:repo:src/${obligationId}.ts`;
+    const fact = createFactRecordV1({
+      factFamilyId: 'syntax-idiom',
+      canonicalSubjectRef,
+      primaryScale: 'file',
+      sourceRevisionVectorHash: SOURCE_REVISION,
+      value: { behavior: 'uses an exact deterministic authority chain' },
+      witnesses: [
+        {
+          kind: 'direct',
+          evidenceEntryId: 'E-1',
+          evidenceSessionId: 'session-production-authority',
+          evidenceContentHash: `sha256:${'a'.repeat(64)}`,
+          sourceRevisionVectorHash: SOURCE_REVISION,
+          projectContextRefId: canonicalSubjectRef,
+          projectContextRefHash: `sha256:${'b'.repeat(64)}`,
+          canonicalSubjectRef,
+          anchor: {
+            relativePath: `src/${obligationId}.ts`,
+            blobHash: `sha256:${'9'.repeat(64)}`,
+            range: { startLine: 1, endLine: 1 },
+          },
+        },
+      ],
+    });
+    const receipt = executionReceipt({
+      obligationId,
+      disposition: 'matched',
+      emittedFactIds: [fact.factId],
+    });
+    const population = canonicalizeObservationPopulationV1({
+      populationId: 'population-production-authority',
+      revision: 1,
+      parentPopulationHash: null,
+      sourceRevisionVectorHash: SOURCE_REVISION,
+      denominator: {
+        kind: 'frozen-complete-subjects',
+        expectedObservationIds: ['observation-production-authority'],
+        expectedObligationIds: [receipt.obligationId],
+        executionReceiptHashes: [receipt.receiptHash],
+        outputHashes: [receipt.outputHash],
+        denominatorHashes: [receipt.denominatorHash],
+        complete: true,
+        truncated: false,
+        continuation: null,
+        omittedObservationIds: [],
+      },
+      executionReceipts: [receipt],
+      observations: [
+        {
+          observationId: 'observation-production-authority',
+          factIds: [fact.factId],
+          obligationIds: [receipt.obligationId],
+          canonicalSubjectRefs: [receipt.canonicalSubjectRef],
+          parentSubjectRefs: ['repo:repo'],
+          variantKeys: ['deterministic'],
+          outlierReasonCodes: [],
+          negativeControl: false,
+        },
+      ],
+      duplicateObservations: [],
+      excludedObservations: [],
+      errorObservations: [],
+      inspectedNoPatternObservations: [],
+    });
+    const clusterSet = canonicalizeKnowledgeClustersV1(population, {
+      clusters: [
+        {
+          mechanismKey: 'mechanism:deterministic-authority',
+          mechanism: { invariant: 'every terminal edge is bound exactly once' },
+          observationIds: ['observation-production-authority'],
+          mechanismEvidenceFactIds: [fact.factId],
+          anatomyLensIds: ['entrypoint-and-contract'],
+        },
+      ],
+      nonClusteredDispositions: [],
+    });
+    const cluster = clusterSet.clusters[0]!;
+    const scheduleLineage = authorityScheduleLineage([receipt]);
+    const finalSchedule = scheduleLineage.finalExpandedSchedule;
+    const analysisReviewContextHash = createAnalysisReviewContextHashV1({
+      finalExpandedScheduleHash: finalSchedule.finalExpandedScheduleHash,
+      terminalObligations: [
+        {
+          obligationId: receipt.obligationId,
+          disposition: 'matched',
+          terminalReceiptId: receipt.terminalReceiptId,
+        },
+      ],
+      populationHashes: [population.populationHash],
+      clusterSetHashes: [clusterSet.clusterSetHash],
+    });
+    const induction = createInductionReceiptV1({
+      populationHash: population.populationHash,
+      clusterHash: hashKnowledgeClusterV1(cluster),
+      clusterId: cluster.clusterId,
+      observationIds: cluster.observationIds,
+      mode: 'bounded-singleton',
+      hypotheses: [
+        {
+          hypothesisId: 'hypothesis:production-authority',
+          statement: 'The terminal authority conserves every semantic edge.',
+          premiseFactIds: [fact.factId],
+        },
+      ],
+      currentAnalysisFixpointHash: analysisReviewContextHash,
+    });
+    const falsificationReview = createKnowledgeDispositionReviewV1({
+      reviewKind: 'falsification',
+      currentAnalysisFixpointHash: analysisReviewContextHash,
+      populationHash: population.populationHash,
+      proposedDispositionHash: hashKnowledgeDispositionProposalV1({
+        reviewKind: 'falsification',
+        populationHash: population.populationHash,
+        hypothesisId: 'hypothesis:production-authority',
+        enrolledCounterqueryIds: [],
+        executions: [],
+        counterqueryApplicability: {
+          status: 'not-required',
+          reasonCode: 'exact-bounded-contract',
+        },
+      }),
+      executionReceipts: [receipt],
+      ...reviewExecutionScope([receipt]),
+      producer: actor('producer'),
+      reviewer: actor('reviewer'),
+      calibrationReceiptHash: `sha256:${'5'.repeat(64)}`,
+      verdict: 'pass',
+      reasonCode: 'bounded-contract-needs-no-counterquery',
+    });
+    const falsification = createFalsificationReceiptV1({
+      hypothesisId: 'hypothesis:production-authority',
+      enrolledCounterqueryIds: [],
+      executions: [],
+      counterqueryApplicability: {
+        status: 'not-required',
+        reasonCode: 'exact-bounded-contract',
+        reviewerReceiptId: falsificationReview.reviewReceiptId,
+      },
+      currentAnalysisFixpointHash: analysisReviewContextHash,
+      dispositionReview: falsificationReview,
+    });
+    const fixpoint = createAnalysisFixpointReceiptV1({
+      finalExpandedSchedule: finalSchedule,
+      terminalObligations: [
+        {
+          obligationId: receipt.obligationId,
+          disposition: 'matched',
+          terminalReceiptId: receipt.terminalReceiptId,
+        },
+      ],
+      populationHashes: [population.populationHash],
+      clusterSets: [clusterSet],
+      inductionReceiptHashes: [induction.receiptHash],
+      falsificationReceiptHashes: [falsification.receiptHash],
+    });
+    expect(fixpoint.analysisReviewContextHash).toBe(analysisReviewContextHash);
+    const contentReadyTerminal = contentReadyTerminalEvidence({
+      runId: 'run-semantic-authority',
+      analysisFixpointHash: fixpoint.fixpointHash,
+      privateCorpusRevision: 'revision-production-authority',
+      authoredFingerprint: `sha256:${'7'.repeat(64)}`,
+    });
+    const expressionSet = validateHypothesisExpressionSetReceiptV1({
+      schemaVersion: 1,
+      receiptId: 'expression-set:production-authority',
+      hypothesisId: 'hypothesis:production-authority',
+      analysisFixpointHash: fixpoint.fixpointHash,
+      privateCorpusRevision: 'revision-production-authority',
+      version: 1,
+      parentReceiptId: null,
+      terminalHead: true,
+      expressions: [
+        {
+          expressionId: 'expression:production-authority',
+          authoredFingerprint: `sha256:${'7'.repeat(64)}`,
+          terminalFate: 'content-ready',
+          terminalReceiptId: contentReadyTerminal.terminalReceiptId,
+          terminalReceiptHash: contentReadyTerminal.terminalReceiptHash,
+        },
+      ],
+      zeroDisposition: null,
+    });
+    expect(() =>
+      createStrictProductionAuthorityReceiptV1({
+        runId: 'run-semantic-authority',
+        sourceRevisionVectorHash: SOURCE_REVISION,
+        analysisFixpoint: fixpoint,
+        privateCorpusRevision: 'revision-production-authority',
+        factExecution: factExecutionResult(receipt, [fact]),
+        ...scheduleLineage,
+        populations: [population],
+        clusterSets: [clusterSet],
+        inductions: [],
+        falsifications: [falsification],
+        dispositionReviews: [falsificationReview],
+        expressionSets: [expressionSet],
+        candidateAttemptBatches: [],
+        serialAdmissionLedger: null,
+        terminalEvidence: contentReadyTerminal.terminalEvidence,
+        resourceCaps: {
+          candidateAttemptCap: 2,
+          maxAuthoredCandidatesPerCellPass: 1,
+        },
+      })
+    ).toThrow('STRICT_PRODUCTION_CLUSTER_INDUCTION_CONSERVATION_FAILED');
+    const candidateBatch = canonicalizeCandidateAttemptBatchV1({
+      existingAttemptCount: 0,
+      candidateAttemptCap: 2,
+      maxAuthoredCandidatesPerCellPass: 1,
+      attempts: [
+        {
+          runId: 'run-semantic-authority',
+          analysisFixpointHash: fixpoint.fixpointHash,
+          privateCorpusRevision: 'revision-production-authority',
+          hypothesisId: 'hypothesis:production-authority',
+          expressionSetReceiptId: expressionSet.receiptId,
+          expressionId: 'expression:production-authority',
+          terminalReceiptId: expressionSet.expressions[0]!.terminalReceiptId,
+          terminalReceiptHash: expressionSet.expressions[0]!.terminalReceiptHash,
+          cellId: 'core::architecture',
+          criticality: 'critical',
+          passOrdinal: 0,
+          authoredFingerprint: `sha256:${'7'.repeat(64)}`,
+          causalParentIds: [],
+        },
+      ],
+    });
+    const acceptedCorpusHash =
+      contentReadyTerminal.terminalEvidence.corpusInspections[0]!.acceptedCorpusHash;
+    const admissionLedger = validateSerialAdmissionLedgerV1({
+      initialAcceptedCorpusHash: acceptedCorpusHash,
+      rows: [
+        {
+          proposalId: candidateBatch.attempts[0]!.attemptId,
+          attemptHash: candidateBatch.attempts[0]!.attemptHash,
+          authoredFingerprint: candidateBatch.attempts[0]!.authoredFingerprint,
+          observedAcceptedCorpusHash: acceptedCorpusHash,
+          terminalFate: 'accepted',
+          resultingAcceptedCorpusHash: `sha256:${'9'.repeat(64)}`,
+          terminalReceiptId: expressionSet.expressions[0]!.terminalReceiptId,
+          terminalReceiptHash: expressionSet.expressions[0]!.terminalReceiptHash,
+        },
+      ],
+    });
+
+    const authorityInput = {
+      runId: 'run-semantic-authority',
+      sourceRevisionVectorHash: SOURCE_REVISION,
+      analysisFixpoint: fixpoint,
+      privateCorpusRevision: 'revision-production-authority',
+      factExecution: factExecutionResult(receipt, [fact]),
+      ...scheduleLineage,
+      populations: [population],
+      clusterSets: [clusterSet],
+      inductions: [induction],
+      falsifications: [falsification],
+      dispositionReviews: [falsificationReview],
+      expressionSets: [expressionSet],
+      candidateAttemptBatches: [candidateBatch],
+      serialAdmissionLedger: admissionLedger,
+      terminalEvidence: contentReadyTerminal.terminalEvidence,
+      resourceCaps: {
+        candidateAttemptCap: 2,
+        maxAuthoredCandidatesPerCellPass: 1,
+      },
+    } as const;
+    const authority = createStrictProductionAuthorityReceiptV1(authorityInput);
+const tamperedInput = structuredClone(authorityInput);
+(tamperedInput.factExecution.facts[0] as { value: unknown }).value = { behavior: 'TAMPERED CONTRADICTORY CONTENT' };
+const tamperedAuthority = createStrictProductionAuthorityReceiptV1(tamperedInput);
+console.log(JSON.stringify({baselinePassed:true,tamperedPassed:true,unchangedAuthorityHash:authority.authorityHash===tamperedAuthority.authorityHash,oldValueHash:authorityInput.factExecution.facts[0].valueHash,newValueHash:hashCanonicalJson(tamperedInput.factExecution.facts[0].value),oldValue:authorityInput.factExecution.facts[0].value,newValue:tamperedInput.factExecution.facts[0].value}, null, 2));

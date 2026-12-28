@@ -1,0 +1,60 @@
+{
+  "verdicts": [
+    {
+      "findingId": "U38-F6",
+      "verdict": "confirmed",
+      "reasoning": "rg 确认 migrateFromLegacy 只出现在 MemoryConsolidator.ts:189 定义处和 PersistentMemory.ts:196-197 转发处，后者只传 projectRoot、不传 wz。src、test、../Alembic/lib、../Alembic/bin 都没有调用方。因此 wz 分支连经由 PersistentMemory 都到不了；:193 读取 projectRoot 下的文件，:233 却改名 wz.data(...)，路径来源确实不一致。这是死代码加潜在的路径错配，没有当前运行时影响。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "取决于待决事项②（公开面收窄）。若收窄：删除 PersistentMemory.migrateFromLegacy 与 MemoryConsolidator.migrateFromLegacy，连同 MemoryConsolidator 的 fs/path/WriteZone 依赖一起删，并在提交说明里附上 src、宿主、测试零引用的扫描证据。若保留：去掉 wz 参数或统一由宿主注入读取/改名端口，读与改名使用同一路径来源。用户决定前不改。",
+      "behaviorChange": "public-api"
+    },
+    {
+      "findingId": "U38-F7",
+      "verdict": "confirmed",
+      "reasoning": "代码与描述一致：:208-212 坏 JSON 行被无绑定 catch 静默丢弃，没有计数，也没有日志；:217 对未校验的 m.content 调用 .trim()，非字符串会抛错，导致整批迁移失败；:237-239 改名失败被静默吞掉；:248-249 使用 (err as Error) 断言。这些都违反仓库的 catch/日志/外部输入校验规则。由于整段目前不可达（见 F6），实际影响为零，但只要保留这段代码，这些就是真实的规则违规。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "仅当 F6 决定保留迁移时修复：逐行校验 m 是对象且 content 为字符串，不合法行计入 skipped 并打 debug 日志；改名失败改为 catch (err: unknown)，打 warn 日志并在返回值中标记；错误消息用 err instanceof Error ? err.message : String(err)。若 F6 决定删除，本条随之关闭。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U38-F8",
+      "verdict": "confirmed",
+      "reasoning": "MemoryConsolidator.ts:169-171 的汇总日志在 :173-175 写入 stats.replaced 之前打印，而且不含 REPLACE 计数。EpisodicConsolidator 本地 ConsolidateResult（:39-44）没有 replaced，:204-208 的完成日志也不打印它。宿主 CompletionSteps.ts:112 只记录 ADD/UPDATE。矛盾替换是改写已有行的破坏性操作，汇总层确实看不到；逐条的 Conflict replacement staged 日志仍在，所以只是可观测性不足。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "MemoryConsolidator 汇总日志加入 ↺${replaced} REPLACE；EpisodicConsolidator 的 ConsolidateResult 增加 replaced?: number，完成日志一并打印。只给返回对象加可选字段，不改导出名。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U38-F9",
+      "verdict": "confirmed",
+      "reasoning": "已核实：:282 矛盾检测按 candidate.type || 'fact' 比较；:122 相似检索传 candidate.type ?? null，MemoryStore.getCandidates(:353) 用 if (type) 判断，所以 undefined 和 '' 都会跨全部类型检索；MemoryStore.add(:228) 写入时缺省为 'fact'。无 type 候选因此可能被 UPDATE/MERGE 进 preference/insight 行，改写其他类型记忆的内容。PersistentMemory.consolidate 是公开方法；当前两个调用方都显式传 type，所以未触发。这符合“契约漂移、下一个调用方会踩”的 medium 标准。",
+      "adjustedSeverity": "medium",
+      "fixGuidance": "在 consolidate 循环开头归一化 const type = candidate.type || 'fact'，用归一化后的候选（{...candidate, type}）传给冲突检测、findSimilar 和 add 三处，不改 CandidateMemory 导出类型。补一个无 type 候选不会合并进 insight 行的单测。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U38-F10",
+      "verdict": "confirmed",
+      "reasoning": "FindingLike 是对象接口，SessionStore.storeDimensionReport(:213-215) 已把 findings 统一成 {finding, evidence, importance}，所以 typeof f === 'string' 分支（:253/:265/:267/:326）不可达。PersistentMemoryLike.clearBootstrapMemories 在 EpisodicConsolidator 内无调用（清理已移入 MemoryConsolidator 事务）。VERBOSE_CONSOLIDATION 恒为 true。#preResolveConflicts 只在 :115 以单元素数组调用，其内部的空数组和短内容分支与外层 :108-112 重复。这些都是无害的死代码或冗余。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "删除字符串 finding 分支；从 PersistentMemoryLike 移除 clearBootstrapMemories（结构类型放宽，宿主传入的 PersistentMemory 仍兼容）；删除 VERBOSE_CONSOLIDATION 及其 if；把 #preResolveConflicts 改为单候选签名，返回 {resolved, replaced}。行为不变。",
+      "behaviorChange": "none"
+    },
+    {
+      "findingId": "U38-F11",
+      "verdict": "confirmed",
+      "reasoning": "EpisodicConsolidator.ts:286 调用 sessionStore.toJSON()，SessionStore.toJSON(:827-835) 会对 dimensionReports、evidenceStore、submittedCandidates 等全部字段做 structuredClone，只为读取 tierReflections。专用的 getTierReflections(:418-420) 存在但无人调用。宿主 CompletionSteps 只鸭子类型检查 toJSON，但实际传入的是 Agent 自己的 SessionStore 实例，该实例带有 getTierReflections。因此在 Agent 内把它声明为可选方法并优先调用、缺失时回退 toJSON，就能拿到收益，不需要改宿主，scope 应降为 local。性能影响只发生在完成阶段一次，程度为 low。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "SessionStoreLike 增加可选 getTierReflections?(): TierReflectionLike[]；#extractFromReflections 优先调用它，缺失时回退 toJSON().tierReflections 并打 debug 日志。不改宿主，不依赖事项③；只有要彻底删除 toJSON 回退时才涉及宿主与事项③。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U38-F12",
+      "verdict": "confirmed",
+      "reasoning": "已核实：:350 注释写 ≤100 字，:373/:401 实际阈值为 120；:165-176 的步骤编号从 2 开始，原第 1 步清理已移入 MemoryConsolidator 事务（:165 注释已说明）；EpisodicConsolidator.ts:154 与 MemoryConsolidator.ts:91/:187/:259 是残缺的 @returns。纯注释漂移。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "注释改为 ≤120 字；步骤重新编号，并注明清理在 MemoryConsolidator 事务内完成；删除或补全残缺的 @returns。纯注释改动。",
+      "behaviorChange": "none"
+    }
+  ]
+}

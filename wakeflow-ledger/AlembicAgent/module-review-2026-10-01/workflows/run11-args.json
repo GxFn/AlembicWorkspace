@@ -1,0 +1,92 @@
+{
+ "packages": [
+  {
+   "key": "RED-P1",
+   "layer": "L5-agent-execution",
+   "id": "P04",
+   "issueIds": [
+    "I26"
+   ],
+   "title": "脱敏阶段 1：四个历史版本零回退的底线（先堵泄漏）",
+   "severity": "high",
+   "category": "security-tightening",
+   "behaviorChange": "visible",
+   "files": [
+    "src/agent/utils/Redaction.ts",
+    "src/agent/utils/redaction/frozenBaselines.ts",
+    "src/agent/utils/redaction/hiddenSpans.ts",
+    "src/agent/utils/redaction/legacyFloor.ts",
+    "test/Redaction.test.ts",
+    "test/redaction-legacy-floor.test.ts",
+    "test/redaction-floor-properties.test.ts",
+    "test/redaction-differential-safety.test.ts",
+    "test/fixtures/redaction-catalog/",
+    "test/fixtures/redaction-baselines/",
+    "test/EvidenceLedgerBoundary.test.ts",
+    "config/side-effect-doctrine.json"
+   ],
+   "deps": [],
+   "decision": {
+    "recommendation": "用户决定（2026-10-19）：脱敏设计 D1–D14 全部按推荐。本包实施阶段 1：D1 基线取四个历史版本；D2 接受仍走脱敏的出口误伤回到四版并集水平（I26 的 17 条“源码原样”用例改为断言遮住，1 条 URL 精确输出用例同步）；D3 裸换行视为结构、JSON 字面量内的转义换行阶段 1 严格按内容处理；D13 性能预算（语料 ≤2.5 倍、对抗输入 ≤8 倍且线性）；D14 阶段 1 单独提交。",
+    "agentSidePart": "只改 Redaction.ts 内部并新增 src/agent/utils/redaction/ 下三个内部模块与测试；不改 EvidenceLedgerStore、ProductionEvidenceLedgerAuthority、processEvents 与任何调用点；不改 storeConfigHash；redactDeveloperText 签名不变。",
+    "dependsOn": "无"
+   },
+   "note": "本包是脱敏重新设计的阶段 1。设计文档：工作区台账 module-review-2026-10-01 目录（即上面“完整描述”里 layers/ 的上一级）下的 redaction-design-2026-10-19.md，必须先完整阅读第 1、3.2、4.1–4.4、4.6、6（阶段 1 与“门禁与复查口径”）、7、8 节和附录 A、B、C。辅助材料（本地暂存，未入库）：tmp/ctl/redaction-analysis/ 下的 design-safety-first.md（附录 A 原型、附录 C 精确 oracle 与证明义务）、failures.md 与 failures-probe-results.json（失败目录与变体，可直接转成语料）、anatomy.md、consumers.md、fidelity.md；tmp/ctl/redaction-failure-inputs.json（7 条审计主张与 6 轮复查意见原文）。\n【不要做的事】不要恢复 tmp/review-patches/L5-P4c.patch 或 L5-P4d.patch 中对 Redaction.ts 的任何改动（那两次尝试已撤回，按值形态放行的路线已被否决）。可以复用 L5-P4d-new.tar 里的 test/redaction-differential-safety.test.ts 与 test/fixtures/redaction-baselines/*（用 tar -xf 解到临时目录查看后再取用）：(A) 组单调断言作为门禁并把基线扩到四个，(B) 组只作代价报告、不作断言。\n【要做的事】按设计第 4.3 节与附录 B 实现：\n1. Redaction.ts：现有实现改名为内部函数 redactWithCurrentRules（规则代码一行不改）；redactDeveloperText 成为门面（签名不变）；另导出内部纯函数 redactDeveloperTextWithReport(x) 返回 {text, report}，report 只含计数与种类、不含正文。不要从任何 index 转出这些内部符号。\n2. src/agent/utils/redaction/frozenBaselines.ts：v0=246055e、v1=1b394ce、v2=d113986 三个版本 Redaction.ts 的原样副本（git show <blob>:src/agent/utils/Redaction.ts），只把导出名改为 redactAt246055e 等；文件头写明来源 blob、合成标记词表与“禁止修改”。若原样副本含模块级带 g 标志的正则等被 doctrine lint 视为模块状态的写法，按 config/side-effect-doctrine.json 现有登记方式处理（登记或改成调用时构造），但不得改变行为，并由黄金摘要测试证明。\n3. hiddenSpans.ts：T_ABS/T_SUB 两种标记词法、alignToInput（夹逼对齐）、hiddenSuperset（含边界修剪 R-Q）、hiddenSubset、非规范载体守卫（设计 6 节阶段 1“两项防泄漏加固”第一项）。\n4. legacyFloor.ts：残差、补遮（patchOnto，放置有歧义或通配段时整段补遮）、后置条件自检（失败时整行遮为 [redacted-unaligned] 并写 report）、不动点（≤8 轮）、FloorReport。\n5. 标记文字不变，只新增 [redacted-unaligned]，并由词表锁定测试钉住。\n【测试与门禁】严格按设计第 6 节阶段 1“测试要求”1–7：回归语料（失败目录 151 例各跑裸文本与 {\"stdout\":…} 载体两种形态，加 3.2 节新发现、Azure SAS sig=、两例渲染泄漏输入、结构化 P1 串行组合反例与两个方向反例）；差分基准用哨兵 oracle 与唯一字符精确 oracle（≥30 万次检查、0 漏判）；固定种子模糊（语法网格 ≥48,000、对抗 ≥40,000、载体三明治约 3,300）；证明义务（黄金摘要、标记词表锁定、对齐器变异测试、v0–v2 追踪重放作独立位置 oracle）；性质（幂等、裸换行守恒、确定性）；消费者集成（设计列出的 8 个测试文件不改且全部通过）；真实语料报告（三仓文件、可能露出的字符必须为 0、改写文件与行数、耗时）写进返回的 notes。提供并导出测试夹具 assertNoLegacyRegression(input)（放在测试辅助文件或 legacyFloor 的内部导出），供复查者机械判定。test/EvidenceLedgerBoundary.test.ts 中“Redaction 不引用 Pcv”的检查扩展到 src/agent/utils/redaction/。模糊测试单文件运行时间控制在 90 秒内（可用 describe 级超时），超出时减少每类样本数但不得低于上述下限，并在 notes 中报告实测耗时。\n【验收】以上全部通过；语料耗时 ≤ HEAD 的 2.5 倍、对抗输入 ≤8 倍且线性（在 notes 中给出实测倍数）；typecheck、lint、lint:naming、lint:layer-contract、lint:public-api-boundary、公开签名 15/451 不变、全量测试通过。提交说明写明：约 2.8% 文件的在途 code.read 条目会一次性判 stale 并自愈；storeConfigHash 保持不变（已知债务，阶段 3 一次性轮换）；可见证文件 761→759；I26 用例按用户决定 D2 改为断言遮蔽。\n【复查口径（覆盖通用复查维度中与之冲突的部分，复查者必须遵守）】按设计文档第 6 节“门禁与复查口径”表判定：\n- 阻塞：任一基线（246055e、1b394ce、d113986、b60a61e 四个历史版本）遮住、新版没遮住的字符出现在脱敏出口里（违反不变量 S）。复查者应把自己构造的任何输入交给本包提供的攻击夹具 assertNoLegacyRegression(input)，按精确 oracle 机械判定，并且至少独立构造 30 个覆盖 PEM 截断与行前缀、URL/DSN、JSON 载体三明治、L-13/L-14/L-15、logfmt 的攻击输入；幂等或裸换行守恒被破坏；标记词表之外出现新的合成标记；冻结副本与 git blob 行为不一致；性能门禁超标；越出本阶段范围（新增检测器、按值形态放行、改 storeConfigHash、改消费者）。\n- 不阻塞：脱敏通道里的新误伤（用户已按 D2 接受阶段 1 的误伤回升，不得以“源码被遮”为由驳回）；四个版本都漏的写法（记 nonBlocking，进入阶段 4 backlog）。"
+  },
+  {
+   "key": "RED-P2",
+   "layer": "L5-agent-execution",
+   "id": "P04",
+   "issueIds": [
+    "I26"
+   ],
+   "title": "脱敏阶段 2（方案 C）：循环台账回读原文、原文摘要 freshness 与台账加固",
+   "severity": "high",
+   "category": "security-tightening",
+   "behaviorChange": "visible",
+   "files": [
+    "src/agent/evidence/EvidenceLedgerStore.ts",
+    "src/tools/runtime/handlers/evidence.ts",
+    "src/tools/runtime/handlers/recipeProductionAdapter.ts",
+    "src/agent/evidence/evidenceFileClass.ts",
+    "src/agent/evidence/EvidenceCapture.ts",
+    "test/evidence-ledger-readback.test.ts",
+    "test/evidence-ledger-hardening.test.ts",
+    "test/evidence-file-class.test.ts"
+   ],
+   "deps": [],
+   "decision": {
+    "recommendation": "用户决定（2026-10-19）：D4 采用方案 C（落盘仍脱敏；evidence.get 对带 range 的 code.read 条目在 fresh 时回读文件原文，否则返回存储内容并附 redaction 标注）；D7 台账加固（目录 0700、文件 0600、在 evidence-ledger/ 下写内容为 * 的自忽略 .gitignore、打开旧文件时 chmod 收紧），保留期与清理另立包。",
+    "agentSidePart": "只做方案 C 与 D7；不做方案 b2（不新增 loop-evidence profile、不原文落盘）；不新增 EvidenceEntryDraft/EvidenceEntry 字段；不改 storeConfigHash；不改公开导出。",
+    "dependsOn": "无（与 RED-P1 代码独立）"
+   },
+   "note": "本包是脱敏重新设计的阶段 2（方案 C）。设计文档：工作区台账 module-review-2026-10-01 目录（即上面“完整描述”里 layers/ 的上一级）下的 redaction-design-2026-10-19.md，必须先完整阅读第 2.2、4.5、4.7、6（阶段 2）、7、8（D4、D7）、9 节。辅助材料（本地暂存，未入库）：tmp/ctl/redaction-analysis/ 下的 design-safety-first.md（附录 A 原型、附录 C 精确 oracle 与证明义务）、failures.md 与 failures-probe-results.json（失败目录与变体，可直接转成语料）、anatomy.md、consumers.md、fidelity.md；tmp/ctl/redaction-failure-inputs.json（7 条审计主张与 6 轮复查意见原文）。\n【要做的事】按设计 4.7 节“阶段 2（方案 C）”：\n1. EvidenceLedgerStore.ts：redactor 签名扩为 (text, context?) => string（单参旧函数仍可赋值）；append 时对带 file 与 range 的条目记录 HMAC-SHA256(实例密钥, 原文切片)，密钥用 crypto.randomBytes 生成，属实例状态、不落盘、不进模块级状态；checkFreshness 有摘要时按原文比对，没有摘要（seed、跨进程续跑）时退回现有脱敏哈希比对，并记诊断说明走了哪条路径；D7 加固：新建目录 0700、文件 0600，在 evidence-ledger/ 下写内容为 * 的 .gitignore（已存在则不覆盖），打开已有旧文件时尝试 chmod 收紧（失败记 warn，不中断）。\n2. src/tools/runtime/handlers/evidence.ts：evidence.get 对带 range、文件类别不是 secret-bearing 的 code.read 条目及 E-n@a-b 子区间，在项目根内解析路径（越界拒绝）、只读一次文件缓冲区、在同一份缓冲区上判 freshness；fresh 返回原文切片并标 verbatim: true；stale 或读取失败返回存储内容并附 redaction: {markers, lines} 标注与“需要逐字代码请对 file:range 调用 code.read”提示。回读原文不得写回台账。\n3. 新增 src/agent/evidence/evidenceFileClass.ts：设计 4.5 节文件分类表（secret-bearing / source / config 与其他，名称优先规则，token 只对配置类扩展名生效），写成数据并配测试；terminal 条目一律按终端处理（其 file 不可信）。secret-bearing 文件条目不回读并丢弃 range。\n4. recipeProductionAdapter.ts：coreCode 含 [redacted 标记时记诊断原因 copied-redacted-evidence 并给出重试提示；若原因枚举属于公开类型，只写诊断，不扩充枚举。\n5. EvidenceCapture.ts 循环路径（直接 append 处）补变换诊断：条目 id、file、tool、原长度、存储长度、规则种类，限流，不含正文。\n【测试】严格按设计第 6 节阶段 2“测试要求”1–7（P5 反例转正例：apiKey: this.apiKey 经入账、E-1@2-5、prepareRecipeProductionItem 得 bounded-match；P3 的 4 个假 fresh 样本在同一进程内判 stale；stale/不可读返回存储内容与标注；secret-bearing 不回读并丢 range；并发改写与路径越界；0600/0700 与 .gitignore；production-evidence-ledger-authority 测试保持通过、宿主 capture 行为不变；I26 意图在消费者层重新断言：password: string;、if (token === null) 等源码经 evidence.get 回读后与文件逐字节一致）。测试写在本包列出的新测试文件里；如需改既有测试文件，按通用规则先查 git status 再决定或回报 needs-files。\n【验收】以上测试通过；宿主 capture 行为不变；15/451 不变；循环路径变换有诊断；回读原文不出现在开发者事件里（事件仍经 processEvents 脱敏）。\n【复查口径】阻塞：回读原文被写回台账或进入未经脱敏的开发者事件；secret-bearing 文件被回读；路径越出项目根；判定与返回不是同一份字节；HMAC 密钥落盘或成为模块级状态；改了 storeConfigHash 或公开导出；宿主 capture 行为变化。不阻塞：脱敏通道里的误伤（属于阶段 1 已接受的代价）。"
+  },
+  {
+   "key": "RED-P3a",
+   "layer": "L7-agent-evidence-production",
+   "id": "P11",
+   "issueIds": [
+    "C03"
+   ],
+   "title": "脱敏阶段 3 的 Agent 侧：严格链逐字节见证 profile 与格式闸门（L7-P11 方案 b）",
+   "severity": "high",
+   "category": "cross-repo",
+   "behaviorChange": "visible",
+   "files": [
+    "src/agent/evidence/ProductionEvidenceLedgerAuthority.ts",
+    "src/agent/evidence/EvidenceLedgerStore.ts",
+    "src/agent/evidence/witnessGate.ts",
+    "test/production-evidence-witness-profile.test.ts"
+   ],
+   "deps": [],
+   "decision": {
+    "recommendation": "用户决定（2026-10-19）：D5 采用逐字节见证 profile，存储归 Agent；写盘前用 T1 子集（带前缀 token、JWT、带正文的 PEM 私钥块）拒绝命中文件；接受评审 compiledPrompt 与宿主 checkpoint 含原文（Q2）；D6 storeConfigHash 只为见证 profile 引入新值，默认 profile 的轮换随宿主切换一次完成。这同时答复了 L7-P11 的待答问题。",
+    "agentSidePart": "Agent 侧新增 contentProfile: 'verbatim-witness'（ProductionEvidenceLedgerCoordinatesV1 的可选类型字段，用户已批准）；见证路径 <dataRoot>/.asd/evidence-witness/<runId>/；逐字节写入、不截断、单文件 1 MiB 上限、UTF-8 往返校验、T1 子集闸门；默认 capture 行为与默认 profile 的 storeConfigHash 都不变。宿主切换 openFactEvidenceAuthority、预检、旧台账处理与信任登记轮换由总控另行跨仓派发，本包不碰宿主与 Core。",
+    "dependsOn": "宿主切换（跨仓，另行派发）"
+   },
+   "note": "本包是脱敏重新设计阶段 3 的 Agent 侧，即 L7-P11 方案 b。设计文档：工作区台账 module-review-2026-10-01 目录（即上面“完整描述”里 layers/ 的上一级）下的 redaction-design-2026-10-19.md，必须先完整阅读第 2.2、4.5（W 两行）、4.8、4.9、6（阶段 3）、7.1、7.3、8（D5、D6）节；L7-P11 原决策见 layers/L7-agent-evidence-production-decisions.json（packageId=P11），其“现在只做诊断”的部分已在提交 9781ea5 落地。\n【要做的事】\n1. ProductionEvidenceLedgerAuthority.ts：ProductionEvidenceLedgerCoordinatesV1 增加可选类型字段 contentProfile?: 'redacted-evidence' | 'verbatim-witness'（缺省等于现状 redacted-evidence）。verbatim-witness 时：使用独立路径 <dataRoot>/.asd/evidence-witness/<runId>/；capture 逐字节写入（不调用任何 redactor、不截断）；单文件超过 1 MiB、UTF-8 往返不一致、命中见证闸门时，在写盘前抛带理由的 Error（理由只含规则种类与文件路径，不含正文），台账不新增行；storeConfigHash 纳入 profile、上限与策略 id，因此与默认 profile 不同。默认 profile 的写入内容、截断、路径与 storeConfigHash 全部保持不变（宿主切换前不能打断续跑的严格会话）。\n2. 新增 src/agent/evidence/witnessGate.ts：见证闸门只用 T1 中三类高置信形态——带前缀的 token（ghp_/gho_/ghu_/ghs_/ghr_、github_pat_、glpat-、xox[abposr]-、(sk|rk)_(live|test)_、npm_、sk-ant-、AIza，带 gitleaks 式左右边界）、JWT（三段 base64url 且前两段解码为 JSON）、带正文的 PEM 私钥块（BEGIN … PRIVATE KEY 后至少一行长度 ≥16 的 base64 正文）；URL userinfo 不进闸门。写成数据规则 {id, pattern, examples, negativeExamples} 并在测试里遍历正反例。按设计 4.8 节在三仓源码上实测命中数，写进 notes。\n3. EvidenceLedgerStore.ts：支持见证路径（不截断、不脱敏、contentHash = sha256(原文)），与默认路径隔离；目录与文件权限与阶段 2 的加固一致（0700/0600），若阶段 2 尚未提交，就在本包内为见证路径单独设置。\n【测试】设计第 6 节阶段 3 的 Agent 侧测试：9,000 字符、含 apiKey 字面量与 PEM 注释（非私钥正文）的文件经见证 capture 后 content === 原文并通过 Buffer.equals；命中 T1、超过 1 MiB、非 UTF-8 的文件都在写盘前拒绝且台账无新行；见证路径与 storeConfigHash 都不同于默认 profile；默认 capture 行为不变（既有 production-evidence-ledger-authority 测试全部通过）。\n【验收】以上通过；运行时绑定 15/451 不变（只有类型增量）；在 notes 中写清宿主需要做的事（openFactEvidenceAuthority 改用 contentProfile: 'verbatim-witness'、写入前预检全部文件、旧台账换 runId 或明确失败、信任登记轮换一次），供总控写入跨仓派发说明。\n【复查口径】阻塞：见证路径上出现任何字节变换或截断；超限、非 UTF-8 或命中闸门时仍写盘；默认 profile 的行为或 storeConfigHash 被改变；闸门理由或日志带出正文；改了宿主或 Core。"
+  }
+ ],
+ "maxRunning": 2
+}

@@ -1,0 +1,11 @@
+{
+  "verdict": "confirmed",
+  "reasoning": "当前代码 input.ts:94-108 的 stripProjectNamePrefix 构造 ^<projectName>\\s*[的—–-]?\\s*（i 标志），项目名之后既不要求分隔符也不要求词边界，因此任何以项目名（不区分大小写）开头的单词都会被截掉前缀。buildSubmissionInput（:216-218）在 knowledge.submit 主路径上无条件执行，直接改写调用方 params.title，随后 item = {...params, title} 取改写后的值，标题既进入 Core 写入，也作为 authoring.ts:72 同题止损计数 key 和后续所有 [knowledge.submit] 日志里的标题；改写本身没有任何日志。探针直接复现：/p/web + 'WebSocket 重连退避策略' → 'Socket 重连退避策略'；/p/api + 'Apis 分页约定' → 's 分页约定'；/p/Alembic + 'AlembicCore 包入口约束' → 'Core 包入口约束'；/p/Kingfisher + 'KingfisherManager 缓存策略' → 'Manager 缓存策略'；而预期场景 'web 的路由约定' → '路由约定' 正常。尤其值得注意：scanPrompts.ts:31/76、insightProducer.ts:77、producerRetry.ts:13 都要求模型\"使用项目真实类名\"作标题，而 Swift/ObjC 等生态普遍以项目名作类名前缀（KingfisherManager、AlamofireSession 等），因此该输入在真实冷启动中是常见而非边缘情况。上一轮台账（files.json R04 input.ts）只记录了\"会改 params.title、可改纯投影、未证实用户结果错误\"，没有讨论词边界问题，也没有将其登记为有意设计；仓内无针对该函数的测试。未找到可驳倒的理由。严重度维持 medium：不丢数据、不阻断主路径，但会写入被截坏的标题（宿主可见、持久化），且无日志难以回溯。",
+  "reachable": "yes",
+  "realCallChain": "宿主 ../Alembic 冷启动/内部 Agent 调用 knowledge.submit 工具 → src/tools/runtime/handlers/knowledge/submission.ts:34 prepareSubmission(params, ctx) → authoring.ts:56 buildSubmissionInput(params, ctx) → input.ts:217 params.title = stripProjectNamePrefix(title, ctx.projectRoot)（projectRoot 为用户项目根，basename 即项目名）→ item.title → authoring.ts:72 titleKey 止损计数 / Core 写入",
+  "probe": "tmp/review-probes/U17-F4/strip.probe.test.ts：直接调用 buildSubmissionInput，断言 5 个用例的 item.title 分别为 'Socket 重连退避策略'、's 分页约定'、'Core 包入口约束'、'Manager 缓存策略'、'路由约定'，且 params.title 被原地改写为同值；npx vitest run --config tmp/review-probes/vitest.probe.config.mts --maxWorkers=1 U17-F4 → 1 passed（复现成立）。",
+  "adjustedSeverity": "medium",
+  "fixGuidance": "要求项目名后紧跟分隔符或串尾，例如 ^<escaped>(?=$|[\\s的—–:：\\-])\\s*[的—–:：\\-]?\\s*；发生改写时打 info 日志（含原标题、新标题、项目名）；改为纯投影：在 item 上设置 title，不改调用方 params。补测试：WebSocket/Apis/AlembicCore/KingfisherManager 不被截断，'web 的路由约定'、'Web - 路由约定' 仍被去前缀，params 不被改写。公开面不变。",
+  "behaviorChange": "visible",
+  "contractRisk": "入库标题对以项目名开头的类名/单词不再被截断（宿主可见的知识标题变化）；止损计数 key 随之变化，同一会话内无影响。params 不再被原地改写，若有调用方依赖改写后的 params.title（仓内未发现）会受影响。不涉及导出名或种类，公开面签名不变。"
+}

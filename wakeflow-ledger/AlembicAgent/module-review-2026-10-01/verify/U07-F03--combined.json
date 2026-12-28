@@ -1,0 +1,12 @@
+{
+  "id": "U07-F03",
+  "verdict": "confirmed",
+  "reachable": "yes",
+  "adjustedSeverity": "low",
+  "behaviorChange": "internal",
+  "realCallChain": "OpenAiTransport.ts:82/132、ClaudeTransport.ts:56、GoogleTransport.ts:56/98、DeepSeekTransport.ts:95 的 catch -> normalizeSdkError(sdkErrors.ts:15) -> 抛出无 cause 的新 Error(code=LLM_INVALID_REQUEST/LLM_INVALID_RESPONSE) -> ReliabilityController.run(reliability.ts:283) -> classifyLlmError：两类都不可重试；LLM_INVALID_RESPONSE 无 status 被判为 isServerError -> recordFailure（未到阈值时无日志）；reliability.ts:348 的首次失败诊断只在 isNetworkError 或 err.cause 存在时打印，因此这两条分支整条链上没有任何日志 -> 错误继续上抛到 AgentRuntime（:300/:463/:476）只以 err.message 形式出现。",
+  "probe": "tmp/review-probes/U07-F03/sdk-error-diag.probe.test.ts（4/4 通过）：①InvalidArgumentError(argument=temperature) 归一化后经 ReliabilityController.run，thrown.cause 为 undefined、onLog 收到 0 条日志，argument 名丢失；②InvalidPromptError 同样 0 条日志；③TypeValidationError 归一化后 circuitFailures=1 且 0 条日志；④反证建议修复的隐患：若按建议给归一化错误挂 { cause: sdkErr }，reliability.ts:348-352 会把 cause.message 打进 warn 日志，而 TypeValidationError.message 含 JSON.stringify(value)（@ai-sdk/provider dist :351-353），即响应正文进入日志（探针中 SECRET-RESPONSE-BODY 出现在日志里）。",
+  "reasoning": "驳斥尝试：(a) 丢弃原始 SDK message 是有意设计——sdkErrors.ts:47 注释与 errors.ts createLlmHttpError 只保留净化后的 causeName，上一轮台账 files.json 也把该文件定位为『SDK 异常归类为安全 Agent 错误事实』；但该意图只解释了『不复制 message』，并不要求『连 argument/functionality/校验字段这类安全元数据和一条诊断都不留』。(b) 错误并非完全不可定位：最终 message 带 provider 与 SDK 错误类名（如『deepseek SDK request rejected (AI_InvalidArgumentError)』），会经 AgentRuntime 暴露，所以不是静默吞错。(c) 探针证实归类分叉本身无任何日志、LLM_INVALID_RESPONSE 计入熔断时未到阈值同样无日志，违反『错误归类必须有可定位诊断』的仓库规则，排障时无法知道是哪个参数/哪个字段。综合：问题真实可达，但影响限于排障效率，且最终错误含类名，严重度下调为 low。另外，审阅者建议中『保留 { cause: err }（仅进程内可见，不进日志）』的前提不成立：reliability.ts:348 会在首次失败时打印 cause.message，TypeValidationError/InvalidPromptError 的 message 含响应正文或 prompt 内容，照搬会造成敏感内容进入日志，必须修正建议。审阅者举的 sdkProtocol.ts:166 toolCallId 为空触发 InvalidPromptError 只是推测场景，未验证 SDK 是否会因此抛错，不作为依据。",
+  "fixGuidance": "在 sdkErrors.ts 的三条非 HTTP 分支各打一条结构化诊断（Logger 或返回错误上的安全标量字段），只记录 provider、err.name、InvalidArgumentError.argument、UnsupportedFunctionalityError.functionality、TypeValidationError.context?.field/entityName（不记录 value）、2xx APICallError.statusCode；不要把原始 SDK 错误挂到 cause 上（reliability.ts:348 会打印 cause.message，泄露响应正文/prompt）。若需要 cause，应仿照 createLlmHttpError 用 new Error(err.name) 这类净化后的 cause。错误 code 与 message 格式保持不变，公开面不变。",
+  "contractRisk": "低：不改导出与错误 code；若新增 cause 必须是净化后的 Error，否则会触发 reliability 首次失败日志把 SDK 原始 message（含响应 body/prompt）写入宿主日志。新增安全标量字段对宿主只是附加属性。"
+}

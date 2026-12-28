@@ -1,0 +1,310 @@
+{
+  "unitId": "U30",
+  "moduleSummary": "U30 覆盖工具管道的三块叶子（阶段动作门 phaseGates、唯一宿主路由桥 runtimeBridge、提交登记 submissionLedger）和公开的 FanOutStrategy。工具管道三文件职责清晰，均只被 ToolExecutionPipeline 装配，阻断经 engine 统一记 recordBlockedTool。主要问题有四类。(1) 阶段动作约束分散在三处：执行门（phaseGates）、schema 广告（AgentRuntime#getIterationToolSchemas）和提示文本（LLMInputAssembly/SystemPromptBuilder），已出现漂移：analyst RECORD 阶段只在广告面收窄，运行时没有对应的门；producer 门放行 code.read，但能力白名单和提示都禁止读源码。(2) Core RecipeProductionGateway 的 UnifiedValidator 直接持有调用方传入的 submittedTitles/Triggers/Patterns 同一个 Set，校验一通过就写入。这样 submissionLedger『只在真实创建后登记』的契约被绕过，它自己的登记也变成与 Core 重复的第二份实现（含手抄的 codeFingerprint）。(3) runtimeBridge 向宿主请求投影了 cache/policyValidator/sessionToolCalls/currentRound 四个无人读取的字段。(4) FanOutStrategy 没有生产宿主调用方（宿主走 AgentRunCoordinator），但作为公开 API 有三处真实语义错误：默认 SingleStrategy 子项超时或降级仍算 completed；串行化后共享 tracker 的终态会泄漏给下一个子项；tier 0 被并入 tier 1 并发执行。",
+  "files": [
+    {
+      "path": "src/agent/runtime/toolPipeline/phaseGates.ts",
+      "lines": 211,
+      "readCompletely": true,
+      "responsibility": "场景级动作约束中间件（只有 before 钩子）：Evolution 重试只允许 knowledge.manage(evolve/deprecate/skip_evolution)；QualityGate record_repair 只允许 note_finding 和只读 evidence；analyst VERIFY 只允许 code.read/outline、聚焦的 graph.query、note_finding/memory 读和 evidence 读；producer 在 PRODUCE 只允许 submit 类动作，在 SUMMARIZE 禁用全部工具。不拥有工具白名单（allowlistGate）、schema 广告（AgentRuntime）、记账和路由。",
+      "interface": [
+        {
+          "name": "evolutionDecisionGate",
+          "kind": "const ToolMiddleware",
+          "contract": "before(call, ctx)：只在 sharedState._evolutionDecisionOnly===true 时生效。call.name==='knowledge' 且 args.action==='manage'，并且 params.operation∈{evolve,deprecate,skip_evolution} 且 params.id 为真时返回 undefined（放行）；其余返回 {blocked:true,result:{error}}。不抛错，没有取消语义。"
+        },
+        {
+          "name": "recordRepairOnlyGate",
+          "kind": "const ToolMiddleware",
+          "contract": "before：只在 sharedState._recordRepairOnly===true 时生效。放行直接 note_finding、memory.{note_finding,recall,get_previous_evidence} 和 evidence.{get,search}；其余返回 blocked。"
+        },
+        {
+          "name": "analystVerifyOnlyGate",
+          "kind": "const ToolMiddleware",
+          "contract": "before：只在 tracker.pipelineType==='analyst' 且 phase==='VERIFY' 时生效。放行 code.read/outline、evidence 读、note_finding/memory 读，以及 type 在 8 种聚焦类型之内且带 entity/symbol/name/path 的 graph.query；其余返回 blocked。"
+        },
+        {
+          "name": "producerSubmitOnlyGate",
+          "kind": "const ToolMiddleware",
+          "contract": "before：只在 tracker.pipelineType==='producer' 时生效。SUMMARIZE 阶段阻断全部调用；PRODUCE 阶段放行 evidence 读、knowledge.submit、code.read、memory.recall、meta.review；其他阶段不干预。"
+        }
+      ],
+      "consumers": [
+        "src/agent/runtime/ToolExecutionPipeline.ts（createToolPipeline 默认装配顺序：allowlist→bounds→safety→evolution→recordRepair→analystVerify→producer→cache…；同时再导出）",
+        "src/agent/runtime/index.ts（再导出 analystVerifyOnlyGate/evolutionDecisionGate/recordRepairOnlyGate；producerSubmitOnlyGate 只在 ToolExecutionPipeline 层导出）",
+        "宿主 ../Alembic/lib、../Alembic/bin：无直接导入，经 AgentRuntime 默认管道间接生效"
+      ],
+      "dependencies": [
+        "./callNormalization.js（getToolAction/getToolParams/isDirectNoteFindingCall）",
+        "./contracts.js（BeforeVerdict/ToolCall/ToolPipelineContext 类型）"
+      ],
+      "failureHandling": "门本身不抛错。阻断返回 {blocked:true,result:{error}}，由 engine.runBeforeMiddlewares 设置 metadata.blocked 并调用 diagnostics.recordBlockedTool 留痕；engine 的 before 短路之后仍运行全部 after。门没有取消和超时语义，依赖 tracker/sharedState 的标志位。",
+      "testCoverage": "test/EvidenceToolAndQuota.test.ts 覆盖 recordRepairOnlyGate 放行 evidence、阻断 code；test/evidence-recording-phase-chain.test.ts 覆盖 record_repair 端到端放行/阻断和 analyst VERIFY 的阻断/放行矩阵；test/ExplorationStrategies.test.ts 约第 400 行覆盖 producer PRODUCE 阻断 detail/meta.tools/terminal、放行 submit/review；test/runtime-efficiency.test.ts:673 覆盖 producer 放行 evidence.get/search。缺口：evolutionDecisionGate 零测试；producer SUMMARIZE 全阻断没有测试；analyst RECORD 阶段没有门，也没有测试。",
+      "layerFit": "位于 agent/runtime/toolPipeline，属于 agent 层运行时策略，分层合适。但阶段动作策略被拆成三份事实源（本文件执行、AgentRuntime#getIterationToolSchemas 广告、LLMInputAssembly/SystemPromptBuilder 文本），已出现漂移，建议收敛为单一阶段动作表（与决定④阶段策略对象相关）。",
+      "verdict": "needs-fix"
+    },
+    {
+      "path": "src/agent/runtime/toolPipeline/runtimeBridge.ts",
+      "lines": 170,
+      "readCompletely": true,
+      "responsibility": "管道的唯一宿主执行端口：把 ToolCall（含直接 note_finding 的翻译）装配成 ToolCallRequest，保留共享对象身份（sharedState/submitted*/memoryCoordinator/evidenceLedger）；在真实路由入口前做最后一次取消检查，调用 runtime.toolRouter.execute，把 envelope 写回 metadata 并投影成管道结果；宿主抛错时归一为 {error}。不拥有权限判断（各门）、缓存（duplicateCache）和结果格式化（toolReceipt）。",
+      "interface": [
+        {
+          "name": "executeRuntimeToolCall",
+          "kind": "async function (ToolExecutor)",
+          "contract": "(call, context, metadata) => Promise<unknown>。成功时返回 envelope.structuredContent，若其为 undefined 则返回 projectToolResultOrdinaryOutput(envelope)，并写 metadata.envelope/cacheHit/cacheMiss；envelope 非 ok 且 status∈{blocked,needs-confirmation,aborted,timeout} 时置 metadata.blocked 并调用 recordBlockedTool。装配后 signal 已取消时不调用宿主，返回 {status:'aborted',error}，置 blocked，记录 cancelReason=abort_signal 和 TOOL_HOST_DISPATCH_CANCELLED 警告。装配或宿主抛错时返回 {error:message}（不置 blocked），记 TOOL_HOST_EXECUTION_FAILED。finally 写 metadata.durationMs。从不向外抛错。"
+        }
+      ],
+      "consumers": [
+        "src/agent/runtime/ToolExecutionPipeline.ts（ToolExecutionPipeline.execute 把它作为 executor 注入 executeToolPipeline）",
+        "宿主：../Alembic/lib/injection/modules/AgentModule.ts 注入的 toolRouter（ToolRouterAdapter）是接收端；../Alembic/lib/tools/ToolScopeResources.ts 读取 request.runtime.resourceScope 和 request.actor.role"
+      ],
+      "dependencies": [
+        "#tools/kernel/index.js（projectToolResultOrdinaryOutput、ToolCallRequest/ToolResultEnvelope 类型）",
+        "../../policies/index.js（SafetyPolicy 类作为 policies.get 的键）",
+        "./callNormalization.js（toExecutableToolCall）",
+        "./contracts.js"
+      ],
+      "failureHandling": "请求装配与宿主调用在同一个 try 中。取消检查位于装配之后、execute 之前；宿主执行中的取消由 ToolRouterAdapter 映射为 aborted envelope。异常统一转为 {error}，不缓存（duplicateCache.after 依据 readToolObservation.ok 拒收）。诊断警告不带异常原文，也不区分装配失败和宿主失败。",
+      "testCoverage": "test/AgentRuntime.test.ts:1343『runtime safety evaluation to host dispatch』覆盖安全策略回调中取消后不派发、cancelReason=abort_signal；test/runtime-efficiency.test.ts 约第 589–615 行覆盖宿主抛错后不缓存、恢复后再缓存，约第 700 行覆盖 note_finding 深度槽经桥透传；test/evidence-recording-phase-chain.test.ts 覆盖 router 收到的 toolId。缺口：没有测试断言 BLOCKING_ENVELOPE_STATUSES 各状态会置 blocked；没有测试覆盖装配阶段抛错的分类。",
+      "layerFit": "agent→tools（kernel 类型与投影函数）符合分层契约；作为唯一宿主路由边界放在 toolPipeline 合适。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/runtime/toolPipeline/submissionLedger.ts",
+      "lines": 238,
+      "readCompletely": true,
+      "responsibility": "after 中间件 submitDedup：只在 knowledge.submit 被确认持久化（isPersistedSubmission：ok + status=created + id + lifecycle pending/staging）后，把标题、trigger、代码指纹登记到 sharedState 的三个 Set，并在 producer 循环中维护 _producerSubmitLedger 覆盖台账（供 LLMInputAssembly 投影给模型）。不执行提交、校验、修复或权限决策。",
+      "interface": [
+        {
+          "name": "submitDedup",
+          "kind": "const ToolMiddleware（只有 after）",
+          "contract": "after(call, result, ctx, meta)：meta.blocked、非 knowledge.submit、或未持久化时直接返回。否则：(a) producer 循环下 upsert _producerSubmitLedger 条目（按标题去重），并重算 createdCount；(b) 若 sharedState.submittedTitles 存在，加入小写标题、小写 trigger（submittedTriggers 存在时），以及 pattern 长度≥30 时的 200 字指纹（长度≥20）；(c) 置 meta.isSubmit=true。不抛错（除非 Set 被替换为非 Set）。"
+        }
+      ],
+      "consumers": [
+        "src/agent/runtime/ToolExecutionPipeline.ts（默认管道最后一个中间件；再导出）",
+        "src/agent/runtime/index.ts（再导出 submitDedup）",
+        "src/agent/runtime/LLMInputAssembly.ts:447（读取 _producerSubmitLedger 并压缩投影 id/payloadStored/requiredFieldsComplete/sourceCount/status/title/trigger）",
+        "src/tools/runtime/handlers/knowledge/submission.ts:52-54（把同一组 Set 作为 existingTitles/Triggers/Fingerprints 传给 Core RecipeProductionGateway）",
+        "宿主：../Alembic/lib/recipe-pipeline/generate/execution/DimensionRuntimeBuilder.ts:283-286 注入跨维度共享的 globalSubmittedTitles/Patterns/Triggers"
+      ],
+      "dependencies": [
+        "../../utils/toolOutcomes.js（isPersistedSubmission/readToolObservation）",
+        "./contracts.js",
+        "隐式依赖 Core UnifiedValidator 的指纹算法与阈值（手抄，未经 @alembic/core 导入）"
+      ],
+      "failureHandling": "所有非持久化路径静默返回（这是正常分支而非降级，无需日志）。台账在 ctx.loopCtx.sharedState 缺失时用 ??= 新建。没有错误路径；登记失败不可能被观测到。",
+      "testCoverage": "test/runtime-efficiency.test.ts:616-652 覆盖 blocked/timeout/metadata-blocked 不计提交；test/ExplorationStrategies.test.ts:431 覆盖 producer 台账 createdCount/payloadStored/requiredFieldsComplete/sourceCount；test/llm-input-layering.test.ts:975 覆盖台账投影。缺口：没有测试覆盖 trigger/指纹登记及其与 Core codeFingerprint 的一致性；没有测试覆盖『未持久化不登记』在 Core 共享 Set 下的真实行为。",
+      "layerFit": "agent 层运行时记账，位置合适；但指纹算法和阈值重复了 Core 的确定性实现，违反『不复制 Core 能力』规则。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/strategies/FanOutStrategy.ts",
+      "lines": 230,
+      "readCompletely": true,
+      "responsibility": "公开的扇出策略：按 item.tier 分组，组间串行、组内按 tiers 配置的并发度执行 itemStrategy（默认 SingleStrategy）；为每项构造 internal AgentMessage、隔离子诊断后合并；检测注入的可变循环资源（contextWindow/tracker/trace/activeContext）时降为串行；用 merge（默认 Markdown 汇总）聚合结果。不拥有宿主维度编排（生产由 AgentRunCoordinator 承担）。",
+      "interface": [
+        {
+          "name": "FanOutStrategy",
+          "kind": "class extends Strategy",
+          "contract": "constructor({itemStrategy?, tiers?=\\{1:\\{concurrency:3\\}\\}, merge?})；name='fan_out'。execute(runtime, message, opts)：opts.items 为空时返回 'No items to process'；否则返回 {...merge(itemResults), diagnostics}。每项结果为 completed 或 failed：仅当 itemStrategy 返回 outcome∈{aborted,failed,abandoned} 或父 signal 已取消时为 failed；抛错的项转为 failed 并带 error。取消时未开始的项返回 'Item cancelled before dispatch'。tiers 中的非法并发度会让 createLimit 抛 RangeError。整体不吞父级异常之外的错误。"
+        }
+      ],
+      "consumers": [
+        "src/agent/profiles/presets/index.ts:49-58（resolveStrategy 的 'fan_out' 分支；内置 preset 当前没有使用 fan_out）",
+        "src/agent/strategies/index.ts、src/agent/index.ts（公开导出）",
+        "宿主 ../Alembic/lib、../Alembic/bin：无使用（生产扇出走 AgentRunCoordinator）"
+      ],
+      "dependencies": [
+        "#shared/concurrency（createLimit）",
+        "../runtime/AgentEventBus.js、AgentMessage.js、DiagnosticsCollector.js",
+        "./pipeline/contracts.js（PipelineRuntime 类型）",
+        "./SingleStrategy.js、./Strategy.js"
+      ],
+      "failureHandling": "子项抛错时 catch (err: unknown)：markDegraded + warn('fan_out_item_failed')，转为 failed 结果；finally 合并子诊断。父 signal 取消时，未开始的子项记 abort_signal 并返回 failed，已完成但 signal 已取消的子项也判 failed。没有自身的超时（依赖外层 runOperation）。子项超时或降级（reactLoop 的 timedOut/degraded）没有被识别。",
+      "testCoverage": "test/agent-lifecycle.test.ts 约第 1295–1700 行覆盖：pipeline 子项的迭代计数、显式选项透传、strategyContext 透传、预取消不启动、共享资源串行（peak=1 且两项拿到同一 contextWindow）、真实 runtime 的 onToolCall 观察、子诊断隔离。缺口：timedOut/degraded 子项的状态判定；tier 0 与排序；串行后共享 tracker 状态是否泄漏；tier 事件计数。",
+      "layerFit": "agent/strategies 位置合适。但它与 AgentRunCoordinator 是两套分层扇出实现，语义已分叉（tier 编号、取消事件、失败判定）；去留取决于公开面收窄决定②。",
+      "verdict": "needs-fix"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U30-F1",
+      "file": "src/agent/runtime/toolPipeline/phaseGates.ts",
+      "line": 79,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "analyst RECORD 阶段只在 schema 广告面收窄为 note_finding+evidence，运行时没有对应的执行门",
+      "evidence": "phaseGates.ts:79 `if (ctx.loopCtx.sharedState?._recordRepairOnly !== true) { return undefined; }`——recordRepairOnlyGate 只认 record_repair 标志。广告面在 AgentRuntime.ts:1021-1033：`(recordRepairOnly || (tracker?.pipelineType === 'analyst' && tracker.phase === 'RECORD'))` 时只广告 `buildDirectNoteFindingSchema(true)` 和 evidence。ExplorationStrategies.ts 的注释写着 `RECORD 是 required note_finding-only 补记录阶段`，SystemPromptBuilder.ts:173-180 也写『不新增探索、搜索、图谱查询或终端验证』。analystVerifyOnlyGate（L111-114）只匹配 VERIFY。allowlistGate 只校验 allowedToolIds，而 RECORD 阶段的 allowedToolIds 仍包含 code/graph/terminal。",
+      "failureScenario": "宿主 insight analyst 进入 RECORD（toolChoice=required）后，模型凭历史中出现过的工具发出 code.search 或 terminal 调用（文本解析回退或不遵守 schema 的 provider 会这样做）。只读探针证实：tracker={pipelineType:'analyst',phase:'RECORD'}、allowedToolIds 含 code 时，createToolPipeline().execute(code.search) 的 blocked=false，router 真实执行。结果是 RECORD 轮次被探索消耗，RECORD→SUMMARIZE 所需的 note_finding 配额达不到，最终 degraded 或 record_repair_incomplete。这也违反『广告面与运行时闸一致』的 M1a 原则。",
+      "suggestedFix": "在 recordRepairOnlyGate 的生效条件中并入与广告面同一份判定：`sharedState._recordRepairOnly === true || context.recordRepairOnly === true || (tracker.pipelineType === 'analyst' && tracker.phase === 'RECORD')`。最好抽成 callNormalization 或 contracts 中的共享谓词 isRecordOnlyStage(loopCtx)，同时供 AgentRuntime#getIterationToolSchemas 使用，避免再次漂移。补测试：analyst RECORD 下 code.search 被阻断，note_finding 与 evidence.get 放行。不改变公开导出；宿主可见行为是 RECORD 阶段越界调用由执行变为 blocked。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U30-F2",
+      "file": "src/agent/runtime/toolPipeline/submissionLedger.ts",
+      "line": 82,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "Core 校验器直接改写同一组 submitted* Set，『只在真实创建后登记』的契约被绕过，本中间件的登记成为重复实现",
+      "evidence": "submissionLedger.ts:41-47 注释称 `after: 仅在提交真正创建后登记标题/trigger/指纹`，L82 `sharedState.submittedTitles.add(normalizedTitle);`。但同一组 Set 经 runtimeBridge.ts:109-111 → tools/runtime/handlers/knowledge/submission.ts:52-54 `existingTitles: ctx.runtime?.submittedTitles` 传入 Core。AlembicCore/src/domain/knowledge/UnifiedValidator.ts:70-72 `this.#titles = options.existingTitles || new Set();`（保存引用而非副本），RecipeProductionGateway.ts:813-818 在校验通过时就执行 `validator.recordSubmission(item.title, ...pattern, item.trigger)`。此时还在 Step 1.5 去重、Step 2 相似度、Step 3 合并/阻断、Step 4 KnowledgeService 创建（`reason: 'create_failed'`）之前。",
+      "failureScenario": "Producer 提交标题为 'Foo' 的候选：Core 校验通过，立即把 'foo' 和它的 trigger/指纹写入宿主注入的跨维度共享 Set（DimensionRuntimeBuilder.ts:284-286 的 globalSubmitted*）。随后 Step 4 创建失败（create_failed），或 Step 3 判定为 blocked/merged，submitDedup 正确地不登记，但 Set 中已有 'foo'。模型修正后用同一标题重试，以及其他维度使用同一 trigger 时，都会被 Core 以『标题重复』或『trigger 重复』拒绝，而库里并没有这条候选。",
+      "suggestedFix": "跨仓修复，需用户授权 Core 改动：让 UnifiedValidator 构造时复制传入的 Set（`new Set(options.existingTitles)`），批内去重只作用于副本，不回写调用方状态；Agent 侧 submitDedup 继续作为唯一的『确认创建后登记』者。在 Core 修复落地前，Agent 侧不宜自行复制 Set 作为绕行（会改变批内与跨调用的去重语义）。宿主可见行为：失败或阻断的提交不再占用标题/trigger。不改变 Agent 公开面。",
+      "confidence": "high",
+      "scope": "cross-repo"
+    },
+    {
+      "id": "U30-F3",
+      "file": "src/agent/strategies/FanOutStrategy.ts",
+      "line": 148,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "默认 SingleStrategy 子项超时或降级时仍被判为 completed，并计入『完成』",
+      "evidence": "FanOutStrategy.ts:148-152 `const failed = result.outcome === 'aborted' || result.outcome === 'failed' || result.outcome === 'abandoned' || signal?.aborted;`。只有 PipelineStrategy 会返回 outcome；SingleStrategy 直接返回 reactLoop 结果，后者用 AgentRuntime.ts:2072-2073 `...(cancelReason === 'stage_timeout' ? { timedOut: true } : {})` 和 aborted/degraded 字段表达终态，没有 outcome。L161 `error: String(result.outcome || 'cancelled')` 在父 signal 迟到取消、outcome='completed' 时会写出 error='completed'。",
+      "failureScenario": "只读探针：itemStrategy 为默认值，reactLoop 返回 {timedOut:true, degraded:true, reply:'partial'}，FanOut 给出的 itemResults[0].status='completed'，默认 merge 报『完成: 1, 失败: 0』，并把超时的部分回复当成该维度的结论。调用方据此不会重试，错误结论被下游消费。",
+      "suggestedFix": "失败判定同时识别 reactLoop 的终态字段：`result.timedOut === true || result.aborted === true || result.degraded === true`（与 outcome 并列）。error 用明确原因（如 'timeout'/'aborted'/'degraded'/outcome），不要把 'completed' 写进 error。补测试覆盖 timedOut/aborted/degraded 三种子项。公开导出不变；FanOut 的 itemResults 状态和默认汇总文本会变化（公开 API 行为修正）。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U30-F4",
+      "file": "src/agent/strategies/FanOutStrategy.ts",
+      "line": 50,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "检测到共享 tracker/contextWindow 时只做串行化，不做隔离：前一个子项的 tracker 终态会泄漏给后一个子项",
+      "evidence": "FanOutStrategy.ts:49-57 注释 `有调用方注入的单一窗口/阶段状态时串行使用，避免两个 item 同时压缩或推进同一对象。`，随后仍把同一组 opts/strategyContext/systemRunContext 原样传给每个子项（L137-144）。SingleStrategy 把 opts 透传给 reactLoop，AgentRuntime.ts:793 `tracker: tracker || null` 直接复用传入的 tracker。PipelineStrategy.ts:1257-1266 首个执行阶段（execStageCount=0）同样复用 strategyContext.tracker。ExplorationTracker 只在构造时设置 `this.#phase = strategy.phases[0]`（L158），没有 reset。test/agent-lifecycle.test.ts『serializes top-level SystemRunContext mutable resources』只断言 peak=1，不检查第二项的起始状态。",
+      "failureScenario": "调用方传入带 tracker 的 systemRunContext，并给出 2 个维度 item：item1 跑完后 tracker 停在 SUMMARIZE（终态）；item2 复用同一 tracker，从 SUMMARIZE 起步，getToolChoice 返回 'none'、getNudge 返回 null，生产者门在 SUMMARIZE 阻断全部工具。item2 实际不做任何探索就输出总结，FanOut 却把它判为 completed。",
+      "suggestedFix": "两种做法选一：(a) 检测到共享可变资源时直接拒绝（抛 Error 或返回带明确诊断码的 failed），要求调用方按子项提供独立资源；(b) 只透传可安全共享的部分（sharedState/memoryCoordinator），每项剥离 tracker/trace/contextWindow/activeContext，让下游按项新建。保持现状时至少把注释改准确，并补测试断言第二项的起始 phase。属于公开 API 行为修正，不改导出名；具体方向依赖决定②（FanOut 是否保留在公开面）。",
+      "confidence": "medium",
+      "scope": "public-api"
+    },
+    {
+      "id": "U30-F5",
+      "file": "src/agent/strategies/FanOutStrategy.ts",
+      "line": 200,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "tier 0 被 `item.tier || 1` 强制并入 tier 1，与依赖层级的调用方并发执行",
+      "evidence": "FanOutStrategy.ts:200 `const tier = item.tier || 1;`。Strategy.ts 的 FanOutItem.tier?: number 没有约定从 1 开始；生产扇出 AgentRunCoordinator 使用 tier 0（test/agent-lifecycle.test.ts 中 `{ id: 'a', tier: 0 }, { id: 'b', tier: 1 }`）。",
+      "failureScenario": "只读探针：items=[{tier:0,prompt:'p0'},{tier:1,prompt:'p1'}]，执行顺序为 `start:0,start:1,end:0,end:1`，两层并发。若 tier 1 依赖 tier 0 的产物（例如先基础维度、再综合维度），tier 1 会在 tier 0 未完成时启动，读到不完整的共享状态。",
+      "suggestedFix": "改为 `const tier = Number.isFinite(item.tier) ? Number(item.tier) : 1;`（用 ?? 语义保留 0），组排序已按 Number 升序，无需其他改动；同时让 L81 的 tiers 查找对数字键一致。补测试覆盖 tier 0 先于 tier 1。公开导出不变，FanOut 调度顺序修正（公开 API 行为）。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U30-F6",
+      "file": "src/agent/runtime/toolPipeline/phaseGates.ts",
+      "line": 193,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "producer 门放行 code.read，并在阻断消息里推荐它，但 producer 能力白名单和阶段提示都禁止读源码",
+      "evidence": "phaseGates.ts:62 `const PRODUCER_CODE_ACTIONS = new Set(['read']);`，L193 放行 code.read，L207 错误文本写 `Allowed actions: knowledge.submit, code.read for missing short snippets, ...`。而 tools/runtime/toolsets/GenerateProduce.ts:22-32 的 allowedTools 只有 knowledge.submit/memory.recall/evidence.get,search/meta.review，不含 code；SystemPromptBuilder.ts:166 写『禁止读取源文件』；LLMInputAssembly.ts:366-368 对非 scan producer 写 `code.read, search, graph, terminal, and broad exploration are out of scope for Producer.`。",
+      "failureScenario": "Producer 调用 knowledge.detail 被本门阻断后，按阻断消息改用 code.read，又被 allowlistGate 以『工具 \"code\" 不可用』阻断，白白多消耗一轮。这正是该门注释所说的 Package Q 轮次消耗失败路径。",
+      "suggestedFix": "删掉 PRODUCER_CODE_ACTIONS 及 L193-195 的放行分支，并从 L207 的错误文本中去掉 code.read，与能力白名单和提示保持一致。若确有 scan 类 producer 需要 code.read（LLMInputAssembly 的 scanReadAllowed 只针对 pipelineType='scan'，本门不作用于 scan），应由同一个 scanReadAllowed 谓词驱动。不改变公开面；宿主可见行为仅为阻断文案变化。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U30-F7",
+      "file": "src/agent/runtime/toolPipeline/phaseGates.ts",
+      "line": 138,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "VERIFY 门把 symbol/name/path 视为聚焦实体，但 graph handler 只接受 entity",
+      "evidence": "phaseGates.ts:138-140 `const hasFocusedEntity = Boolean(params.entity || params.symbol || params.name || params.path || call.args?.entity);`，L150 文案写 `with entity/path`。tools/runtime/handlers/graph.ts:188-191 `const entity = typeof params.entity === 'string' ? params.entity : ''; if (!entity) { return fail(`graph.query(${type}) requires entity`); }`。",
+      "failureScenario": "Analyst 在 VERIFY 按阻断提示调用 graph.query({type:'callers', path:'src/a.ts'})，门放行，handler 却返回『requires entity』，又浪费一轮核验预算。",
+      "suggestedFix": "门只认 `typeof params.entity === 'string' && params.entity.trim()`，并把 L150 文案改为 `with entity`。不改变公开面。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U30-F8",
+      "file": "src/agent/runtime/toolPipeline/phaseGates.ts",
+      "line": 15,
+      "severity": "low",
+      "category": "test-gap",
+      "title": "evolutionDecisionGate 没有任何测试；producer SUMMARIZE 全阻断分支也没有测试",
+      "evidence": "rg 'decision-only|_evolutionDecisionOnly|Producer is already in SUMMARIZE' test/ 没有命中阶段门用例（只在 pipeline-context-projection 断言 _recordRepairOnly 投影）。evolutionDecisionGate 由 PipelineStrategy.ts:1479 `_evolutionDecisionOnly: true` 在生产 Evolution 重试中启用；producer SUMMARIZE 分支在 phaseGates.ts:172-180。",
+      "failureScenario": "若之后有人改动 operation 白名单或 id 检查（例如误删 `&& params.id`），Evolution 重试阶段会放行无目标的 manage 调用或误阻断合法决策，现有测试套件无法发现。",
+      "suggestedFix": "在 test/evidence-recording-phase-chain.test.ts 或 runtime-efficiency.test.ts 中补用例：_evolutionDecisionOnly 下放行 knowledge.manage(evolve/deprecate/skip_evolution + id)，阻断缺 id、其他 operation、knowledge.search、code.read；producer SUMMARIZE 下阻断 knowledge.submit。只加测试，不改行为。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U30-F9",
+      "file": "src/agent/runtime/toolPipeline/runtimeBridge.ts",
+      "line": 97,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "请求投影了 cache、policyValidator、sessionToolCalls、currentRound 四个无人读取的字段，sessionToolCalls 每次调用还要重映射全部历史",
+      "evidence": "runtimeBridge.ts:97 `policyValidator: runtime.policies,`、L98 `cache: loopCtx.memoryCoordinator || null,`、L112 `sessionToolCalls: projectSessionToolCalls(loopCtx),`、L117 `currentRound: loopCtx.iteration || 0,`（与 L96 iteration 重复）。在 src/tools（router、adapter、handlers）、../Alembic/lib、../AlembicCore/src 中 rg 均无读取 runtime.cache/policyValidator/sessionToolCalls/currentRound 的代码；kernel/handler.ts 虽把它们映射为 _sessionToolCalls/_currentRound，也没有任何读取者。权限校验实际由 agent 侧 runtimeSafetyGate 完成。",
+      "failureScenario": "不会产生错误结果，但每次工具调用都会在 L139-153 对整个 loopCtx.toolCalls 做一次 O(n) 映射（长会话中累计为 O(n²) 分配）。cache 字段把 memoryCoordinator 伪装成 ToolResultCacheProvider，让读者误以为宿主侧有第二层结果缓存。",
+      "suggestedFix": "删除 policyValidator、sessionToolCalls（连同 projectSessionToolCalls）和 currentRound 的投影；cache 字段的去留随决定①（重复调用缓存去留，随图谱接线）一起处理，在此之前至少加注释说明当前没有消费者。ToolRuntimeCallContext 的对应可选字段属于 tools/kernel 类型，是否收窄依赖决定②。只删投影不改变公开导出；宿主不读这些字段，宿主可见行为不变。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U30-F10",
+      "file": "src/agent/runtime/toolPipeline/runtimeBridge.ts",
+      "line": 59,
+      "severity": "low",
+      "category": "observability",
+      "title": "异常分支的诊断不带错误原文，也把请求装配失败误标为宿主执行失败",
+      "evidence": "runtimeBridge.ts:37-38 请求装配 `const request = buildRuntimeToolCallRequest(call, context);` 与宿主调用在同一个 try 中；L59-62 `context.loopCtx.diagnostics?.warn({ code: 'TOOL_HOST_EXECUTION_FAILED', message: `Host execution of ${call.name} failed before returning an envelope.` });`，消息里没有 err 的内容。错误文本只回到模型可见的 `{ error }`。",
+      "failureScenario": "runtime.policies.get 或 SafetyPolicy 装配抛错（例如 allowedToolActions 中某工具的值不是数组，`[...loopCtx.allowedToolActions[tool]]` 抛 TypeError）时，诊断只记录『Host execution of code failed』，没有原因，也没有『装配阶段』的区分。宿主 AgentRunProjections 和运维人员无法定位是 Agent 装配缺陷还是宿主路由故障，违反仓库『错误归类必须可定位』规则。",
+      "suggestedFix": "把装配放进单独的 try，使用独立诊断码（如 TOOL_REQUEST_ASSEMBLY_FAILED）；两个分支的 warn message 都附带截断后的错误原文（与返回的 error 同源）。不改变公开面和返回值形状。",
+      "confidence": "medium",
+      "scope": "local"
+    },
+    {
+      "id": "U30-F11",
+      "file": "src/agent/runtime/toolPipeline/submissionLedger.ts",
+      "line": 93,
+      "severity": "low",
+      "category": "duplication",
+      "title": "手抄了 Core codeFingerprint 的算法和 30/20 阈值，Core 一改就会静默失配",
+      "evidence": "submissionLedger.ts:93-101 `if (pattern.length >= 30 && ...) { const fp = pattern.replace(/\\/\\/[^\\n]*/g, '').replace(/\\/\\*[\\s\\S]*?\\*\\//g, '').replace(/[\\s]+/g, '').toLowerCase().slice(0, 200); if (fp.length >= 20) {`。与 AlembicCore/src/domain/knowledge/recipe-authoring-spec/gateRules.ts:311-322 的 `PATTERN_FLOOR = 30; CODE_FINGERPRINT_FLOOR = 20; function codeFingerprint(...)` 逐字相同。Core 的 @alembic/core/knowledge 稳定门面只导出 getStage3FieldPolicy（含两个阈值），没有导出 codeFingerprint。",
+      "failureScenario": "Core 调整指纹规则（例如改为按 AST 归一，或把截断长度改为 256）后，Agent 登记的指纹与 Core#checkUniqueness 计算的指纹不再相等，跨提交的代码重复检测静默失效。这类问题没有测试会发现。",
+      "suggestedFix": "如果采纳 U30-F2 的 Core 修复，Agent 是唯一登记者，应通过 @alembic/core/knowledge 导入 codeFingerprint，并用 getStage3FieldPolicy() 的 patternFloor/codeFingerprintFloor 取代字面量。这需要 Core 先在稳定门面导出 codeFingerprint（跨仓，需授权）。不改变 Agent 公开面。",
+      "confidence": "high",
+      "scope": "cross-repo"
+    },
+    {
+      "id": "U30-F12",
+      "file": "src/agent/runtime/toolPipeline/submissionLedger.ts",
+      "line": 143,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "producer 台账写入的 codeEvidence/production/readiness/lifecycle/retrievalProfilePresent 没有任何读取者，status 恒为 'created'",
+      "evidence": "submissionLedger.ts:143-186 构造了 codeEvidence、production、readiness（violationCodes/warningCodes）、lifecycle、retrievalProfilePresent。唯一读取者 LLMInputAssembly.ts:504-513 的 compactProducerSubmitLedger 只取 id/payloadStored/requiredFieldsComplete/sourceCount/status/title/trigger。readiness 的事实来源另有 sharedState.recipeReadinessReports（PipelineStrategy.ts:388）。L181 `status: String(result.status || 'created')` 和 L195 的 createdCount 过滤在 isPersistedSubmission 前提下恒为 created / entries.length。",
+      "failureScenario": "不会产生错误结果，但同一份 readiness 有两处写入，之后修改者容易误以为台账里的 readiness 被模型或宿主消费，于是只改其中一处。",
+      "suggestedFix": "删除台账中无读取者的字段（或注明是为某个具体后续消费者预留，并写明清理条件）；createdCount 直接用 entries.length。台账是 sharedState 内部键，不在冻结公开面中，不影响宿主。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U30-F13",
+      "file": "src/agent/strategies/FanOutStrategy.ts",
+      "line": 186,
+      "severity": "low",
+      "category": "observability",
+      "title": "tier 事件计数是累计值而非本层值；取消后仍为没有执行的层发布 start/done；并发度回退没有诊断",
+      "evidence": "FanOutStrategy.ts:186-191 `type: 'fan_out_tier_done', tier: Number(tier), completed: allResults.filter(...).length, failed: allResults.filter(...).length`——allResults 包含之前所有层。L83-88 在 signal 已取消时仍发布 fan_out_tier_start。L81 `this.#tiers[tier] || this.#tiers[1] || { concurrency: 2 }` 静默回退，没有日志或诊断。同仓 AgentRunCoordinator 的测试明确要求『does not announce completion of tiers that cancellation prevented from starting』。",
+      "failureScenario": "3 层各 2 项全部成功时，第 3 层的 done 事件报 completed=6，进度消费方按层累加会得到 12。父级取消后，后续层仍上报 start/done（failed=N），被误读为执行过并失败。tiers 配置漏写某层时，并发度悄悄变成 tier1 的值，无从排查。",
+      "suggestedFix": "done 事件改用 tierResults 计数（若需要累计值，另加 totalCompleted 字段）；signal 已取消时跳过后续层的 start/done 事件，改为发一个汇总的 cancelled 诊断；回退到默认 tier 配置时 diagnostics.warn({code:'fan_out_tier_config_fallback'})。进度事件载荷属于运行时事件契约，没有宿主消费者；不改变导出。",
+      "confidence": "high",
+      "scope": "module"
+    }
+  ],
+  "crossFileNotes": [
+    "阶段动作策略有三个事实源：phaseGates（执行）、AgentRuntime#getIterationToolSchemas（schema 广告，AgentRuntime.ts:1019-1041）、LLMInputAssembly.resolveLlmInputStageProfile + SystemPromptBuilder.injectBudget（提示文本）。U30-F1（RECORD 无门）与 U30-F6（producer code.read）都是这三者漂移的结果。建议抽出单一的『阶段→允许动作』表或谓词，同时驱动执行门、广告面和提示，与待决定④（阶段策略对象收敛）合并处理。",
+    "isProducerLoop（submissionLedger.ts:198-204）与 LLMInputAssembly.ts:285-291 的 produce 判定、SystemPromptBuilder.ts:162 的 producer 判定各写一份，条件略有差异（后两者还认 tracker.phase==='PRODUCE'），宜共用一个谓词。",
+    "evolutionDecisionGate（phaseGates.ts:22-23）和 submissionLedger（L56、L68、L123）自行解析 action/params，没有使用 callNormalization 的 getToolAction/getToolParams；而 getToolAction 会退到 params.action/params.operation，router.parseToolCall 只认顶层 args.action。三种解析口径并存，建议在 callNormalization 中统一为与 router 一致的口径。",
+    "runtimeBridge 投影的请求字段与 tools/kernel/handler.ts contextFromToolCall 的 `_` 前缀映射中，有多项无人读取（_sessionToolCalls/_currentRound/_submittedTitles/_memoryCoordinator/_validator/_sharedState），handler 实际直接读 ctx.runtime?.X。这属于 tools/kernel 单元，建议与 U30-F9 一起清理。",
+    "submitted* Set 的所有权跨了三层：宿主 DimensionRuntimeBuilder 创建跨维度共享 Set → Agent runtimeBridge 原样透传 → Core UnifiedValidator 持有引用并在校验阶段改写（U30-F2）。修复后应在 Agent 文档中写明『只有 submitDedup 在确认持久化后写入』这一单写者约定。",
+    "FanOutStrategy 与 AgentRunCoordinator 是两套分层扇出实现，生产只用 Coordinator，两者语义已分叉：tier 0 处理、取消时的层事件、失败判定（outcome 与 status）。是否保留 FanOut 及 resolveStrategy 的 'fan_out' 分支，依赖待决定②（公开面收窄）；若保留，应按 Coordinator 的语义对齐 U30-F3/F4/F5/F13。"
+  ]
+}

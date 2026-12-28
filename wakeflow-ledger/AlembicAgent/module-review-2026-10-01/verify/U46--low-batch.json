@@ -1,0 +1,76 @@
+{
+  "verdicts": [
+    {
+      "findingId": "U46-F4",
+      "verdict": "confirmed",
+      "reasoning": "qualityGates.ts:98 声明了 derivedFindingCount，但函数体只读 memoryFindingCount；analysisArtifact.ts:378-383 无 memory findings 时用 deriveFindingsFromAnalysisText 生成 findings（证据取自 referencedFiles 的文件名），并在 :418-420 单独传 derivedFindingCount。因此派生 findings 都带 evidence，evidenceScore 走 60+n*10 分支（可达 90-100），:124-135 的 40 分上限分支只有派生也为空时才会走到。参数没被使用是确定的。不过原发现说『coherence +20 把 record_repair 判定翻成 true』不太站得住：派生 findings 必须按 markdown 小节切出来，所以 hasHeaders 已经为真，正文超过 500 字时 coherence 本来就有 60。真正的影响在 evidence 权重 30%：总分会被抬高十几到二十多分，分析档（阈值 45）可能放行一份没调用 note_finding 的分析。这条降级路径是有意保留的（注释写了『降级路径』），但给派生 findings 和真实 findings 打同样的分、同时把区分用的参数闲置，可以确认是口径缺陷。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "在 buildQualityScores 内使用 options.derivedFindingCount：当 findings 全部是派生（derivedFindingCount === findingCount 且 memoryFindingCount === 0）时，evidenceScore 沿用 40 分上限，coherence 的 findings 加分只计 memory findings；补一条单测锁定『仅派生 findings 时 evidenceScore ≤ 40』。如果产品上就是要派生 findings 拿满分，就删除该选项和 analysisArtifact.ts:418-420 的传参，并在注释里写明理由。函数签名不变。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U46-F5",
+      "verdict": "confirmed",
+      "reasoning": "qualityGates.ts:168 写死 `memoryFindingCount < 3`，:53 的文案也写死『At least 3』，而同文件 :217 的 SUMMARY_REWRITE_MIN_FINDINGS 取的是 Core DIMENSION_COMPLETION_FLOOR.minKeyFindings。Core dimensionCompletion.ts 的头注释明确说这些阈值要单源、两宿主同步改。现在两边数值相同（3），所以没有行为差异，但这是在同一文件里绕开了已建立的单源，属于真实的重复。V1 门的 400 字 / 3 个文件引用：Core 的 minAnalysisChars=500 注明适用于候选档，纯分析档允许消费方自定并加注释；V1 候选档 400 与 Core 500 不一致，又没有注释，至少要补注释说明。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "把 :168 的 3 换成 DIMENSION_COMPLETION_FLOOR.minKeyFindings（可复用 SUMMARY_REWRITE_MIN_FINDINGS 常量）。INSUFFICIENT_MEMORY_FINDINGS_SUGGESTION 是 insightGate.buildRetryPrompt 的映射键，又是公开导出的常量，所以文案改成模板字符串时要保持它仍是一个模块级常量（比如用该 floor 拼出来），避免键和值分裂。V1 候选档的 minChars/minFileRefs 改成引用 Core floor 的 minAnalysisChars/minFileRefs，或者加中文注释说明为什么 V1 用 400。改为 500 会改变判定，需要另行确认。",
+      "behaviorChange": "none"
+    },
+    {
+      "findingId": "U46-F6",
+      "verdict": "confirmed",
+      "reasoning": "rg 在 AlembicAgent/src、Alembic/lib、Alembic/bin、AlembicCore/src 都没有找到 decayedRecipes 的写入方。唯一的 Agent 侧调用方 EvolutionAgentRun.ts:79 传的是 existingRecipes，宿主侧 IncrementalRescanWorkflow / DimensionRuntimeBuilder 也传 existingRecipes。只有 test/agent-surface-floor.test.ts:466-475 钉住了这个别名。它属于无人写入的兼容别名，与 001241e 的清理口径相反，是死代码。至于『existingRecipes 不是数组时抛 TypeError』这一点：调用方在进入 gate 前已经用 recipes.length 做过判断，宿主那边也是投影后的数组，当前不可达，只是防御性建议，不作为本条的主要依据。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "依赖待定决定③（单宿主假设与旧宿主兼容分支）。用户确认只有当前宿主后，删除 :272 的『兼容旧字段』注释、类型里的 decayedRecipes 字段、:282-286 的回退分支，以及 test/agent-surface-floor.test.ts:466-475 对别名的断言。可以顺带把 existingRecipes 计算一次复用（现在 :282 和 :284 重复求值），也可以加 Array.isArray 归一化，但不要擅自扩大范围。导出名不变。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U46-F7",
+      "verdict": "confirmed",
+      "reasoning": "ScanPipelineOpts.task 的类型只有 'extract' | 'summarize'，所以 stageBuilders.ts:137 的 isToolDriven 恒为真，:139 的 submitToolNames 恒为 ['knowledge']，非工具驱动分支（不加 rejection_gate、不加 retryBudget）在类型上不可达。gateEvaluators.ts:401-406 允许传入其他工具名，但 hasPersistedCandidate 只认 knowledge 提交回执的形状，其他工具的调用都会被计为 rejected。参数名带下划线前缀 `_strategyContext`，函数体里却用了它，名字也有误导。当前没有调用方触发，属于契约漂移：选项看起来能配，实际只对 knowledge 有效。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "内部可以先做：删除 stageBuilders 中恒真的 isToolDriven/submitToolNames 分支，直接组装 rejection_gate 和 retry 配置；把 `_strategyContext` 改名为 strategyContext。删除 GateStrategyContext.submitToolNames 或改由调用方同时提供持久化判定函数，会影响公开 ./prompts 面上 producerRejectionGateEvaluator 的参数类型，要按待定决定②（公开面收窄）处理，在决定之前不要动导出签名。",
+      "behaviorChange": "public-api"
+    },
+    {
+      "findingId": "U46-F8",
+      "verdict": "confirmed",
+      "reasoning": "stageBuilders.ts:98 的 `= {} as ScanPipelineOpts` 让参数变成可选，所以 `buildScanPipelineStages()` 能通过类型检查。这时 task 为 undefined，isToolDriven 为 false，产出的是没有 rejection_gate、没有 retryBudget、systemPrompt 为 undefined 的残缺管线，而且不报错。这还是一处带假断言的 as 强转，违反仓库『避免 as any / 断言』的精神。唯一的内部调用方 AgentStageFactoryRegistry.ts:77 传了全部参数，宿主没有直接调用，所以当前不可达；但该函数经公开 ./prompts 导出。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "去掉默认值，让 opts 必填；或者保留签名，在入口校验 task 属于 {extract, summarize} 且 producePrompt 是非空字符串，否则抛出带字段名的 Error。改成必填会改变公开参数的可选性，要按待定决定②处理，并核对 config/agent-public-api-signatures.json 是否记录了参数形态。入口校验不改签名，可以先做。",
+      "behaviorChange": "public-api"
+    },
+    {
+      "findingId": "U46-F9",
+      "verdict": "confirmed",
+      "reasoning": "gateEvaluators.ts:125-127 在 reply 为空时提前返回 degrade，跳过了 :180-194 的 buildPcvQualityGateEvidence 和 :196-222 的 [QualityGate] 日志。需要修正的是原描述中『只能反推』的说法：PipelineStrategy.#storeGateResult 仍然会发布 PROGRESS quality_gate 事件、调用 diagnostics.recordGateFailure、写入 ctx.abandonInfo，所以降级本身并非不可见。真正缺的是该维度的 [QualityGate] 日志行和 PCV quality_gate 节点证据，按维度追 PCV 链时会断节点。仓库规则要求降级/短路要有可定位的日志，确认为低严重度的可观测性缺口。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "在该提前返回分支里用 observeSafely 打一行 `[QualityGate] dim=... action=degrade reason=\"No analysis output\" toolCalls=N`，日志要能区分空 reply 和 analyze 出错。要不要补 PCV 证据，先确认 buildPcvQualityGateEvidence 能否接受 artifact 为空的输入；可以的话就用最小 artifact 生成 pcvNodeEvidence 并随结果返回，不行就只加日志。判定结果不变。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U46-F10",
+      "verdict": "confirmed",
+      "reasoning": "stageBuilders.ts:111-119 和 insightPreset.ts:90-98 的 analyze retryPromptBuilder 逻辑逐字相同：取 prev.analyze.reply，拼上 buildRetryPrompt(reason) 和同一段『⚠️ 上述分析未通过质量检查』模板。只有 prev 的类型标注不一样。scan 和生成两条管线的重试提示应该一致，但现在是两份拷贝，确认是重复实现。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "在 src/agent/prompts/insightGate.ts（buildRetryPrompt 所在模块，属于 agent 层，不违反分层）新增一个内部函数，例如 buildAnalyzeRetryPrompt(retryCtx, prev)，两处都改为调用它。不要从 ./prompts 公开面导出，以免扩大 451 个绑定。",
+      "behaviorChange": "none"
+    },
+    {
+      "findingId": "U46-F11",
+      "verdict": "confirmed",
+      "reasoning": "gateEvaluators.ts:42-52 是 insightGateEvaluator 的 JSDoc（参数 source/phaseResults/strategyContext），却紧贴在 :53 起的 applyModuleCoverageGate 文档块之前，:111 的 insightGateEvaluator 没有文档；qualityGates.ts:258 等多处有残缺的 `@returns }`。stageBuilders.ts:126 写『buildSystemContext 通过 trace 设置 activeContext』，实际是 SystemRunContextFactory.ts:43 直接用 memoryCoordinator.createDimensionScope 创建 activeContext。qualityGates.ts:361-364 对 groundedSignalCount 的类型守卫和断言已经过时：reviewInsightDepth 返回 Core 的 DepthReviewResult，depthReview.ts:46 中 groundedSignalCount 是必填 number。这些都是文档漂移和冗余断言。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "把 :42-52 的 JSDoc 挪到 insightGateEvaluator 定义之前，并补上真实的 @returns 描述；删除或补全各处残缺的 `@returns }`；把 stageBuilders.ts:123-126 的注释更正为『SystemRunContextFactory 按维度创建 activeContext 并注入 strategyContext』；qualityGates.ts:361-364 改为直接读 depthReview.groundedSignalCount。不改行为，跑 tsc --noEmit 确认。",
+      "behaviorChange": "none"
+    },
+    {
+      "findingId": "U46-F12",
+      "verdict": "confirmed",
+      "reasoning": "test/ 里 buildRelationsPipelineStages 只在 contract-surface.test.ts:175 断言 typeof；producerRejectionGateEvaluator 只有 agent-surface-floor.test.ts:123 一条单次判定，没有和 PipelineStrategy 联动的首轮/重试轮场景。readEvolutionGateArtifact 有间接覆盖：generate-evolution-handoff.test.ts 覆盖了正常产物，也覆盖了『进化阶段没跑』返回 null；但缺字段、负数、数组产物这类畸形输入没有用例。原描述说它『无直接用例』基本属实，不过要补一句已有间接覆盖。所引的 U46-F1/F2 不在本批，没有核实，补测试的必要性不依赖它们。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "只加测试：①relations 管线 explore 阶段的工具集断言（具体期望以 U46-F1 的核实结论为准，不要凭本条描述预设）；②PipelineStrategy + producerRejectionGateEvaluator 首轮有持久化、重试轮被拒时的 outcome 断言；③readEvolutionGateArtifact 对缺字段、负数、NaN、数组产物、非对象 phaseResults 返回 null 的表驱动用例。不改源码和公开面。",
+      "behaviorChange": "none"
+    }
+  ]
+}

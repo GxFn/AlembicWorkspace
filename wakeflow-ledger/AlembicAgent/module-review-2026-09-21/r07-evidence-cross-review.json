@@ -1,0 +1,172 @@
+{
+  "kind": "independent read-only evidence cross review",
+  "status": "passed-with-recorded-boundaries",
+  "reviewedFiles": [
+    {
+      "path": "src/agent/evidence/EvidenceCapture.ts",
+      "sha256AtReport": "e5fc15130739e4f3f878425278c1aa0346fcfe7787b5f5745ef5d76ffb8739d0"
+    },
+    {
+      "path": "src/agent/evidence/EvidenceCollector.ts",
+      "sha256AtReport": "0332574cf37171144e7c39ae699e866eed2c1b79eeb110baa32d91ec847c8d82"
+    },
+    {
+      "path": "src/agent/evidence/EvidenceLedgerStore.ts",
+      "sha256AtReport": "893b66cb96bea22c5ab0d1046c20a4737f1061825616d4cfe40976bc18843755"
+    },
+    {
+      "path": "src/agent/evidence/ProductionEvidenceLedgerAuthority.ts",
+      "sha256AtReport": "4014dcbabe72ea56969db1596310e0b8600f3c69a3fb19246829e7149a803c3a"
+    },
+    {
+      "path": "src/agent/runtime/toolPipeline/observations.ts",
+      "sha256AtReport": "8f64c909d4bb2bb839b553c184dea8b18656b065f75a68f46dabc26282ad6e2e"
+    }
+  ],
+  "validation": [
+    {
+      "log": "tmp/agent-evidence-review-2026-09-26/evidence-cross-initial.log",
+      "config": "tmp/agent-evidence-review-2026-09-26/evidence-probe.config.ts",
+      "result": "14 original probes passed"
+    },
+    {
+      "log": "tmp/agent-evidence-review-2026-09-26/evidence-cross-rework-red.log",
+      "config": "tmp/agent-evidence-review-2026-09-26/evidence-cross-probe.config.ts",
+      "result": "5 newly targeted cross probes failed"
+    },
+    {
+      "log": "tmp/agent-evidence-review-2026-09-26/evidence-cross-canonical-id-red.log",
+      "config": "tmp/agent-evidence-review-2026-09-26/evidence-cross-probe.config.ts",
+      "filter": "zero-padded ids",
+      "result": "1 new cross probe failed, 5 skipped"
+    },
+    {
+      "log": "tmp/agent-evidence-review-2026-09-26/evidence-cross-final-original.log",
+      "config": "tmp/agent-evidence-review-2026-09-26/evidence-probe.config.ts",
+      "result": "14 original probes passed after associated hydrate/capture/collector repair"
+    },
+    {
+      "log": "tmp/agent-evidence-review-2026-09-26/evidence-cross-final-rework.log",
+      "config": "tmp/agent-evidence-review-2026-09-26/evidence-cross-probe.config.ts",
+      "result": "6 cross rework probes passed"
+    },
+    {
+      "log": "tmp/agent-evidence-review-2026-09-26/evidence-cross-session-controls.log",
+      "config": "tmp/agent-evidence-review-2026-09-26/evidence-cross-probe.config.ts",
+      "filter": "synthesis ",
+      "result": "2 runtime-session controls passed,6 skipped"
+    },
+    {
+      "log": "tmp/agent-evidence-review-2026-09-26/evidence-cross-seed-corruption-final.log",
+      "config": "tmp/agent-evidence-review-2026-09-26/evidence-probe.config.ts",
+      "filter": "sibling seeding",
+      "result": "Corrupt hash source rejection re-run after source-session correction:1 passed,13 skipped"
+    }
+  ],
+  "findings": [
+    {
+      "id": "EVID-CROSS-01",
+      "severity": "P2",
+      "file": "src/agent/evidence/EvidenceLedgerStore.ts",
+      "location": "#hydrate commit ordering",
+      "title": "Transient read failure poisons refresh state",
+      "probe": "a failed refresh read must be retried before strict snapshot or later append",
+      "observed": "After an external valid E-2 append, readFileSync fails. #hydrate clears entries and commits diskRevision before successful read. Restoring I/O leaves unchanged revision, so strictSnapshot still throws EMPTY and later capture can allocate E-1 again.",
+      "repair": "Stage hydration or retain dirty/not-refreshed state until the full read finishes. Failed refresh must be retried and cannot pass production health from an emptied cache.",
+      "status": "resolved",
+      "verification": "The same six cross probes pass in evidence-cross-final-rework.log; current diff re-read confirms the stated repair."
+    },
+    {
+      "id": "EVID-CROSS-02",
+      "severity": "P2",
+      "file": "src/agent/evidence/EvidenceLedgerStore.ts",
+      "location": "#refresh append-only history continuity",
+      "title": "Live refresh forgets committed tail entries and can reuse their IDs",
+      "probe": "a live strict authority must not silently accept removed committed tail entries",
+      "observed": "Live authority has E-1/E-2. Removing the complete E-2 disk line causes refresh to accept an E-1-only complete snapshot; next capture may reuse E-2 for different content.",
+      "repair": "During a live refresh verify the previously confirmed prefix/IDs are unchanged. Shrink/rewrite/deletion is an integrity failure for that authority rather than a fresh empty/reduced store. Do not claim restart can detect a deleted complete tail without independent persisted authority.",
+      "status": "resolved",
+      "verification": "The same six cross probes pass in evidence-cross-final-rework.log; current diff re-read confirms the stated repair."
+    },
+    {
+      "id": "EVID-CROSS-03",
+      "severity": "P2",
+      "file": "src/agent/evidence/EvidenceLedgerStore.ts",
+      "location": "append post-write stat read",
+      "title": "Post-append metadata read failure erases a confirmed durable receipt",
+      "probe": "post-append metadata refresh failure cannot erase the confirmed capture receipt",
+      "observed": "appendFileSync succeeds and JSONL contains E-1, then statSync fails; capture throws instead of returning known written entry. Middleware partial receipt excludes this just-written entry.",
+      "repair": "Commit known in-memory receipt after successful write. Treat cached revision refresh failure as dirty/unconfirmed metadata requiring subsequent refresh, preserving actual durable append receipt.",
+      "status": "resolved",
+      "verification": "The same six cross probes pass in evidence-cross-final-rework.log; current diff re-read confirms the stated repair."
+    },
+    {
+      "id": "EVID-CROSS-04",
+      "severity": "P2",
+      "file": "src/agent/evidence/EvidenceCollector.ts",
+      "location": "processToolCall/#isCompleteEmptySearch",
+      "title": "Outer partial observation still becomes confirmed absence",
+      "probe": "outer partial envelope with no matches is unknown rather than negative evidence",
+      "observed": "envelope.ok=true,status=partial,structuredContent.matches=[] produces not_found because completeness is checked only on payload.",
+      "repair": "Propagate incomplete status from the outer envelope/wrapper into search completeness while preserving useful matched partial evidence.",
+      "status": "resolved",
+      "verification": "The same six cross probes pass in evidence-cross-final-rework.log; current diff re-read confirms the stated repair."
+    },
+    {
+      "id": "EVID-CROSS-05",
+      "severity": "P2",
+      "file": "src/agent/evidence/EvidenceCollector.ts",
+      "location": "single-path raw-string read decoding",
+      "title": "Real single-path outline strings still become verbatim snippets",
+      "probe": "real single-path outline output cannot become a verbatim collector source snippet",
+      "observed": "Actual ToolRouterAdapter reading 550-line fixture emits head-tail outline string with no mode in structuredContent. Collector accepts header+numbered lines as source lines1..30 despite explicit outline-mode filter for object payloads.",
+      "repair": "Keep authoritative derived-view metadata through read result decoding or conservatively recognize actual single-read outline/header protocol. Do not promote decorative header or disconnected tails to source snippets; normal legacy raw source remains supported.",
+      "status": "resolved",
+      "verification": "The same six cross probes pass in evidence-cross-final-rework.log; current diff re-read confirms the stated repair."
+    },
+    {
+      "id": "EVID-CROSS-06",
+      "severity": "P2",
+      "file": "src/agent/evidence/EvidenceLedgerStore.ts",
+      "location": "#hydrate O(entries) continuity check",
+      "title": "Numeric-only continuity check newly accepts noncanonical E-01",
+      "probe": "strict hydration retains canonical contiguous id validation for zero-padded ids",
+      "observed": "Fresh production authority opens canonical-hash row with id E-01. Previous has(makeEvidenceId(1)) check rejected missing E-1; mapping IDs to Number erases that distinction.",
+      "repair": "O(entries) continuity validation must compare exact actual id to makeEvidenceId(index+1) after ordering, retaining canonical spelling while avoiding O(maxId) loops.",
+      "status": "resolved",
+      "verification": "The same six cross probes pass in evidence-cross-final-rework.log; current diff re-read confirms the stated repair."
+    }
+  ],
+  "verifiedImprovements": [
+    "Original sequence-gap, same-coordinate handles, capped subrange, source hash corruption, failed member capture, failed outer observation, explicit outline object, search omission/timeout errors and shared budget probe cases now pass.",
+    "EvidenceCaptureError wraps only locally accumulated successful append receipts; middleware adds partial E-id annotations before emitting failure diagnostic.",
+    "Sibling import now uses shared strict hydration validation before rehashing into target session.",
+    "Hydration loop is bounded by actual entries rather than untrusted maximum numeric ID.",
+    "Single-writer process boundary is documented; no invented cross-process lock guarantee."
+  ],
+  "failureInjection": "Transient readFileSync/statSync failure injected only for owned temp ledger path with syncBuiltinESMExports; prior writes and disk rows inspected. Single-path outline uses actual ToolRouterAdapter/real550-line temp source. All probes include explicit test files; no build/fullcheck.",
+  "reviewerChanges": "Ignored probes/config/reports only; no product, formal test, neighbor or ledger edits.",
+  "unresolvedActionableFindings": [],
+  "sessionBoundaryCorrection": {
+    "earlierAdviceCorrected": "Source session must match target session was too strict. Runtime.id is unique per dimension execution; _bootstrapSessionId is the shared job directory key.",
+    "verifiedCallers": [
+      "../Alembic/lib/recipe-pipeline/generate/execution/DimensionRuntimeBuilder.ts: sharedState._bootstrapSessionId=sessionId",
+      "src/agent/service/AgentService.ts: per-run runtimeBuilder.build",
+      "src/agent/service/AgentRuntimeBuilder.ts: new AgentRuntime for each build",
+      "src/agent/runtime/AgentRuntime.ts: default id runtime_UUID; buildEvidenceLedgerForLoop.sessionId=this.id"
+    ],
+    "finalRule": "Within one source dimension file all entries must share its own first valid source identity, match filename dimension and pass complete canonical-hash/ID hydration. Different sibling dimensions may use different runtime sessions. Target gets new target-session E-n IDs and seed:source-dimension:E-id provenance.",
+    "controls": [
+      "Two healthy sibling dimensions with two different runtime sessions both import into synthesis target session.",
+      "A mixed-session source file imports zero entries as a whole and emits skip diagnostic, while a healthy different-session sibling still imports.",
+      "Tampered content hash remains rejected after adopting source-local session identity."
+    ]
+  },
+  "finalReviewConclusion": "All22distinct probes passed across targeted runs. Six cross findings resolved; no remaining actionable P1/P2 found within the assigned fix chain. No build/fullcheck or product mutation by reviewer.",
+  "boundaries": [
+    "Same-process synchronous stores refresh a shared file; cross-process concurrent writers still require host single-writer ownership.",
+    "A live history rewrite/deletion stays fail-closed until opening a new authority after host recovery. A fresh process cannot independently detect deleted complete tail rows without a separate persisted authority.",
+    "Best-effort observer failures and post-append stat metadata failure do not erase confirmed durable receipts.",
+    "Ordinary compatibility reads may retain valid portions of legacy rows; production capture/strict snapshot/synthesis import require strict complete validation."
+  ]
+}

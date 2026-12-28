@@ -1,0 +1,215 @@
+{
+  "schemaVersion": 1,
+  "baseline": "99ee1412d6343e68715d11d86547aaa6522c183a",
+  "scope": {
+    "readOnly": true,
+    "noProductEdits": true,
+    "noFormalTestEdits": true,
+    "noBuild": true,
+    "noCommit": true,
+    "noSpawn": true,
+    "noNeighborWrites": true,
+    "noRealProvider": true
+  },
+  "outcome": "GREEN-with-explicit-compatibility-correction",
+  "confirmedFindings": [
+    {
+      "id": "R12-FINAL-1",
+      "severity": "P2",
+      "title": "Scan synthetic completion is chosen before stop/summary suppression",
+      "status": "fixed-verified"
+    },
+    {
+      "id": "R12-FINAL-2",
+      "severity": "P2",
+      "title": "Inner loop timeout lacks explicit stage terminal flags and becomes Service success",
+      "status": "fixed-verified"
+    },
+    {
+      "id": "R12-FINAL-3",
+      "severity": "P2",
+      "title": "Entered trace rounds remain open at exit/error/forced-summary boundary",
+      "status": "fixed-verified"
+    }
+  ],
+  "withdrawnFindings": [
+    {
+      "id": "R12-FINAL-4",
+      "previousClassification": "P2",
+      "finalClassification": "withdrawn-invalid-compatibility-assumption",
+      "reason": "The two failed followup assertions assumed a resolved old-host timedOut:true with toolCalls:[] and absent partial means unknown side effects. Existing documented compatibility explicitly treats that returned shape as zero-tool timeout eligible for bounded fast retry. Unknown history hard timeouts or explicit partial uncertainty remain protected. The failure log records a reviewer hypothesis, not a product defect.",
+      "evidence": [
+        "docs/execution-lifecycle.md legacy zero-tool timeout paragraph",
+        "test/pipeline-outcome-abandoned.test.ts: counts the cost of a returned timed-out attempt before successful fast retry",
+        "test/agent-lifecycle.test.ts: distinguishes terminal timeout from recovered timeout in fanout item summary matrix"
+      ],
+      "decision": "Keep attempt.status and old-host retry policy unchanged in R12. If transport/control status unification is desired later, it needs an explicit compatibility decision and an independent plan; not necessary for the Runtime terminal flags fix."
+    }
+  ],
+  "reviewedBoundary": {
+    "roundOwner": "Runtime opens the actual trace then owns a per-round once-only close closure. The closure marks ownership closed before calling endRound, so a normal end failure is propagated once and finally cannot replay it.",
+    "normalOrder": "Normal tool trace close remains before Capability.onAfterStep and tool iteration:after. Normal text iteration:after remains before text trace close. Tracker endRound and round summaries remain in their original business branches.",
+    "fallback": "finally closes only remaining open rounds on preexit/null/CONTINUE/partial cancellation/error. Fallback trace/log failures are observational and cannot overwrite the original thrown reason. No successful Hook/finalize is fabricated for errors.",
+    "finalization": "Existing suppression decision is evaluated before synthetic scan complete. Forced summary and reply cleanup remain owned by Runtime; confirmed tool results remain present.",
+    "terminalFlags": "Only Runtime finalize adds existing StageResult aborted/timedOut based on current loop cancelReason/live AbortSignal. LoopContext and runStageAttempt stay unchanged; Pipeline already consumes result.timedOut for stage outcome and Service timeout recovery.",
+    "diagnosticLifetime": "Real Pipeline attempts construct fresh DiagnosticsCollector and force it into runLoop inputs. Controlled injection of historical timeout at both outer and inner input confirms no inherited current-loop cancelReason. Main AgentModule uses package AgentRuntimeBuilder/AgentService and AiScanService forwards Service calls; no separate Main reactLoop implementation or historic diagnostic injection was found.",
+    "evidenceHelperScope": "openLoopEvidence extraction read for wiring context only; this cross-review does not claim independent dynamic coverage of its ledger coordinate/seed/log tests, which root owns."
+  },
+  "validation": [
+    {
+      "command": "Node22 vitest run --config tmp/agent-loop-lifecycle-2026-09-26/loop-cross.vitest.config.ts --reporter verbose",
+      "files": 3,
+      "passed": 15,
+      "failed": 0,
+      "durationSeconds": 9.79,
+      "log": "loop-cross-green.log",
+      "sha256": "2f260fd98ea1329ecd41eebeaf7c522d2fa249048d4f80531de08f8744df6189",
+      "groups": {
+        "originalRuntimeServiceRedToGreen": 6,
+        "normalErrorCancelRoundControls": 5,
+        "typedLegacyHistoricalControls": 4
+      }
+    },
+    {
+      "command": "Node22 vitest run --config tmp/agent-loop-lifecycle-2026-09-26/compat-owner.vitest.config.ts -t 'counts the cost of a returned timed-out attempt|distinguishes terminal timeout from recovered timeout in fanout item summary' --reporter verbose",
+      "files": 2,
+      "passed": 3,
+      "skipped": 86,
+      "failed": 0,
+      "durationSeconds": 6.47,
+      "log": "compat-owner-green.log",
+      "sha256": "952b4f7334fd1da2b327befd9e43ed5810f156bf322e91ba0a0634c633d9fe72",
+      "meaning": "Only the three named old-host compatibility cases executed; not the full owners."
+    }
+  ],
+  "verifiedCases": [
+    "Pre-aborted actual scan reports stopped, no provider call.",
+    "Inner scan deadline preserves confirmed created receipt and stops without summary.",
+    "Actual Runtime/Pipeline/Service timeout remains timeout instead of recovered success.",
+    "Pre-exit actual trace closes before finalize observer.",
+    "Default observation failure retains actual Service tool receipt and closes trace thought.",
+    "Three empty replies close all entered rounds before the fourth single forced summary.",
+    "Normal text endRound called once, iteration-after before close and finalize after.",
+    "Normal tool endRound called once before Capability.onAfterStep, text/tool Hook relative order preserved.",
+    "Abort after first confirmed tool stops second tool, preserves receipt, closes trace, does not advance tracker/end capability.",
+    "Normal endRound exception remains exact Error and does not retry closure or send iteration-after/finalize.",
+    "Default memory error remains exact Error when finally endRound and warning both throw; actual receipt retained, no subsequent call/after/finalize.",
+    "Resolved typed timedOut is preserved for downstream consumers without changing transport status policy.",
+    "Legacy resolved timedOut with empty toolCalls/no partial remains retryable.",
+    "Explicit confirmed-zero partial remains retryable.",
+    "Fresh attempt diagnostic overrides historical collector and preserves audit history outside current loop.",
+    "Formal prior-attempt cost accumulates correctly after a successful old-host retry.",
+    "Formal FanOut terminal versus recovered timeout matrix remains unchanged."
+  ],
+  "assertionLimits": [
+    "The initial stage-terminal-red.log contains rejected reviewer assumptions, not two additional product defects.",
+    "No build, full test suite, real provider, filesystem host write, or neighboring repo mutation was performed.",
+    "Only mock host envelopes are used; native Runtime/Service/Tracker/ActiveContext/Pipeline execution is real."
+  ],
+  "preservedOwners": [
+    "Existing summary suppression for input-too-large, abort, timeout, record repair/gates",
+    "Normal scan optimization and independent embedding/provider budgets",
+    "R11 default-after/partial receipts and stop-no-replay cases",
+    "R09/R10 nudge semantic/Hook/event order and developer/provider text isolation",
+    "Current tracker grace/tick/rollback semantics; no mechanical removal of compatibility tests"
+  ],
+  "sourceManifest": [
+    {
+      "path": "src/agent/runtime/AgentRuntime.ts",
+      "baselineSha256": "3413e6b8767576fe247a89b9ccc048dd9a3cdca908de214d4b16bd23379b256f",
+      "reviewedSha256": "f5fc1c32f127f072511c00cc4c54cb632465ad8a4eae0478b57ad015762c489e"
+    },
+    {
+      "path": "src/agent/runtime/LoopContext.ts",
+      "baselineSha256": "15cbc0b97bc19b7344af19be186762ff91cea2e1558228889a78f77a2aad55b6",
+      "reviewedSha256": "15cbc0b97bc19b7344af19be186762ff91cea2e1558228889a78f77a2aad55b6"
+    },
+    {
+      "path": "src/agent/runtime/ExitController.ts",
+      "baselineSha256": "b23b004b8d4d4824cd1a752a3a783ed1b0de604d81c11962bed6e6ef9da89d54",
+      "reviewedSha256": "b23b004b8d4d4824cd1a752a3a783ed1b0de604d81c11962bed6e6ef9da89d54"
+    },
+    {
+      "path": "src/agent/runtime/forcedSummary.ts",
+      "baselineSha256": "4744b32eabb30e61c6916478b514d8ea4a178bb00ffb6130f30962158cc077e2",
+      "reviewedSha256": "4744b32eabb30e61c6916478b514d8ea4a178bb00ffb6130f30962158cc077e2"
+    },
+    {
+      "path": "src/agent/memory/ActiveContext.ts",
+      "baselineSha256": "14d1a6ca89e9114f377b59499ff34efa0f2ce44a67721d6f6c46376d42098248",
+      "reviewedSha256": "14d1a6ca89e9114f377b59499ff34efa0f2ce44a67721d6f6c46376d42098248"
+    },
+    {
+      "path": "src/agent/context/ExplorationTracker.ts",
+      "baselineSha256": "e22c996b01e4ae5d5c247327a128ac104610edc72c70e9446b83858294f82dde",
+      "reviewedSha256": "e22c996b01e4ae5d5c247327a128ac104610edc72c70e9446b83858294f82dde"
+    },
+    {
+      "path": "src/agent/strategies/pipeline/attempt.ts",
+      "baselineSha256": "20e3692a08b8c35321cebab94ffea529b325f0a3ea412bbb320f4a9c1301c8fe",
+      "reviewedSha256": "20e3692a08b8c35321cebab94ffea529b325f0a3ea412bbb320f4a9c1301c8fe"
+    },
+    {
+      "path": "src/agent/strategies/PipelineStrategy.ts",
+      "baselineSha256": "06bb84ef8790953cf3a5f3fe859696298b152ac521f03ed528d0639452ac8202",
+      "reviewedSha256": "06bb84ef8790953cf3a5f3fe859696298b152ac521f03ed528d0639452ac8202"
+    },
+    {
+      "path": "src/agent/service/AgentService.ts",
+      "baselineSha256": "936b5359d37c129f05ddcd32a94d0706369a20b4e888442cb2b9073a7574362b",
+      "reviewedSha256": "936b5359d37c129f05ddcd32a94d0706369a20b4e888442cb2b9073a7574362b"
+    },
+    {
+      "path": "src/agent/evidence/loopLedger.ts",
+      "baselineSha256": null,
+      "reviewedSha256": "b15adc1b6df82e675417a8188db02f6b37735826d18654d28b1c642f2a33583c"
+    },
+    {
+      "path": "docs/execution-lifecycle.md",
+      "baselineSha256": "fa72c3c4f7c9452c673e8270b46351b4fe67c4f107018544ef22e3b197a4f5b0",
+      "reviewedSha256": "9bfc97ac9c5a504b71217929e06c2c8b8b09c5117a27a25bcec0580b9107a8d0"
+    },
+    {
+      "path": "test/AgentRuntime.test.ts",
+      "baselineSha256": "15d0f055917c00a36f3163183a61b070953c882b8a646ea37377351447e267ec",
+      "reviewedSha256": "2091605db895640dacf28c74d1ac15c3b02a0ea9c66268bfe9fc17c02a4278cf"
+    },
+    {
+      "path": "test/agent-lifecycle.test.ts",
+      "baselineSha256": "928def118712344560b9f903ce1d9fc989007ae49136581b686c5c5a05e9376a",
+      "reviewedSha256": "4fe4d5bb09532c736f34a3020998510aa2a6e4499234fb3dd53a30940332c117"
+    },
+    {
+      "path": "test/pipeline-outcome-abandoned.test.ts",
+      "baselineSha256": "e987d72fa71b4e39e465a62fd355bdf1bb0fb6cd451ab1549688bf62e8cde973",
+      "reviewedSha256": "e987d72fa71b4e39e465a62fd355bdf1bb0fb6cd451ab1549688bf62e8cde973"
+    }
+  ],
+  "probeManifest": [
+    {
+      "path": "tmp/agent-loop-lifecycle-2026-09-26/loop-finalization.probe.test.ts",
+      "sha256": "d1aa40e44b3dd6c7319a45d81a9889b03c3bef66803807a7be5d7e2f7efc6b55"
+    },
+    {
+      "path": "tmp/agent-loop-lifecycle-2026-09-26/stage-terminal.probe.test.ts",
+      "sha256": "042377853d5f203e175ce3d146f845e2c6dc561891e5349efa95d98f39a92264"
+    },
+    {
+      "path": "tmp/agent-loop-lifecycle-2026-09-26/round-close-cross.probe.test.ts",
+      "sha256": "c1b8c1bcdeaf285e58af4d52c0cbfb5877aca9d127844f4e4e2b936a29d9b0ad"
+    },
+    {
+      "path": "tmp/agent-loop-lifecycle-2026-09-26/loop-cross.vitest.config.ts",
+      "sha256": "0f540bab013aae18c33665861846aefd1b145b85d4ddb7e544305ea38c6d243a"
+    },
+    {
+      "path": "tmp/agent-loop-lifecycle-2026-09-26/compat-owner.vitest.config.ts",
+      "sha256": "c7152adbfe6b7532c9bf5d33a89aae9fe6a50434d76e4233f3acdf7495ed17ad"
+    }
+  ],
+  "formalEdits": "None by this reviewer. Root edits visible in shared checkout were reviewed but not modified.",
+  "noCommitReason": "Read-only subagent; all authored files are ignored tmp review materials.",
+  "dynamicComplete": true,
+  "buildMayProceed": true,
+  "unresolvedWithinAssignedScope": []
+}

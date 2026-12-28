@@ -1,0 +1,385 @@
+{
+  "schemaVersion": 1,
+  "scope": "R03 tools/kernel result、presenter、registry、context、knowledge 的完整只读审阅及实际消费者核对",
+  "baseline": "d1646f0cd0d4c44159f8c08e3fd9f11b7296ee90",
+  "mode": "read-only; only this tmp report is written",
+  "noCommitReason": "父任务限定独立只读审阅；实现、验证、提交由 root 决定。",
+  "limits": [
+    "未 build、未运行全量测试、未请求真实 API、未访问或修改相邻仓库，未创建 Wakeflow 状态。",
+    "受控 probe 使用 Node 22 registerHooks + TypeScript transpileModule 在内存装载当前 src；没有写入编译产物。",
+    "仅五个指定文件标记全文 reviewed；相关消费者/测试按真实链路定向阅读，不宣称全部关联测试全文审阅。",
+    "工作期间 root 在独立文件进行 manifest/request/schema/duplicateCache 迁移；本报告五个文件及适配器/terminal 的受测实现当时未改。"
+  ],
+  "files": [
+    {
+      "path": "src/tools/kernel/result.ts",
+      "reviewed": true,
+      "readLines": [
+        1,
+        306
+      ],
+      "role": "外部稳定 ToolResultEnvelope、ordinary output、诊断摘要与敏感字段投影；保留全部七态和失败分类接口。",
+      "consumers": [
+        "src/tools/runtime/adapter/ToolRouterAdapter.ts:206 将内部 ToolResult 转成稳定信封。",
+        "src/tools/kernel/presenter.ts:9 对外文本投影。",
+        "src/agent/runtime/toolPipeline/runtimeBridge.ts:24 文本-only 信封走 ordinary projection；有 structuredContent 时保留原 payload，完整 envelope 留在 metadata。",
+        "src/agent/tasks/AgentTaskHandlers.ts:365 相同的任务 payload 选择。",
+        "src/agent/runtime/DiagnosticsCollector.ts:168 记录信封身份、状态，不重新推测业务成功。"
+      ],
+      "tests": [
+        "test/tool-system.test.ts:143 JSON 文本与普通对象内容同步清理。",
+        "test/tool-system.test.ts:581 普通投影/诊断摘要/禁止字段。",
+        "test/tool-system.test.ts:611 文本-only。",
+        "test/tool-system.test.ts:636 失败 taxonomy。",
+        "test/tool-system.test.ts:663 全部契约分支与状态保留。",
+        "test/runtime-efficiency.test.ts:148 全部 envelope 状态与通知成功判定，包含 usable partial 与 ok:true+timeout。"
+      ],
+      "findings": [
+        "R03-RESULT-01",
+        "R03-RESULT-02",
+        "R03-RESULT-03"
+      ],
+      "retentionReason": "稳定结果协议不能机械合并成 handler 的 {ok,data,error}；projection 与内部信封分别服务公开输出与内部证据/诊断。",
+      "cleanup": "保留文件职责；优先把普通投影收敛到真正 JSON-safe 的值，再按字段策略清理，独立复制公开 metadata；无需再拆文件。",
+      "sha256": "03b8072b9e7c3d44ab4e4601a467fdf7bdef4796d8e85ed7a6eb12822eb6060b"
+    },
+    {
+      "path": "src/tools/kernel/presenter.ts",
+      "reviewed": true,
+      "readLines": [
+        1,
+        23
+      ],
+      "role": "公开结果文字呈现与 unknown→ToolResultEnvelope type guard。",
+      "consumers": [
+        "src/agent/runtime/MessageAdapter.ts:163 guard 命中后只格式化 rawResult.text。",
+        "src/agent/runtime/AgentRuntime.ts:1649 guard 决定按 envelope.text 还是整份未知数据入历史。",
+        "src/tools/index.ts 与 kernel/index.ts 保留公共导出。",
+        "src/agent/memory/ActiveContext.ts:1282 还有更弱的私有同名 guard，但其读取需求不同，不能无测试直接替换。"
+      ],
+      "tests": [
+        "test/tool-system.test.ts:574 只覆盖有效信封识别与呈现；尚无 malformed/inherited/wrong-type 反例。"
+      ],
+      "findings": [
+        "R03-PRESENTER-01"
+      ],
+      "retentionReason": "公开名字与既有 imports 应保留；23 行文件不值得为了行数机械合并。",
+      "cleanup": "改进已有 guard 的运行时事实检查，并由现有 tool-system 测试覆盖公开 guard→presenter；若之后收敛 ActiveContext 私有识别器，需要独立保留 observation 提取兼容。",
+      "sha256": "959f402daf00d5d5a97c3deb72f8bacce5d64e42fb81234508d8c8ff8f671f1a"
+    },
+    {
+      "path": "src/tools/kernel/registry.ts",
+      "reviewed": true,
+      "readLines": [
+        1,
+        339
+      ],
+      "role": "handler-facing 工具定义、DI context、内部 ToolResult、能力 allowlist 与轻量宿主端口；不持有 registry 数据。",
+      "consumers": [
+        "src/tools/runtime/registry.ts 定义实际 action 与 handler。",
+        "src/tools/runtime/router.ts:154 参数/权限/能力/并发门禁后调用 action.handler，并维护 duration/output limit。",
+        "src/tools/runtime/handlers/{code,terminal,graph,memory,evidence,meta,knowledge}.ts 使用 ToolContext 与 ok/fail。",
+        "src/tools/runtime/adapter/ToolRouterAdapter.ts:206 将内部结果投影到外部协议。",
+        "src/agent/runtime/toolPipeline/accessGates.ts 只依赖 TerminalCommandAllowlist 类型。"
+      ],
+      "tests": [
+        "test/tool-v2-contract.test.ts:33 实际 router 参数、权限、并发和取消。",
+        "test/tool-v2-contract.test.ts:350 实际 generic router/adapter。",
+        "test/tool-system.test.ts:227 显式知识端口与 legacy 兼容。",
+        "test/ActiveContext.test.ts:188 note_finding handler 与真实 MemoryCoordinator 结果。"
+      ],
+      "findings": [
+        "R03-CONSUMER-01",
+        "R03-CONSUMER-02"
+      ],
+      "retentionReason": "ToolResult 是 handler 返回面，ToolResultEnvelope 是带身份/时序/诊断的宿主外部面，不能直接互相替代。unknown 的老宿主能力字段仍需能力检查，不可虚假强转为已接线。",
+      "cleanup": [
+        "MemoryNoteFindingResult 与 src/agent/memory/MemoryCoordinator.ts:82 完全相同，可由 Agent type-import/re-export kernel 类型形成单源；不让 kernel 反向依赖 agent。",
+        "estimateTokens 是本层粗估预算 helper，真实消费者传字符串；不能仅因名字相近就替换为另一种 token 估算算法。",
+        "resultStatus 目前仅 ToolDecisionResultStatus；degraded 同时代表 fallback 和部分结果，不能全局推导为 timeout/失败。需针对已证实 terminal 路径增加明确终态事实。"
+      ],
+      "sha256": "2dd63c4cb7ae3b6abadb3da06b4540d3944926151ba5732da3be8405f31be0a3"
+    },
+    {
+      "path": "src/tools/kernel/context.ts",
+      "reviewed": true,
+      "readLines": [
+        1,
+        196
+      ],
+      "role": "宿主调用身份、runtime 元信息、可选生命周期释放、策略/诊断/cache/证据最小端口以及兼容 service locator。",
+      "consumers": [
+        "src/tools/kernel/request.ts:20 ToolCallRequest 引用 actor/source/runtime，执行请求引用完整 ToolCallContext。",
+        "src/tools/kernel/handler.ts:64 contextFromToolCall 适配 legacy host handler，并有意保留 sharedState/Set/宿主 service 身份。",
+        "src/tools/kernel/routing.ts:18 从受信 context 定位 router。",
+        "src/agent/runtime/toolPipeline/runtimeBridge.ts:60 投影受信 allowlist/resourceScope/ledger/共享去重集合。",
+        "src/agent/runtime/AgentRuntime.ts 生成、传递、释放 run/view scope。",
+        "src/tools/runtime/handlers/submitEvidenceExpansion.ts 消费 EvidenceLedgerLike 的只读能力。",
+        "src/tools/workflow/WorkflowRegistry.ts 使用 ToolCallContext 类型。"
+      ],
+      "tests": [
+        "test/tool-resource-scope.test.ts:122 run/view 隔离、取消/异常释放、迟到 loop 不复活。",
+        "test/tool-schema-projection.test.ts 宿主 allowlist/availability 交集。",
+        "test/runtime-efficiency.test.ts:226 同一 envelope 的证据→memory→tracker→trace 顺序。"
+      ],
+      "findings": [],
+      "retentionReason": "纯类型叶子层，避免 kernel→agent/host 反向依赖。runtime sharedState、submitted Sets、evidenceLedger 的共享身份是调用语义，不能跟 ordinary-output 复制规则一起全量深拷贝。",
+      "cleanup": [
+        "ToolCallSource.kind 可引用 ToolSurface 消除同字面 union 的重复，属于低收益类型整理，不是缺陷。",
+        "serviceContracts 的一些 getter 仅在本仓声明、没有直接执行消费者；它们是公开宿主兼容面，未扫外部消费者前不能删。",
+        "resourceScope 不是模型参数；保留 runtime-owned、run/view 分层和可选 releaseScope 的旧宿主兼容。"
+      ],
+      "sha256": "6dc1e3ad58d2df970ffdc4c625156d948e52430f114edebde9c33a963070d37f"
+    },
+    {
+      "path": "src/tools/kernel/knowledge.ts",
+      "reviewed": true,
+      "readLines": [
+        1,
+        35
+      ],
+      "role": "知识读/search DTO 和可选管理方法的宿主接缝；默认 kind='all' 的单源。",
+      "consumers": [
+        "src/tools/kernel/registry.ts:129 显式 knowledgeRead/knowledgeManagement，legacy knowledgeRepo 仅 undefined 时回落。",
+        "src/tools/runtime/handlers/knowledge/queries.ts:14/38 实际 getById/search 能力检查；:216 detail。",
+        "src/tools/runtime/handlers/knowledge/management.ts:333 显式管理端口的 method 检查与 this 绑定。",
+        "src/tools/runtime/handlers/knowledge/contracts.ts:24 SearchEngineLike 别名；:32 旧 KnowledgeRepoLike 保留 Promise<void> 管理返回兼容。",
+        "src/tools/runtime/index.ts:6 公开导出知识端口类型。",
+        "src/tools/runtime/registry.ts 使用默认 search kind。"
+      ],
+      "tests": [
+        "test/tool-system.test.ts:255 显式 reader 优先及 this 身份。",
+        "test/tool-system.test.ts:276/301 四个 management 方法和缺失方法不回落。",
+        "test/tool-system.test.ts:346/430 explicit empty/null 不回落。",
+        "test/tool-system.test.ts:411 legacy 缺省兼容。",
+        "test/tool-system.test.ts:467 取消读与已确认写入分别保留原语义。",
+        "test/tool-system.test.ts:495 Core 部分写证据保留。",
+        "test/recipe-production-profile-adapter.test.ts:779/:1176 确认创建身份、取消后写回执、raw=null 不重复创建。"
+      ],
+      "findings": [
+        "R03-RESULT-01"
+      ],
+      "retentionReason": "方法可选表达真实可用性，成功写回执不等于可取消/可回滚；保持缺端口明确失败与 Core 生命周期权威，不扩为新仓储层。",
+      "cleanup": "保留现有叶子接口。Record<string,unknown> 不自动等于普通对象或 JSON DTO，普通输出边界需实测归一；不在接口层假定 getById 永远返回 Object.prototype 实例。",
+      "sha256": "aab22157ae61958182844d5e08e7c547db5956f5c76fcd8b2bf73d0599a32cec"
+    }
+  ],
+  "findings": [
+    {
+      "id": "R03-RESULT-01",
+      "severity": "P2",
+      "status": "confirmed",
+      "path": "src/tools/kernel/result.ts",
+      "line": 259,
+      "issue": "普通输出的 structuredContent 清理可被 null-prototype/class/toJSON 对象绕过，而 text 与 diagnosticSummary 已报告敏感字段被清理。",
+      "reproduction": "真实 ToolRouterAdapter→ToolRouter→knowledge.detail；KnowledgeReadPort 返回 Object.assign(Object.create(null),{id,apiKey:'synthetic-sensitive-value',rawProviderResponse:{...}})。projectToolResultOrdinaryOutput 返回 text 不含 synthetic 值，但 JSON.stringify(output.structuredContent) 仍含它，structuredContent===宿主 DTO。plain DTO 的自有 toJSON() 返回 {apiKey:...} 也能在 JSON.stringify(output) 时重新注入。",
+      "evidence": {
+        "textLeaks": false,
+        "structuredLeaks": true,
+        "structuredSameRef": true,
+        "reportedRedactions": [
+          "apiKey",
+          "rawProviderResponse"
+        ],
+        "ownToJsonOrdinaryJsonLeaks": true
+      },
+      "impact": "公开普通输出继续泄漏被策略明确禁止的内容；清理诊断会误导消费者。",
+      "suggestion": "ordinary projection 在清理前/过程中形成真正 JSON-safe 的自有值树，禁止可执行 toJSON/function 或外来原型在最终序列化阶段重新控制输出；支持合法 null-prototype DTO。保留现有公开字段和状态，不把内部确认写回执变成序列化失败重试。",
+      "regression": "在 tool-system 真实 knowledge adapter 用例中参数化 plain/null-prototype/class/toJSON/nested-array DTO，同时断言 text 与最终 JSON.stringify(projected) 无禁止值、源 DTO 未被改。"
+    },
+    {
+      "id": "R03-RESULT-02",
+      "severity": "P3",
+      "status": "confirmed",
+      "path": "src/tools/kernel/result.ts",
+      "line": 263,
+      "issue": "对输入自有 __proto__ JSON 键使用 out[key]=...，会改变输出对象原型并丢失该自有数据键。",
+      "reproduction": "真实 knowledge.detail 返回 JSON.parse('{\"id\":\"fixture-id\",\"__proto__\":{\"publicInherited\":\"polluted\"},\"publicValue\":\"kept\"}')；普通投影后 Object.hasOwn(structuredContent,'__proto__')=false，structuredContent.publicInherited='polluted'。",
+      "impact": "这是当前返回对象的数据/原型污染，不是已证明的全局 Object.prototype 污染或授权绕过。",
+      "suggestion": "构造 JSON-safe record 时按安全自有键定义语义写入（如 defineProperty 或等价无原型容器）；与 R03-RESULT-01 一起回归，不引入通用安全框架。",
+      "regression": "保留 __proto__ 为普通 JSON 自有数据键或明确拒绝；确认输出原型没有受输入改变，JSON 数据不被静默丢失。"
+    },
+    {
+      "id": "R03-RESULT-03",
+      "severity": "P3",
+      "status": "confirmed",
+      "path": "src/tools/kernel/result.ts",
+      "line": 190,
+      "issue": "普通投影 cache 与 options.failureTaxonomy 仍与输入共享可变引用。",
+      "reproduction": "projected.cache===envelope.cache；设置 projected.cache.hit=true 后原 envelope.cache.hit 同步变 true。failureTaxonomy 的赋值路径同样直接复用对象。",
+      "impact": "公开投影的调用者可意外修改内部缓存事实/共享失败分类；尚未发现本仓生产消费者主动修改这些投影字段。",
+      "suggestion": "这些小型固定字段结构做显式字段拷贝即可；不要深拷贝 ToolRuntimeCallContext 的受信宿主服务/共享集合。",
+      "regression": "在既有 ordinary-output 测试改投影后再断言原输入保持不变。"
+    },
+    {
+      "id": "R03-PRESENTER-01",
+      "severity": "P2",
+      "status": "confirmed-public-boundary",
+      "path": "src/tools/kernel/presenter.ts",
+      "line": 13,
+      "issue": "公开 type guard 仅确认五个键存在，接受缺失必需字段或字段类型错误的对象，随后公开 presenter 会崩溃。",
+      "reproduction": "x={toolId:'fixture',callId:'fake',status:'timeout',text:'lost fields',trust:{}}；isToolResultEnvelope(x)===true，但 presentToolResult(x) 抛 Cannot read properties of undefined (reading 'degraded')。",
+      "impact": "unknown 边界被错误标成完整 ToolResultEnvelope；依赖该 guard 的消费者无法安全使用已声明必需的 diagnostics/ok/text。",
+      "suggestion": "在原有 guard 校验它承诺的必需字段、有限数值/状态词汇和最小嵌套 shape；不能用 !!ok 推导事实。保留公开名称。若只想识别可呈现文字，使用准确的窄类型，避免声称完整 envelope。",
+      "regression": "有效七态继续通过；缺 diagnostics/ok、text 非字符串、未知 status、继承伪装字段反例不能被当完整信封；guard→presenter 不再 TypeError。"
+    },
+    {
+      "id": "R03-CONSUMER-01",
+      "severity": "P2",
+      "status": "confirmed",
+      "path": "src/tools/runtime/adapter/ToolRouterAdapter.ts",
+      "line": 65,
+      "issue": "干净回执共享可变 EMPTY_DIAGNOSTICS/DEFAULT_TRUST；degraded 分支也浅拷贝共用部分数组。",
+      "reproduction": "同一真实 adapter 先 knowledge.detail，向第一次 receipt.diagnostics.warnings push FIRST_CALL_ONLY 并改 trust.containsSecrets=true，再执行第二次 detail。两次 diagnostics/trust 引用相等，第二次出现 FIRST_CALL_ONLY/containsSecrets=true。errorEnvelope 也直接使用相同常量。",
+      "impact": "宿主扩充一个结果的诊断可污染后续独立调用/另一个 adapter 的结果和信任元数据。",
+      "suggestion": "每个 envelope 创建独立 diagnostics（含数组）和 trust，复制进入回执的 warning 条目；保留 warning 内容与 default 值，不需新资源/缓存层。",
+      "regression": "成功→成功、成功→失败/blocked/degraded 两个真实路由回执之间无共享可变 diagnostics/trust；变更第一个后第二个仍 clean。"
+    },
+    {
+      "id": "R03-CONSUMER-02",
+      "severity": "P2",
+      "status": "confirmed-compatibility-sensitive",
+      "path": "src/tools/runtime/adapter/ToolRouterAdapter.ts",
+      "line": 226,
+      "issue": "实际终端中止的部分结果经内部 ok() 归一为 status:'success'，下游 readToolObservation 也判成功。",
+      "reproduction": "真实 terminal handler 的 sandbox fixture 在调用中 abort 并返回 {stdout:'partial fixture stdout',stderr:'',exitCode:137}；adapter receipt 为 ok:true,status:'success',diagnostics.degraded:true，readToolObservation(...).ok=true。",
+      "producer": "src/tools/runtime/handlers/terminal.ts:105–121; ToolResultMeta.resultStatus 当前只有 admission/abort 状态词汇且 adapter ok:true 时忽略它。",
+      "impact": "保留部分输出是正确的，但真实取消/超时事实降为可选诊断且观察者报告完成成功。",
+      "suggestion": "由真实 terminal producer 明确记录 aborted/timeout/partial，并让 adapter 保留该事实。不要将所有 degraded 判失败，也不要在 abortSignal 后无差别覆盖已确认知识写入成功。现有 ok:true 部分输出兼容是否保留须明确决定。",
+      "regression": "扩展 test/tool-v2-contract.test.ts:454/:486，经过真实 adapter 再 readToolObservation/可选 pipeline observers 断言真实状态和保留 stdout；同时保留 test/tool-system:467 已确认 update 在取消后仍 success 的反例。"
+    }
+  ],
+  "compatibilityNotes": [
+    {
+      "path": "src/tools/runtime/adapter/ToolRouterAdapter.ts",
+      "line": 168,
+      "priority": "P3",
+      "issue": "executeChildCall(...parentCallId) 实际成功回执丢 parentCallId；真实 probe 输出 childOk=true,parentCallId=null。",
+      "reachability": "本仓 src 搜索仅找到方法实现、公共 request contract、routing 能力识别；未找到生产执行消费者。",
+      "recommendation": "在未来有界 adapter 修复时原样透传身份到所有结果分支；不能据此删除公共 child-call 接口。不是本轮核心状态修复前置条件。"
+    },
+    {
+      "path": "src/tools/runtime/handlers/knowledge/contracts.ts",
+      "line": 32,
+      "recommendation": "KnowledgeRepoLike 当前无 handler 运行时消费，但旧 Promise<void> 返回签名仍是兼容类型；不要直接别名为 Required<KnowledgeManagementPort> 后把返回类型宽化。"
+    },
+    {
+      "path": "src/agent/runtime/toolPipeline/runtimeBridge.ts",
+      "line": 24,
+      "recommendation": "内部 payload 与完整 envelope 需要同时保留。partial 可以有可用子结果；error/blocked/aborted/timeout 不能因内层 created 形态被提升成功。当前 readToolObservation 优先失败词汇、submissionLedger 识别确认身份的既有验证应保留。"
+    }
+  ],
+  "recommendedImplementation": [
+    "优先一组 ordinary-output/guard 修复：在现有 result.ts/presenter.ts 与 tool-system.test.ts 保留公开符号，补 JSON-safe 清理、原型键、metadata 复制与 malformed guard 反例。",
+    "另一组真实 adapter 回执隔离与 terminal 状态修复：独立新鲜 diagnostics/trust，producer 提供明确中止状态；以真实 adapter/既有 tool-v2-contract 与 runtime-efficiency 场景验证，不机械把 degraded 或 signal.aborted 推导为失败。"
+  ],
+  "validationSuggested": [
+    "PATH=\"$PWD/tmp/npm-cache/_npx/52027bd8fc0022aa/node_modules/.bin:$PATH\" node node_modules/vitest/vitest.mjs run test/tool-system.test.ts test/tool-v2-contract.test.ts test/runtime-efficiency.test.ts test/tool-resource-scope.test.ts test/task-tool-outcomes.test.ts",
+    "若触及知识 status/port，追加 test/recipe-production-profile-adapter.test.ts 的取消写回执、STATE_DIVERGENCE、raw=null 用例。",
+    "npm run build:check；npm run lint:layer-contract；npm run lint:core-import-boundary；不必为纯类型去重建立新测试文件。"
+  ],
+  "probeHarness": {
+    "command": "Node 22 --input-type=module via quoted heredoc; source-only registerHooks, no emitted files",
+    "sourceLoader": "import { registerHooks } from 'node:module';\nimport { readFileSync, existsSync } from 'node:fs';\nimport { pathToFileURL, fileURLToPath } from 'node:url';\nimport path from 'node:path';\nimport ts from 'typescript';\nconst root = process.cwd();\nconst sourceBase=pathToFileURL(path.join(root,'src')).href;\nregisterHooks({\n resolve(specifier,context,nextResolve) {\n   let candidate;\n   for (const [prefix,dir] of [['#tools/','tools'],['#agent/','agent'],['#shared/','shared'],['#ai/','ai']]) {\n     if (specifier.startsWith(prefix)) { candidate=path.join(root,'src',dir,specifier.slice(prefix.length));break; }\n   }\n   if (!candidate && specifier.startsWith('.') && context.parentURL?.startsWith(sourceBase)) candidate=fileURLToPath(new URL(specifier,context.parentURL));\n   if (candidate?.endsWith('.js') && existsSync(candidate.slice(0,-3)+'.ts')) return {url:pathToFileURL(candidate.slice(0,-3)+'.ts').href,shortCircuit:true};\n   return nextResolve(specifier,context);\n },\n load(url,context,nextLoad) {\n   if (url.startsWith(sourceBase) && url.endsWith('.ts')) return {format:'module',source:ts.transpileModule(readFileSync(fileURLToPath(url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText,shortCircuit:true};\n   return nextLoad(url,context);\n }\n});"
+  },
+  "probeResults": [
+    {
+      "probe": "real-adapter-shared-receipt-state",
+      "sameDiagnostics": true,
+      "secondWarnings": [
+        "FIRST_CALL_ONLY"
+      ],
+      "sameTrust": true,
+      "secondContainsSecrets": true
+    },
+    {
+      "probe": "real-knowledge-detail-null-prototype-redaction",
+      "status": "success",
+      "textLeaks": false,
+      "structuredLeaks": true,
+      "structuredSameRef": true,
+      "reportedRedactions": [
+        "apiKey",
+        "rawProviderResponse"
+      ]
+    },
+    {
+      "probe": "ordinary-cache-alias",
+      "sameRef": true,
+      "envelopeCacheNowHit": true
+    },
+    {
+      "probe": "child-call-parent-link",
+      "parentCallId": null,
+      "childOk": true
+    },
+    {
+      "probe": "public-envelope-type-guard",
+      "accepted": true,
+      "presentationError": "Cannot read properties of undefined (reading 'degraded')"
+    },
+    {
+      "probe": "prototype-json-key",
+      "sourceOwnProto": true,
+      "projectedOwnProto": false,
+      "projectedInherited": "polluted"
+    },
+    {
+      "probe": "real-terminal-abort-receipt",
+      "signalAborted": true,
+      "envelopeOk": true,
+      "status": "success",
+      "degraded": true,
+      "observationOk": true,
+      "textHasPartial": true
+    },
+    {
+      "probe": "own-toJSON-restores-redacted-value",
+      "textLeaks": false,
+      "ordinaryJsonLeaks": true,
+      "projectedToJSONType": "function"
+    }
+  ],
+  "recordedAt": "2026-09-21T11:41:43.078Z",
+  "followup": {
+    "implementationReport": "result-boundary-verification.json",
+    "dispositions": [
+      {
+        "id": "R03-RESULT-01",
+        "status": "fixed-in-working-tree",
+        "owner": "knowledge_pipeline"
+      },
+      {
+        "id": "R03-RESULT-02",
+        "status": "fixed-in-working-tree",
+        "owner": "knowledge_pipeline"
+      },
+      {
+        "id": "R03-RESULT-03",
+        "status": "fixed-in-working-tree",
+        "owner": "knowledge_pipeline"
+      },
+      {
+        "id": "R03-PRESENTER-01",
+        "status": "fixed-in-working-tree",
+        "owner": "knowledge_pipeline"
+      },
+      {
+        "id": "R03-CONSUMER-01",
+        "status": "fixed-in-working-tree",
+        "owner": "knowledge_pipeline"
+      },
+      {
+        "id": "R03-CONSUMER-02",
+        "status": "fixed-in-working-tree",
+        "owner": "root+knowledge_pipeline"
+      }
+    ],
+    "retained": [
+      {
+        "issue": "executeChildCall parentCallId",
+        "reason": "P3 without local production caller; explicitly retained per root decision"
+      }
+    ]
+  }
+}

@@ -1,0 +1,391 @@
+{
+  "unitId": "U04",
+  "moduleSummary": "U04 覆盖 L2-ai 的门面与声明层：gateway 桶导出、ParameterGuard（传输前参数过滤/截断）、ProviderUsageTracker 与 management 合同（用量钩子绑定与 TokenRecorder 端口）、五个 Provider 薄壳（只固定身份/配置并委托 AiProvider 的 _gateway* helper）、ModelDefs（模型能力/约束/Provider 配置的类型合同）。分层正确：全部只依赖 ai 内部与 #shared，Core 只经 @alembic/core/logging 接入。主路径实现基本健康，117 条相关测试（ai-provider / ai-provider-manager / provider-facades / ai-configuration）在本机通过。主要问题集中在：ParameterGuard 静默截断参数（尤其 maxTokens）没有任何诊断；ModelDef 声明的 deprecated / capabilities 在路由时无人消费；若干 guard 分支（disabledWhen、topP/topK）在生产路径不可达；Provider 头注释与 supportsNativeToolCalling 注释与当前 SDK 化实现不符；若干兼容导出实际不可达。ProviderUsageTracker 未发现确认缺陷。",
+  "files": [
+    {
+      "path": "src/ai/gateway/index.ts",
+      "readCompletely": true,
+      "lines": 8,
+      "responsibility": "LLMGateway 子目录桶文件，只再导出 LLMGateway 类、getLLMGateway/resetLLMGateway 单例函数与 GatewayRequest/GatewayChatRequest/GatewayConfig 类型；不含任何实现。",
+      "interface": [
+        { "name": "LLMGateway", "kind": "class re-export", "contract": "见 LLMGateway.ts：chatWithTools/chat/chatStructured/embed/probe/resolveWithFallback/getModelDef。" },
+        { "name": "getLLMGateway", "kind": "function re-export", "contract": "传 config 即重建单例，否则复用；返回 LLMGateway。" },
+        { "name": "resetLLMGateway", "kind": "function re-export", "contract": "清空单例，无返回。" },
+        { "name": "GatewayRequest / GatewayChatRequest / GatewayConfig", "kind": "type re-export", "contract": "网关请求与配置 DTO。" }
+      ],
+      "consumers": [
+        "src/ai/index.ts:4（export * 进入 @alembic/agent/ai 公开面）",
+        "宿主 ../Alembic/lib、../Alembic/bin 未直接导入 LLMGateway（宿主 governance/gateway/Gateway.ts 是同名但无关的治理网关）"
+      ],
+      "dependencies": ["src/ai/gateway/LLMGateway.ts"],
+      "failureHandling": "无运行时逻辑。",
+      "testCoverage": "间接：test/ai-provider.test.ts 经 ../src/index.js 使用 LLMGateway；桶文件本身无需单测。",
+      "layerFit": "合适；属于 ai 层公开入口。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/ai/guard/ParameterGuard.ts",
+      "readCompletely": true,
+      "lines": 198,
+      "responsibility": "在 LLMGateway 调 Transport 之前，按 ModelDef.parameterConstraints 过滤不支持的参数、截断数值参数到模型允许范围、拒绝非有限数值与非法 maxTokens。不负责厂商 wire 协议细节（DeepSeek V4 的 thinking/temperature 调整仍在 DeepSeekTransport）。",
+      "interface": [
+        { "name": "ParameterGuard.guard", "kind": "static method", "contract": "输入 ModelDef 与 rawParams(Record<string, unknown>)；输出 GuardedParams（已截断的 temperature/topP/topK/maxTokens、透传的 toolChoice/reasoningEffort、filtered 审计数组）。被允许的数值参数非有限数时抛 Error(code=LLM_INVALID_REQUEST)；maxTokens 非正安全整数时抛同类错误；不支持的参数仅记入 filtered；reasoningEffort 不在 allowedValues 时记入 filtered 并替换为 model.reasoning.defaultEffort。截断（clamp）不记入 filtered。无取消语义。" },
+        { "name": "GuardedParams", "kind": "interface", "contract": "guard 输出；filtered 为被移除/替换参数的审计列表。" },
+        { "name": "FilteredParam", "kind": "interface", "contract": "{param, reason, originalValue}。" }
+      ],
+      "consumers": [
+        "src/ai/gateway/LLMGateway.ts:137（chatWithTools 前过滤 temperature/maxTokens/toolChoice/reasoningEffort）",
+        "src/ai/index.ts:5（公开面）",
+        "宿主 ../Alembic/lib、../Alembic/bin 无直接使用"
+      ],
+      "dependencies": ["src/ai/registry/ModelDefs.ts（类型）"],
+      "failureHandling": "非法数值同步抛 Error 实例（不带原值，防止泄露）；不支持参数静默过滤后由 LLMGateway 以 debug 级日志打印 filtered；截断路径无任何记录。",
+      "testCoverage": "test/ai-provider.test.ts:173-286 'ParameterGuard'：非有限数值拒绝、不支持参数过滤、截断、DeepSeek V4 tool_choice 过滤、disabledWhen（仅通过测试夹具 createThinkingModel）。缺口：截断无诊断这一行为被测试固化（ai-provider.test.ts:247-266 断言 filtered 不含截断项）；toolChoice/reasoningEffort 非字符串输入无用例。",
+      "layerFit": "合适（ai 层，模型策略）。但 DeepSeek V4 的 temperature/tool_choice 规则仍在 DeepSeekTransport 里另写一份，头注释声称已收敛。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/ai/management/ProviderUsageTracker.ts",
+      "readCompletely": true,
+      "lines": 94,
+      "responsibility": "为受管 Provider 的单回调槽 _onTokenUsage 安装计量包装：校验用量、写入 TokenRecorder、继续转发给原观察者，并提供仅供未提交切换使用的撤销函数。不参与路由、DI 或模型调用。",
+      "interface": [
+        { "name": "ProviderUsageTracker", "kind": "class", "contract": "构造参数 diagnose(event, identity)。" },
+        { "name": "ProviderUsageTracker#setRecorder", "kind": "method", "contract": "recorder 必须有 record()，否则抛 TypeError；之后的用量按调用时读取。" },
+        { "name": "ProviderUsageTracker#bind", "kind": "method", "contract": "为 provider 安装包装回调并返回撤销函数；已绑定过则返回空撤销函数（宿主替换 hook 时发 usage_hook_replaced_preserving_host 诊断）；既有 hook 非函数时抛 TypeError。回调内：非法用量发 invalid_usage_rejected，recorder/观察者异常分别发 recorder_failed/usage_observer_failed，均不重试。撤销仅在 hook 仍为本次写入时生效，否则发 usage_hook_rollback_preserving_host。" }
+      ],
+      "consumers": [
+        "src/ai/AiProviderManager.ts:39（实例化，诊断转发到 #diagnose 的 Core Logger warn）",
+        "src/ai/AiProviderManager.ts:50 / :147 / :284（初始、切换、embedding provider 绑定）",
+        "src/ai/AiProviderManager.ts:296（setTokenRecorder）",
+        "宿主 ../Alembic/lib/injection/modules/AiModule.ts:122（经 manager.setTokenRecorder 接到 Core TokenUsageStore.record）"
+      ],
+      "dependencies": ["#shared/observers.js（observeSafely）", "src/ai/management/contracts.ts"],
+      "failureHandling": "同步异常与异步 rejection 都由 observeSafely 隔离并诊断；record 无幂等键，明确不重试；校验失败的用量整条丢弃并诊断。",
+      "testCoverage": "test/ai-provider-manager.test.ts:18-173（宿主装饰 hook、失败切换保留标记、旧在途请求按请求模型归档、embedding 用量、recorder 失败隔离）。覆盖充分。",
+      "layerFit": "合适，作为 manager 的独立子组件。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/ai/management/contracts.ts",
+      "readCompletely": true,
+      "lines": 43,
+      "responsibility": "Provider 路由与计量的最小结构合同：ManagedAiProvider、TokenRecorder、ProviderInfo、SwitchResult、SwitchListener，并再导出 TokenUsagePayload。只依赖 ai/contracts.ts 的 DTO。",
+      "interface": [
+        { "name": "ManagedAiProvider", "kind": "interface", "contract": "name/model 必填；_onTokenUsage 单回调槽；可选 supportsEmbedding()；另含 manager/tracker 均不读取的 apiKey? 与 _fallbackFrom?。" },
+        { "name": "TokenRecorder", "kind": "interface", "contract": "record({source, provider?, model?, inputTokens, outputTokens}): void，对应 Core TokenUsageStore.record 的子集。" },
+        { "name": "ProviderInfo", "kind": "interface", "contract": "{name, model, isMock, supportsEmbedding} 快照。" },
+        { "name": "SwitchResult / SwitchListener", "kind": "interface / type", "contract": "切换结果与监听器签名。" },
+        { "name": "TokenUsagePayload", "kind": "type re-export", "contract": "来自 ai/contracts.ts。" }
+      ],
+      "consumers": [
+        "src/ai/AiProviderManager.ts:9-27（实现与再导出）",
+        "src/ai/management/ProviderUsageTracker.ts:4",
+        "宿主 ../Alembic/lib/injection/modules/AiModule.ts:15（ManagedAiProvider）",
+        "宿主 ../Alembic/lib/injection/ServiceContainer.ts:2（ManagedAiProvider）"
+      ],
+      "dependencies": ["src/ai/contracts.ts"],
+      "failureHandling": "纯类型，无运行时。",
+      "testCoverage": "经 test/ai-provider-manager.test.ts 间接覆盖；无独立测试（纯类型合理）。",
+      "layerFit": "合适。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/ai/providers/ClaudeProvider.ts",
+      "readCompletely": true,
+      "lines": 67,
+      "responsibility": "Anthropic Claude 的身份/配置薄壳：经 resolveProviderSettings('claude') 固定连接与默认零重试，chat/chatWithTools/chatWithStructuredOutput 委托基类 _gateway* helper；声明不支持 embedding 并让 embed 返回空数组。不拥有协议拼装、重试或计量。",
+      "interface": [
+        { "name": "ClaudeProvider", "kind": "class", "contract": "constructor(config?: AiProviderConfig)；配置字段类型非法时 configString 抛 LLM_INVALID_REQUEST。" },
+        { "name": "chat / chatWithTools / chatWithStructuredOutput", "kind": "method", "contract": "委托 AiProvider._gatewayChat / _gatewayChatWithTools / _gatewayChatWithStructuredOutput；取消、超时、重试、熔断由 LLMGateway + ClaudeTransport 处理；结构化输出 schema 不符返回 null。" },
+        { "name": "supportsEmbedding", "kind": "method", "contract": "恒 false。" },
+        { "name": "embed", "kind": "method", "contract": "已取消则抛取消错误；否则无论单条/批量输入都返回 []，不记录日志。" },
+        { "name": "supportsNativeToolCalling", "kind": "getter", "contract": "恒 true；仓内与宿主均无消费者。" }
+      ],
+      "consumers": [
+        "src/ai/AiFactory.ts:31（PROVIDER_MAP，createProvider/autoDetectProvider/createEmbedProvider 构造）",
+        "src/ai/AiFactory.ts:177、src/ai/index.ts:6（公开面）",
+        "宿主 ../Alembic/lib/injection/modules/AiModule.ts:15（autoDetectProvider 间接构造）",
+        "宿主 ../Alembic/lib/http/routes/ai.ts:12（createProvider 用于 probe）"
+      ],
+      "dependencies": ["src/ai/AiProvider.ts", "src/ai/configuration.ts", "src/ai/errors.ts", "@alembic/core/logging"],
+      "failureHandling": "全部委托 Gateway；embed 对取消先抛，对不支持静默返回 []。",
+      "testCoverage": "test/ai-provider.test.ts:61（supportsEmbedding=false）、:143（缺 key）；test/ai-configuration.test.ts:99-100（Claude 默认零重试）；test/provider-facades.test.ts:63-110（五个 provider 的取消/摘要/probe 通用用例）；test/native-provider-sdk.test.ts（SDK 路径）。",
+      "layerFit": "合适。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/ai/providers/DeepSeekProvider.ts",
+      "readCompletely": true,
+      "lines": 61,
+      "responsibility": "DeepSeek 身份/配置薄壳：固定 reasoningEffort（经 _transportExtras）与连接配置，四个生成/嵌入方法委托 _gateway* helper。V4 thinking、tool_choice、max_tokens 提升与文本工具调用兼容在 DeepSeekTransport。",
+      "interface": [
+        { "name": "DeepSeekProvider", "kind": "class", "contract": "constructor(config?)；reasoningEffort 非 high/max 时告警并回落 high。" },
+        { "name": "chat / chatWithTools / chatWithStructuredOutput / embed", "kind": "method", "contract": "委托 Gateway；embed 失败（非取消）返回 [] 并 warn。" },
+        { "name": "supportsNativeToolCalling", "kind": "getter", "contract": "恒 true；无消费者。" },
+        { "name": "supportsEmbedding（继承）", "kind": "method", "contract": "继承 AiProvider 默认 true，尽管 DeepSeek 官方无 embedding API、注册表 capabilities.embedding=false。" }
+      ],
+      "consumers": [
+        "src/ai/AiFactory.ts:30、:178；src/ai/index.ts:7",
+        "src/agent/runtime/AgentRuntimeResponsibility.ts:182（env manifest 的 sourceRefs 文本引用）",
+        "宿主经 autoDetectProvider/createProvider 间接构造（../Alembic/lib/injection/modules/AiModule.ts:15、../Alembic/lib/http/routes/ai.ts:12）"
+      ],
+      "dependencies": ["src/ai/AiProvider.ts", "src/ai/configuration.ts", "@alembic/core/logging"],
+      "failureHandling": "全部委托 Gateway / AiProvider。",
+      "testCoverage": "test/ai-configuration.test.ts:62（reasoningEffort extras）、:106-117（兼容 embedding endpoint）；test/provider-facades.test.ts:407-423（V4 tool_choice 省略、文本工具调用兼容）；test/ai-provider.test.ts:148。",
+      "layerFit": "合适。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/ai/providers/GoogleGeminiProvider.ts",
+      "readCompletely": true,
+      "lines": 71,
+      "responsibility": "Google Gemini 身份/配置薄壳：chat 默认 maxTokens 8192、summarize 预算 8192，其余委托 _gateway* helper；并发默认 2 由 shared/concurrency 按 providerId 决定。",
+      "interface": [
+        { "name": "GoogleGeminiProvider", "kind": "class", "contract": "constructor(config?)。" },
+        { "name": "chat", "kind": "method", "contract": "context.maxTokens 缺省时用 8192 再委托 _gatewayChat。" },
+        { "name": "chatWithTools / chatWithStructuredOutput / embed", "kind": "method", "contract": "直接委托 Gateway（chatWithTools 默认 4096，与 chat 的 8192 不一致但为既有行为）。" },
+        { "name": "summarizeMaxTokens", "kind": "protected getter", "contract": "8192。" },
+        { "name": "supportsNativeToolCalling", "kind": "getter", "contract": "恒 true；无消费者。" }
+      ],
+      "consumers": [
+        "src/ai/AiFactory.ts:28、:179；src/ai/index.ts:8",
+        "宿主经 autoDetectProvider/createProvider 间接构造（AUTO_DETECT_ORDER 首位）"
+      ],
+      "dependencies": ["src/ai/AiProvider.ts", "src/ai/configuration.ts", "@alembic/core/logging"],
+      "failureHandling": "全部委托 Gateway。",
+      "testCoverage": "test/ai-configuration.test.ts:40、157、245、266、386（并发默认 2、配置、端点）；test/AiFactory.test.ts（fallback probe）；缺口：chat 默认 8192 与 summarizeMaxTokens=8192 没有断言。",
+      "layerFit": "合适。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/ai/providers/OllamaProvider.ts",
+      "readCompletely": true,
+      "lines": 63,
+      "responsibility": "本地 Ollama 身份/配置薄壳（OpenAI 兼容端点，固定 dummy key，默认 localhost），公开 embedModel 字段，并再导出 normalizeOllamaBaseUrl；生成/嵌入委托 Gateway（OpenAiTransport 'ollama' 模式）。",
+      "interface": [
+        { "name": "OllamaProvider", "kind": "class", "contract": "constructor(config?)；embedModel 公开字段。" },
+        { "name": "chat / chatWithTools / chatWithStructuredOutput / embed", "kind": "method", "contract": "委托 Gateway。" },
+        { "name": "normalizeOllamaBaseUrl", "kind": "function re-export", "contract": "裸根补 /v1；注释称“兼容公开入口”，但任何包子路径都不导出它。" }
+      ],
+      "consumers": [
+        "src/ai/AiFactory.ts:32、:180；src/ai/index.ts:9（只导出类）",
+        "test/ai-configuration.test.ts:15（唯一导入 normalizeOllamaBaseUrl 的地方）",
+        "宿主无直接导入（宿主 EmbeddingProvider 使用 Core 的 OllamaEmbedProviderConfig）"
+      ],
+      "dependencies": ["src/ai/AiProvider.ts", "src/ai/configuration.ts", "@alembic/core/logging"],
+      "failureHandling": "全部委托 Gateway。",
+      "testCoverage": "test/ai-configuration.test.ts:59、88、207、427；test/openai-sdk.test.ts。",
+      "layerFit": "合适。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/ai/providers/OpenAiProvider.ts",
+      "readCompletely": true,
+      "lines": 67,
+      "responsibility": "OpenAI 身份/配置薄壳：apiStyle（chat/responses）与 embedModel 经 _transportExtras 透传，四个方法委托 Gateway；公开 embedModel 字段；保留 default export。",
+      "interface": [
+        { "name": "OpenAiProvider", "kind": "class (named + default export)", "contract": "constructor(config?)。" },
+        { "name": "chat / chatWithTools / chatWithStructuredOutput / embed", "kind": "method", "contract": "委托 Gateway，带显式返回类型。" },
+        { "name": "supportsNativeToolCalling", "kind": "getter", "contract": "恒 true；注释称 AgentRuntime 据此跳过正则解析，但无任何消费者。" }
+      ],
+      "consumers": [
+        "src/ai/AiFactory.ts:29、:181；src/ai/index.ts:10",
+        "宿主经 createProvider/autoDetectProvider 间接构造"
+      ],
+      "dependencies": ["src/ai/AiProvider.ts", "src/ai/configuration.ts", "@alembic/core/logging"],
+      "failureHandling": "全部委托 Gateway。",
+      "testCoverage": "test/openai-sdk.test.ts、test/provider-facades.test.ts:221-374（chat/responses 两种协议）、test/structured-output-validation.test.ts、test/ai-provider-manager.test.ts。",
+      "layerFit": "合适。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/ai/registry/ModelDefs.ts",
+      "readCompletely": true,
+      "lines": 83,
+      "responsibility": "模型能力声明的类型合同：ProviderId、ModelDef（容量/能力/推理/参数约束/废弃标记）、ParameterRule、ProviderConfig。只有类型，无运行时实现。",
+      "interface": [
+        { "name": "ProviderId", "kind": "type", "contract": "'openai' | 'deepseek' | 'claude' | 'google' | 'ollama'。" },
+        { "name": "ModelDef", "kind": "interface", "contract": "id = provider:apiModelId；contextWindow/maxOutputTokens；capabilities；reasoning；parameterConstraints；deprecated?{retireDate, migrateToId}。" },
+        { "name": "ModelCapabilities / ReasoningSpec / ParameterConstraints / ParameterRule<T>", "kind": "interface", "contract": "能力旗标、推理模式、参数规则（allowed/reason/disabledWhen/defaultValue/min/max/allowedValues）。" },
+        { "name": "ProviderConfig", "kind": "interface", "contract": "{id, displayName, defaultModelId, keyEnvVar, baseUrlEnvVar?, baseUrl}；keyEnvVar 为空串表示无需 key（ollama）。" }
+      ],
+      "consumers": [
+        "src/ai/gateway/LLMGateway.ts:29、src/ai/guard/ParameterGuard.ts:10、src/ai/configuration.ts:4、src/ai/AiFactory.ts:24、src/ai/transport/LLMTransport.ts:33、src/ai/transport/OpenAiTransport.ts:10、src/ai/registry/ModelRegistry.ts / ProviderConfig.ts / models/*",
+        "src/ai/index.ts:11（公开面）",
+        "宿主 ../Alembic/lib/http/routes/ai.ts:245-280（经 getModelRegistry/PROVIDER_CONFIGS 读取 displayName、contextWindow、maxOutputTokens、deprecated、capabilities、reasoning.mode/defaultEffort/effortLevels、keyEnvVar、baseUrl）"
+      ],
+      "dependencies": [],
+      "failureHandling": "纯类型。",
+      "testCoverage": "无直接测试（类型）；字段语义经 ParameterGuard/ModelQuirks 测试间接覆盖。缺口：deprecated、capabilities.toolCalling、requiresContentPassback 在运行时无断言也无消费者。",
+      "layerFit": "合适；ProviderConfig 放在 ModelDefs.ts 中略显混杂（Provider 级配置与模型级定义），可接受。",
+      "verdict": "minor-issues"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U04-F1",
+      "file": "src/ai/guard/ParameterGuard.ts",
+      "line": 196,
+      "severity": "medium",
+      "category": "observability",
+      "title": "ParameterGuard 截断 maxTokens/temperature/topP/topK 时不留任何诊断，结构化输出被静默截短",
+      "evidence": "ParameterGuard.ts:192-196 `const val = finiteNumericParam('maxTokens', raw.maxTokens); ... out.maxTokens = Math.min(val, model.maxOutputTokens);`；:82 `out.temperature = Math.max(rule.min ?? 0, Math.min(rule.max ?? 2, val));`（:103、:124 同理）——截断不写入 out.filtered。LLMGateway.ts:144-149 只在 `guarded.filtered.length > 0` 时打 debug 日志。AiProvider.ts:356 结构化输出默认 `maxTokens: opts.maxTokens ?? 32768`；ModelRegistry.ts:119 动态定义 `maxOutputTokens: 8_192`；models/ollama.ts:23 默认模型 llama3 `maxOutputTokens: 4_096`。测试 ai-provider.test.ts:247-266 断言截断项不在 filtered 中，固化了这一点。",
+      "failureScenario": "宿主配置 ALEMBIC_AI_PROVIDER=ollama（默认模型 llama3），或 ALEMBIC_AI_MODEL 指向一个尚未登记的新模型（如新的 claude-*/gpt-* 型号，走 createDynamicDef）。provider.chatWithStructuredOutput() 默认请求 32768 tokens，被静默截到 4096/8192；长 JSON 输出因 length 截断而 parseSchemaOutput 返回 null。日志里看不到“预算被截断”，只能看到解析失败，定位不到根因。按仓库规则，降级/修正必须有可定位日志。",
+      "suggestedFix": "在各 #guard* 截断分支中，当截断后的值 !== 原值时记录一条调整审计（建议在 GuardedParams 中新增可选的 `adjusted: {param, from, to, reason}[]`，或在 filtered 中加 `kind: 'clamped'`），并在 LLMGateway.chatWithTools 中对 maxTokens 截断用 info/warn 级别打印（含 model id、requested、effective）。同步修改 ai-provider.test.ts:247-266 的期望。GuardedParams 是导出类型，新增可选字段不改变运行时绑定（451 个绑定不变），宿主可见行为只增加日志。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U04-F2",
+      "file": "src/ai/registry/ModelDefs.ts",
+      "line": 33,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "ModelDef.deprecated 与 capabilities 在请求路由中没有消费者，过期模型和不支持工具的模型照常发请求且无提示",
+      "evidence": "ModelDefs.ts:32-33 `/** 废弃标记 */ deprecated?: { retireDate: string; migrateToId: string };`、:24 `capabilities: ModelCapabilities;`。全仓只有 ModelRegistry.ts:83/88/93 在列表查询里过滤 deprecated；LLMGateway.ts:312-351 #resolveModel 与 :134-183 chatWithTools 都不读取 deprecated 或 capabilities.toolCalling。数据中 models/claude.ts:155 `retireDate: '2026-06-15'`、models/deepseek.ts:72/91 `retireDate: '2026-07-24'` 都早于今天（2026-10-01）；models/deepseek.ts:81 deepseek-reasoner `toolCalling: false`，但 Gateway 仍会把 tools 发给它。",
+      "failureScenario": "宿主 ../Alembic/lib/http/routes/ai.ts:256 用 listByProvider 列模型时已隐藏过期模型，但旧的 ALEMBIC_AI_MODEL=claude-sonnet-4-20250514（或 deepseek-chat/deepseek-reasoner）仍会被 Gateway 解析并发出请求；退役后厂商返回模型不存在错误，日志里没有 retireDate/migrateToId 提示，用户无法知道应迁移到哪个模型。对 deepseek-reasoner 发 tools 也同样没有能力不符的诊断。",
+      "suggestedFix": "在 LLMGateway#resolveModel 解析出 modelDef 后：若 modelDef.deprecated 存在，按 retireDate 是否已过分别打 warn（含 model id、retireDate、migrateToId，每个模型每进程一次即可）；若请求带 tools 而 capabilities.toolCalling===false，打 warn 并记录。只加诊断，不自动迁移、不拒绝请求，因此不改公开面，宿主可见行为只增加日志。是否自动迁移或拒绝属于产品决定，需另行确认。",
+      "confidence": "high",
+      "scope": "cross-layer"
+    },
+    {
+      "id": "U04-F3",
+      "file": "src/ai/guard/ParameterGuard.ts",
+      "line": 145,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "toolChoice 的 disabledWhen:'thinking' 按模型静态推理模式判断，与按请求切换 thinking 的真实行为不一致，且当前无模型声明（死分支）",
+      "evidence": "ParameterGuard.ts:145-153 `const isThinking = model.reasoning.supported && model.reasoning.mode === 'thinking'; if (rule.disabledWhen === 'thinking' && isThinking) { out.filtered.push(...); return; }`。全仓 models/*.ts 无任何 disabledWhen 声明（只有测试夹具 test/ai-provider.test.ts:53 用到）。DeepSeekTransport.ts:79-84 按请求设置 `thinking: { type: hasTools ? 'enabled' : 'disabled' }`；Claude 模型 reasoning.mode='thinking'（claude.ts:44 等），但 Claude 的 thinking 是按请求开启的。",
+      "failureScenario": "目前不触发。将来有人给 Claude Sonnet（mode='thinking'）或 DeepSeek V4 加上 `toolChoice: { allowed: true, disabledWhen: 'thinking' }`，即使本次请求没有开启 thinking，所有 toolChoice（包括 'required'/具名工具）也都会被过滤，强制工具调用意外失效。",
+      "suggestedFix": "两种方案：(a) 删除 disabledWhen 分支与 ParameterRule.disabledWhen 字段（类型字段删除属于 public-api 类型面，运行时绑定不变）；(b) 让 guard 接收请求级 thinking 状态（例如 rawParams.thinkingEnabled），用它而不是 model.reasoning.mode 判断。在有真实模型需要之前推荐 (a)，或至少在注释中写明只按静态模式判断。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U04-F4",
+      "file": "src/ai/guard/ParameterGuard.ts",
+      "line": 85,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "topP/topK 守卫在生产路径不可达：GatewayRequest/TransportRequest 都没有这两个字段",
+      "evidence": "ParameterGuard.ts:85-125 #guardTopP/#guardTopK，GuardedParams.topP/topK（:14-15）。LLMGateway.ts:137-142 调用 guard 时只传 `temperature, maxTokens, toolChoice, reasoningEffort`；GatewayRequest（LLMGateway.ts:53-71）和 TransportRequest（LLMTransport.ts:203-207）都没有 topP/topK；transport 侧也没有消费点。",
+      "failureScenario": "直接调用 LLMGateway 的宿主无法传 topP/topK；models/claude.ts:28-29 对 Opus 4.7 声明的 `topP/topK: { allowed: false }` 也从未生效。代码给人一种“已经支持并校验 top_p/top_k”的错觉，只有测试在覆盖这些分支。",
+      "suggestedFix": "删除 #guardTopP/#guardTopK 及 GuardedParams.topP/topK（私有静态方法不影响运行时绑定；GuardedParams 字段删除属于类型面），并保留 ParameterConstraints 中的声明作为数据；或者把 topP/topK 真实接入 GatewayRequest→TransportRequest→sdkCallOptions。在有调用方之前推荐删除。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U04-F5",
+      "file": "src/ai/guard/ParameterGuard.ts",
+      "line": 154,
+      "severity": "low",
+      "category": "repo-rule",
+      "title": "toolChoice / reasoningEffort 未做类型校验就以 as string 透传给 transport",
+      "evidence": "ParameterGuard.ts:154 `out.toolChoice = raw.toolChoice as string;`、:175 `const val = raw.reasoningEffort as string;`，而数值参数经 finiteNumericParam 严格校验（:36-41）。sdkProtocol.ts:39-44 对非 'auto'/'none'/'required' 的值构造 `{ type: 'tool', toolName: request.toolChoice }`。guard 签名是 `rawParams: Record<string, unknown>`，LLMGateway 是公开类。",
+      "failureScenario": "JS 宿主或公开调用方传入 Anthropic 风格的 `toolChoice: { type: 'tool', name: 'x' }`（或在 allowedValues 未声明的模型上传入非字符串 reasoningEffort），guard 不拒绝，sdkProtocol 会构造出 toolName 为对象的请求，最终表现为 SDK/厂商请求错误，可能进入重试与熔断计数，而不是在网关前以 LLM_INVALID_REQUEST 失败。违反“外部输入进入核心流程前必须校验或归一化”的规则。",
+      "suggestedFix": "在 #guardToolChoice/#guardReasoningEffort 中加入 `typeof value !== 'string' || !value.trim()` 检查，复用 invalidNumericParam 的模式抛 `code: 'LLM_INVALID_REQUEST'` 的 Error（不带原值）。公开类型已经是 string，因此不改变公开面；只有原本就非法的输入会更早失败。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U04-F6",
+      "file": "src/ai/guard/ParameterGuard.ts",
+      "line": 5,
+      "severity": "low",
+      "category": "duplication",
+      "title": "头注释声称已收敛 DeepSeek V4 的 tool_choice 判断，实际 DeepSeekTransport 仍用自己的正则重复执行并额外丢弃 temperature",
+      "evidence": "ParameterGuard.ts:5-7 `替代各 Provider 中分散的 if 判断: ... DeepSeekProvider: if (v4Thinking) 不传 tool_choice`。DeepSeekTransport.ts:18 `const V4_PATTERN = /deepseek-(?:v4|flash|pro)/i;`，:69-70 `toolChoice: isV4 ? undefined : request.toolChoice, temperature: isV4 && hasTools ? undefined : request.temperature,`。注册表 models/deepseek.ts:32-33 已对 V4 声明 `toolChoice: { allowed: false }`，但 V4 的 temperature 声明为 allowed:true。ModelQuirks.ts:40 又有第三份 `V4_NAME_RE`。",
+      "failureScenario": "V4 模型身份有三套判断（注册表、DeepSeekTransport.V4_PATTERN、ModelQuirks.V4_NAME_RE），规则也分散：temperature 在 thinking+tools 时被丢弃这一事实只存在于 transport，ParameterGuard 的 filtered 审计和 Gateway 日志都看不到。新增一个 V4 变体（例如 'deepseek-v4-lite'）时，只更新注册表并不能让 transport 行为一致；反之亦然。",
+      "suggestedFix": "修正头注释，如实写明 DeepSeekTransport 仍持有按请求的 thinking 相关调整；中期把“thinking+tools 时禁止 temperature”迁移为注册表约束（需要按请求判断 thinking，与 U04-F3 一起设计），transport 的 V4 判定改为读取注册表 reasoning.mode。不改变公开面。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U04-F7",
+      "file": "src/ai/providers/OpenAiProvider.ts",
+      "line": 37,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "supportsNativeToolCalling 在五个 Provider 中都返回 true，但仓内和宿主都无人读取，注释称 AgentRuntime 依赖它",
+      "evidence": "OpenAiProvider.ts:37-40 `/** OpenAI 支持原生 Function Calling，AgentRuntime 据此跳过文本正则解析。 */ get supportsNativeToolCalling() { return true; }`；ClaudeProvider.ts:38-41、DeepSeekProvider.ts:39-41、GoogleGeminiProvider.ts:39-42、OllamaProvider.ts:41-43 同样如此。rg 'supportsNativeToolCalling' 在 src/agent、../Alembic/lib、../Alembic/bin 中零命中；只有 AiProvider.ts:169 基类返回 false。",
+      "failureScenario": "维护者会以为把某个 Provider 改成 false 就能切换到文本解析路径，实际上没有任何效果；文本工具调用兼容其实由 DeepSeekTransport 与 ModelQuirks.usesTextToolCallCompat 决定。注释误导。",
+      "suggestedFix": "先把注释改成事实（没有运行时消费者，仅作为公开能力标记保留）；是否删除这个 getter 取决于待定决定②（公开面收窄），删除会改变公开类的成员形状，属于 public-api 变更，不在本轮擅自处理。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U04-F8",
+      "file": "src/ai/providers/GoogleGeminiProvider.ts",
+      "line": 13,
+      "severity": "low",
+      "category": "doc-drift",
+      "title": "Provider 头注释仍描述 SDK 化之前的手写协议，Gemini 对 embedding 模型前缀的描述与实现相反",
+      "evidence": "GoogleGeminiProvider.ts:13 `嵌入模型经 _transportExtras 透传，由 GoogleTransport 统一补 'models/' 前缀并兜底默认。`，而 GoogleTransport.ts:23 是 `this.settings.embedModel.replace(/^models\\//, '')`（去掉前缀），默认值来自 configuration.ts:35 EMBEDDING_MODELS；GoogleGeminiProvider.ts:6 `Gemini REST contents / functionDeclarations / toolConfig 协议拼装`，ClaudeProvider.ts:6-7 `Anthropic Messages API 协议拼装（顶层 system、content blocks、tool_use/tool_result）/ 连续同角色消息合并`，而 ClaudeTransport.ts:1 和 GoogleTransport.ts:1 写明 wire codec 已交给 @ai-sdk。",
+      "failureScenario": "排查 Gemini embedding 404 时，维护者按注释会去找“补 models/ 前缀”的代码，实际上逻辑是剥离前缀、默认值在配置层；排查 Claude 消息合并问题时，会去 transport 里找并不存在的手写合并逻辑。",
+      "suggestedFix": "把五个 Provider 的头注释统一改成：身份/配置/默认值由本类持有，wire 协议由对应 @ai-sdk provider 经 *Transport 维护，横切能力在 LLMGateway；Gemini 一行改为“embedModel 由 configuration 解析默认值，GoogleTransport 去掉可选的 'models/' 前缀”。纯注释修改，不影响公开面。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U04-F9",
+      "file": "src/ai/providers/OllamaProvider.ts",
+      "line": 26,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "normalizeOllamaBaseUrl 再导出与 OpenAiProvider 的 default export 标称“兼容公开入口”，但任何包子路径都到不了",
+      "evidence": "OllamaProvider.ts:25-26 `// 兼容公开入口；规范化实现由共同配置层持有。 export { normalizeOllamaBaseUrl } from '../configuration.js';`；OpenAiProvider.ts:67 `export default OpenAiProvider;`。src/ai/index.ts:6-10 只以 `export { XxxProvider } from './providers/...'` 形式导出类；package.json exports 没有指向 providers 深路径（`#ai/*` 是包内 imports，外部不可用）。rg 显示 normalizeOllamaBaseUrl 只被 configuration.ts 自身与 test/ai-configuration.test.ts:15 使用，../Alembic 零命中。",
+      "failureScenario": "目前无错误结果；但这些“兼容出口”给人一种存在外部消费者的印象，也让公开面审计（决定②）多出不存在的绑定。",
+      "suggestedFix": "删除 OllamaProvider.ts 的再导出（测试改为从 ../src/ai/configuration.js 导入），以及 OpenAiProvider 的 default export（仓内无 default 导入）。由于 exports map 不可达，这不改变 config/agent-public-api-signatures.json 中的绑定；提交前用 lint:public-api 确认。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U04-F10",
+      "file": "src/ai/providers/ClaudeProvider.ts",
+      "line": 63,
+      "severity": "low",
+      "category": "repo-rule",
+      "title": "ClaudeProvider.embed 以空数组表示不支持，但没有任何日志或诊断",
+      "evidence": "ClaudeProvider.ts:58-66 `// Claude 不支持嵌入 API，返回空数组触发上层降级 ... async embed(_text, opts = {}) { throwIfLlmCancelled(opts.abortSignal); return []; }`。可达路径：AiFactory.ts:163-170 createEmbedProvider() 在 ALEMBIC_EMBED_PROVIDER=claude 时构造 ClaudeProvider（configuration.ts:38 embedding 模型为 ''）。",
+      "failureScenario": "旧配置把 ALEMBIC_EMBED_PROVIDER 设为 claude/anthropic 时，所有向量请求都静默得到 []（批量输入也返回 0 个向量，而不是 N 个），上层看到的是“空向量/降级”，日志中没有“该 provider 不支持 embedding”的诊断。前一轮审阅已确认空数组结果本身是有意的兼容行为；本条只针对缺少日志，违反“降级必须有诊断”的规则。",
+      "suggestedFix": "保留 [] 返回，在返回前用 this._log('warn', '[claude] embedding_unsupported; returning empty result for upper-layer degrade') 记录（可每实例只记一次）。不改变返回值与公开面。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U04-F11",
+      "file": "src/ai/providers/DeepSeekProvider.ts",
+      "line": 29,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "DeepSeekProvider 继承 supportsEmbedding()=true，与注册表 embedding:false 及“不宣称官方支持”的说明矛盾",
+      "evidence": "DeepSeekProvider.ts 未覆盖 supportsEmbedding，继承 AiProvider.ts:145-147 的 `return true;`；models/deepseek.ts:6 `embedding: false`；DeepSeekTransport.ts:129 `SDK 没有 embedding 模型。保留已有可配置兼容 endpoint 的真实调用，不宣称官方支持。`；configuration.ts:37 默认 embedding 模型 'deepseek-embedding'。AiProviderManager.ts:107-116 把它投影成 ProviderInfo.supportsEmbedding。",
+      "failureScenario": "使用官方 DeepSeek 端点时，ProviderInfo/supportsEmbedding 报告支持 embedding，但实际调用 /embeddings 失败，被 AiProvider._gatewayEmbed 吞成 [] 加一条 warn。依赖 supportsEmbedding 判断能力的下一个调用方（目前宿主没有读取）会选错 provider。",
+      "suggestedFix": "两种方案二选一：supportsEmbedding 返回 `Boolean(配置的兼容 baseUrl/embedModel 被显式设置)`，或者在注释中明确“true 表示可能存在兼容端点，不代表官方支持”。前者会改变 ProviderInfo.supportsEmbedding 的取值（宿主当前不读取），涉及单宿主兼容取舍，可随决定③一起处理。",
+      "confidence": "medium",
+      "scope": "public-api"
+    },
+    {
+      "id": "U04-F12",
+      "file": "src/ai/management/contracts.ts",
+      "line": 10,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "ManagedAiProvider 携带 manager/tracker 都不读取的 apiKey、_fallbackFrom；ProviderInfo.isMock 在唯一宿主中恒为 false",
+      "evidence": "contracts.ts:10 `apiKey?: string;`、:13 `_fallbackFrom?: string;`、:31 `isMock: boolean;`。AiProviderManager.ts 与 ProviderUsageTracker.ts 都不读取 apiKey/_fallbackFrom（_fallbackFrom 只在 AiFactory.ts:140 写到具体 AiProvider 上）；宿主 ../Alembic/lib/injection/modules/AiModule.ts:98-101 对 mock provider 直接不创建 manager，所以 AiProviderManager.ts:115 的 isMock 与 :73-75 的 isMock getter 在生产中恒为 false。",
+      "failureScenario": "最小端口里放凭据字段，会诱导宿主或下一个调用方经 ManagedAiProvider 读取 apiKey，扩大凭据暴露面；isMock 让人误以为 manager 仍然支持 mock 路由。当前没有错误结果。",
+      "suggestedFix": "从 ManagedAiProvider 删除 apiKey、_fallbackFrom，并评估是否删除 isMock。这些都是导出类型/getter 的变更，属于 public-api，依赖待定决定②（公开面收窄）与③（单宿主假设与旧宿主兼容），本轮只登记。",
+      "confidence": "medium",
+      "scope": "public-api"
+    }
+  ],
+  "crossFileNotes": [
+    "五个 Provider 薄壳的 chat/chatWithTools/chatWithStructuredOutput/embed 实现完全相同（只委托 _gateway*），构造器中的 `this.name/_transportExtras/_maxConcurrencySource/logger = Logger.getInstance() as unknown as AiLogger` 也逐字重复 5 次。可以在 AiProvider 中提供受保护的 `protected initFromSettings(providerId, settings)` 以及默认委托实现，子类只保留真正的差异（Claude 不支持 embedding、Gemini 的 8192 默认值、Ollama/OpenAI 的 embedModel 字段）。这会改变类原型上方法的归属，但公开签名不变；需要用 lint:public-api 确认。",
+    "V4 模型身份有三处定义：注册表（models/deepseek.ts 的 reasoning.mode='thinking' 与 toolChoice.allowed=false）、DeepSeekTransport.ts:18 V4_PATTERN、ModelQuirks.ts:40 V4_NAME_RE。三者覆盖范围不同：V4_PATTERN 匹配 flash/pro 但不匹配 deepseek-reasoner，而注册表把 reasoner 标为 thinking + requiresContentPassback。ReasoningSpec.requiresContentPassback 和 effortLevels 在仓内没有运行时消费者（effortLevels 只被宿主 routes/ai.ts:268 读取），reasoning_content 回传实际由 transport 的正则决定。",
+    "参数默认值分散在三层：AiProvider（chat 4096 / temperature 0.7 / 结构化 32768）、GoogleGeminiProvider（chat 8192）和 ParameterGuard（按注册表截断）。最终生效的 maxTokens 是“Provider 默认 → guard 截断 → DeepSeekTransport V4 提升（16384/32768）”三步叠加的结果，只有最后一步有 debug 日志（与 U04-F1 相关）。",
+    "LLMGateway.ts:144-149 只用 debug 级别打印 filtered；reasoningEffort 被替换成 defaultEffort（ParameterGuard.ts:176-182）属于实质性降级，建议在 Gateway（另一个单元）中提升到 info，并写明 effective 值。",
+    "ModelDefs 头注释（ModelDefs.ts:4-6）和 ModelRegistry 头注释说 ContextWindow 统一从注册表查询；实际上 src/agent/context/ContextWindow.ts:173 起仍保留 MODEL_CONTEXT_WINDOWS 正则表作为回退。两份上下文窗口数据需要人工保持同步，属于 agent 层单元的重复实现观察。",
+    "ProviderUsageTracker 只把 inputTokens/outputTokens 写给 TokenRecorder，reasoningTokens/cacheHitTokens/cacheWriteTokens 被丢弃；Core TokenUsageStore.record（AlembicCore/src/repository/token/TokenUsageStore.ts:29-39）也没有对应列。如果要做成本统计，需要 Core 先扩展表结构（cross-repo），这不是本单元缺陷。"
+  ]
+}

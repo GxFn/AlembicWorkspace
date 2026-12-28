@@ -1,0 +1,60 @@
+{
+  "verdicts": [
+    {
+      "findingId": "U37-F4",
+      "verdict": "confirmed",
+      "reasoning": "当前代码 996-1000 为裸 catch，策略抛错时静默退回 defaultCompress，无日志；644 行 remaining<=100 时 Observation Ledger 整段跳过无日志；1041-1043 逐类截断 break 无计数。对比 632-640 scratchpad 省略已记 info 日志，属同类降级未对齐，违反仓库“fallback/跳过需可定位日志”规则。影响仅限诊断，不改变结果正确性。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "#compressObservation 改为 catch (err: unknown)，经 observeSafely 记 warn（toolName、错误消息、已降级为 defaultCompress）；buildContext 在 ledger 因预算跳过时记 info（剩余预算、压缩观察条数）；#buildObservationLedgerSection 统计各类省略条数并在有省略时记一条 info。不改公开面。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U37-F5",
+      "verdict": "confirmed",
+      "reasoning": "rg 确认 addAction/addObservation/observe/setPlan/updatePlan/getPlanHistory/getCurrentIteration/getThoughts/getHighPriorityFindings 在 src 与 ../Alembic/lib、bin 中无生产调用（trace?. 调用仅 recordToolCall/startRound/endRound/setReflection/getStats/getPlan/expectPlan/getRecentSummary/getPlanStepsMutable/getCurrentRoundActions）；lightweight 只在 MemoryCoordinator.ts:542 透传且无调用方传 true；noteKeyFinding 不检查 lightweight，与 296 行注释不符；文件头仍称兼容 RT/WM 全部公共方法。observe 复制滑动窗口逻辑且不带 args。属死代码与注释漂移。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "依赖待决事项②（公开面收窄）：若收窄，删除上述兼容方法与 lightweight 选项（含 MemoryCoordinator 的透传配置），同步测试与文件头注释；若保留，先修正 lightweight 注释与文件头描述，并让 observe 复用 recordToolCall 的窗口压缩私有方法。类方法删除属公开类型面变更，不在本单元擅自执行。",
+      "behaviorChange": "public-api"
+    },
+    {
+      "findingId": "U37-F6",
+      "verdict": "confirmed",
+      "reasoning": "fromJSON 818-841 用默认构造丢弃 maxRecentRounds/lightweight，不恢复 recent/compressed 观察与 planHistory（toJSON 只输出计数），rounds 用 structuredClone 直接写入无校验；注释称“断点续传”与实际有损语义不符。宿主仅使用 SessionStore.fromJSON，ActiveContext.fromJSON 只有测试调用，属当前未触发的契约漂移。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "依赖待决事项②：若无调用方需求，删除 fromJSON 或改注释为“仅恢复 rounds/scratchpad/plan 的测试辅助，非完整续传”；若保留续传语义，toJSON 需输出压缩观察、计划历史与构造选项，fromJSON 做结构校验（参考 SessionStoreSchema 的做法）并补往返一致性测试。",
+      "behaviorChange": "public-api"
+    },
+    {
+      "findingId": "U37-F7",
+      "verdict": "confirmed",
+      "reasoning": "bindStrictAnalysisContext 在 src 与宿主中只被 fromJSON 调用；analysisArtifact.ts:358 在 strictColdStart 且无投影时抛 STRICT_ANALYSIS_CONTEXT_REQUIRED，生产调用方不传 strictColdStart。distill/toJSON 中的严格分支生产恒空，仅由测试驱动。属悬空能力，去留依赖严格链收敛决定。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "依赖待决事项④（insight 链与 strict 链收敛）与⑤（严格契约库归属）：若严格链由宿主独立承担，删除 ActiveContext 的严格投影字段、绑定方法及 analysisArtifact 的 strictColdStart 分支；若要在 Agent 内接线，需先确定由哪个运行时入口在维度开始时绑定投影。本单元不接线。",
+      "behaviorChange": "cross-repo"
+    },
+    {
+      "findingId": "U37-F8",
+      "verdict": "confirmed",
+      "reasoning": "traceRecord 中间件传入 meta.envelope || result，buildObservationMeta 880 行对其完整 JSON.stringify 只为 resultSize；rg 确认 resultSize/keyFacts/toolCall 在 src 与宿主中无读取方（宿主 agent.d.ts 的 keyFacts 属于另一个 DistilledContext 类型，无关），仅 gotNewInfo 被 getRecentSummary 使用。search 分支对 envelope 输入 matchCount 恒为 '?'，且 962 行用 envelope.status 覆盖 resultType。成本为每次调用多一次序列化，AgentRuntime 已另做一次，影响有限。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "删除 resultSize 的序列化计算（或仅对字符串结果取长度）；search 分支从 envelope.text 解析匹配数或去掉该 keyFact；保留 gotNewInfo 与 toolCall 回执。buildObservationMeta 返回形状属公开类型面，删除字段需随事项②决定，仅去掉 stringify 改为惰性/字符串长度可先做。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U37-F9",
+      "verdict": "confirmed",
+      "reasoning": "1312-1320 本地守卫只查 toolId/callId/status 三个字符串，kernel/presenter.ts:13 已有严格守卫并被 MessageAdapter、toolReceipt 使用，属重复且弱化的实现。生产路径 traceRecord 通常传 meta.envelope（真实信封），误判场景需要业务结果恰含三字段，较少见，但改用 kernel 守卫零成本且分层允许（agent → tools）。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "删除本地 isToolResultEnvelope，改为从 '#tools/kernel/index.js' 导入；补一条测试确认 traceRecord 实际传入的 meta.envelope（含 trust/diagnostics 等字段）能通过严格守卫，避免真实信封被判为非信封而改变 ledger 与 resultType。不改公开面。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U37-F10",
+      "verdict": "confirmed",
+      "reasoning": "code.ts:732-758 批量读取部分失败时返回 ok=true，files[i] 含 {ok:false,path,error}；successfulReadPaths 只收成功条目且在整体 ok=false 时返回空，因此 'Attempted read' 文案不可达，部分失败的文件不进 failureSet/nextHints。全部失败时整体 ok=false 已有 failureSet 条目，问题仅在部分失败；滑出窗口后模型丢失该失败信息。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "在 #extractObservationLedgerItems 的 code.read 分支额外遍历 payload.files（及 batchResults）中 ok=false 的条目，生成 failureSet（含路径与 error 截断）和对应 nextHints；删除不可达的 'Attempted read' 三元。可在 toolOutcomes.ts 增加 failedReadPaths 与 successfulReadPaths 对称实现。补部分失败批量读取的 ledger 测试。不改公开面。",
+      "behaviorChange": "visible"
+    }
+  ]
+}

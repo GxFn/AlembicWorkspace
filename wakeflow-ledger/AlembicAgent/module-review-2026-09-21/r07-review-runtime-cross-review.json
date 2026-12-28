@@ -1,0 +1,191 @@
+{
+  "schemaVersion": 1,
+  "baseline": "1312e595a107ecdfcdba02601c8ba6903556f7b4",
+  "scope": {
+    "readOnly": true,
+    "noBuild": true,
+    "noProductEdits": true,
+    "noNeighborEdits": true,
+    "noCommit": true
+  },
+  "outcome": "review-input-passed",
+  "files": [
+    {
+      "path": "src/agent/evaluation/DurableSemanticReviewRuntime.ts",
+      "sha256": "240cf4d5e8803020f70d95c483df4f96ce5685f43a73be35a38ef2c6ecbe5382",
+      "reviewDepth": "scoped source diff / regression owner inputs"
+    },
+    {
+      "path": "src/agent/evaluation/IndependentValueReviewer.ts",
+      "sha256": "95e91cd1ff0ae8c496a712fa078f13a1b1a1303e0acf0bf8c2d9c2161f4fed68",
+      "reviewDepth": "scoped source diff / regression owner inputs"
+    },
+    {
+      "path": "src/agent/evaluation/MiningJudge.ts",
+      "sha256": "2113378267f20b7deea1c7085210fcdb212fc7bcac6ec87c2948fc521319d3fe",
+      "reviewDepth": "scoped source diff / regression owner inputs"
+    },
+    {
+      "path": "src/agent/evaluation/analysisArtifact.ts",
+      "sha256": "163c4635d0cf2ab72bcebe98fea095d1f0776df7e7c55e3d59ffa9b87c4b4fcb",
+      "reviewDepth": "scoped source diff / regression owner inputs"
+    },
+    {
+      "path": "src/agent/evaluation/qualityGates.ts",
+      "sha256": "abd14ed04b1897d80384c6c65dec71b9907b78c0f10737e3e9a9d4f6d168d885",
+      "reviewDepth": "scoped source diff / regression owner inputs"
+    },
+    {
+      "path": "src/agent/evaluation/gateEvaluators.ts",
+      "sha256": "028b847c5148f57fc2358375bcf7355350b054a14f9b220dfc33789e2ce17194",
+      "reviewDepth": "scoped source diff / regression owner inputs"
+    },
+    {
+      "path": "src/agent/evaluation/stageBuilders.ts",
+      "sha256": "2887a75e0f2a14195d5bf60777cab01e788978d6c7faed44641614611cd35455",
+      "reviewDepth": "scoped source diff / regression owner inputs"
+    },
+    {
+      "path": "test/durable-semantic-review-runtime.test.ts",
+      "sha256": "33deb30cd955a19593bfcad6859698f6aedf8b7e0cb1420ea46118f7bf45f405",
+      "reviewDepth": "scoped source diff / regression owner inputs"
+    },
+    {
+      "path": "test/strict-production-chain.test.ts",
+      "sha256": "4582158f447894db618d7eef370bbb0ef8836f3d05049300d7adec97457372d6",
+      "reviewDepth": "scoped source diff / regression owner inputs"
+    },
+    {
+      "path": "test/mining-eval-harness.test.ts",
+      "sha256": "9c3419872a061ce5a09f5d22d87b4df00785e026a64c1cdf51d1b89d9a8a8f3f",
+      "reviewDepth": "scoped source diff / regression owner inputs"
+    },
+    {
+      "path": "test/analysis-quality-gates.test.ts",
+      "sha256": "7bc512bf7c5d62fe724a106fc438fc3c6642ffb2bfb141769c2e698f53b7358a",
+      "reviewDepth": "scoped source diff / regression owner inputs"
+    }
+  ],
+  "resolvedOriginalFindings": [
+    "R07-REVIEW-1 completed accepted, partial/unknown finish reasons still rejected",
+    "R07-REVIEW-2 long deadline now scheduled by remaining time and Node maximum segment",
+    "R07-REVIEW-3 strict axis scores and every text-array member validated without coercion/filtering",
+    "R07-REVIEW-4 four-axis schema and uphold consistency enforced before citation-scored judge return",
+    "R07-REVIEW-5 nonpositive maxTokens rejected while provider-specific temperature limits remain untouched"
+  ],
+  "findings": [
+    {
+      "id": "R07-CROSS-1",
+      "severity": "P2",
+      "file": "src/agent/evaluation/qualityGates.ts",
+      "title": "V1 quality gate ignores the newly explicit groundedFiles set",
+      "trigger": "buildAnalysisReport({reply:long structured text naming src/a.ts,b.ts,c.ts,toolCalls:[]}) returns groundedFiles=[] and referencedFiles.length=3; analysisQualityGate(outputType=candidate) still passes. insightGateEvaluator without activeContext follows this supported fallback path.",
+      "minimumFix": "Use groundedFiles for existing V1 file-minimum when present; only old external report without that field falls back to referencedFiles. Keep existing thresholds and old-host behavior; no new quality gate.",
+      "proof": "analysis-cross-probe.log first test RED, compatibility control expects old report still passes",
+      "owner": "test/analysis-quality-gates.test.ts",
+      "status": "resolved-and-independently-verified",
+      "resolution": "Existing V1 minFileRefs/structure uses explicit groundedFiles when present; missing-field legacy report still follows referencedFiles. Same isolated RED now GREEN."
+    },
+    {
+      "id": "R07-CROSS-2",
+      "severity": "P3",
+      "file": "test/mining-eval-harness.test.ts",
+      "title": "Copied judge regression uses inverted fixture range",
+      "trigger": "Both newly added judgeCandidate cases use file.ts:2-1 with citedLines=file.ts:2. This removes all slices before parser validation and weakens the positive evidence control.",
+      "minimumFix": "Use existing valid fixture range file.ts:2-4; keep cited line2. No new test necessary.",
+      "qualification": "Current assertions still detect the old malformed parser, so no source fix is invalidated; this is test fidelity cleanup.",
+      "status": "resolved-and-independently-verified",
+      "resolution": "Both formal judge regressions now use file.ts:2-4 and cited line2; owner suite passes."
+    }
+  ],
+  "passedAnalysisControls": [
+    "V1 report and V2 artifact share one collector projection; actual successful batch member grounded once, denied/unexecuted requests not grounded.",
+    "referencedFiles continues to include compatible textual mentions while groundedFiles remains actual snippets.",
+    "Every insight gate invocation clears old graph/range projections before returning early or constructing fresh artifact.",
+    "Logger.info failure does not destroy artifact or change the current grounded-ranges projection.",
+    "Scan retries count only unconfirmed actual submit requests; failed search and error-looking created content do not increase rejected count; instructions use evidenceRefs with legacy sources fallback.",
+    "Old module/depth report compatibility remains exercised by preserved tests; no broad threshold reductions."
+  ],
+  "validation": [
+    {
+      "name": "original defect probes retained from previous check",
+      "testFiles": 1,
+      "passed": 8,
+      "failed": 0,
+      "log": "review-runtime-probe-green.log"
+    },
+    {
+      "name": "final independent analysis probes",
+      "testFiles": 1,
+      "passed": 4,
+      "failed": 0,
+      "log": "analysis-cross-probe-green-final.log"
+    },
+    {
+      "name": "final four owner suites",
+      "testFiles": 4,
+      "passed": 101,
+      "failed": 0,
+      "log": "review-runtime-cross-owner-final.log",
+      "durationSeconds": 15.02
+    }
+  ],
+  "logHashes": {
+    "review-runtime-probe-green.log": "f4994ba5efece0f5b9507def0ba665b6615776e997167f60f7091dad5b0e7fa2",
+    "review-runtime-cross-owner.log": "7e1f15bbfe29a3967490d6dbf27e8d971bcc5a748efa847e3838563149cf7052",
+    "analysis-cross-probe.log": "9c990331590324887b276a363aa526628b8c4792f3570c8a7bee3e29af588369",
+    "analysis-cross-probe-green-final.log": "281c73d3f60896a01404c56575673c50891fa864f16ddfd6c18226deb45a2d4e",
+    "review-runtime-cross-owner-final.log": "bdd5e404b97670ebbd5cea2bdc618e95c1f5fe67c5f72d9fe91ff04216cfc5d8"
+  },
+  "testMigration": [
+    {
+      "from": "test/summary-rewrite-gate.test.ts",
+      "to": "test/analysis-quality-gates.test.ts",
+      "cases": 7,
+      "missingTitles": []
+    },
+    {
+      "from": "test/insight-depth-retry.test.ts",
+      "to": "test/analysis-quality-gates.test.ts",
+      "cases": 8,
+      "missingTitles": []
+    }
+  ],
+  "limits": [
+    "This is advisory scoped review, not whole-repository acceptance.",
+    "Synthetic caller-input mutation remains an observation; current Main frozen evidence/authoring path was verified and no new production gate added.",
+    "Original baseline and RED logs retained alongside current GREEN logs."
+  ],
+  "next": "Scoped cross-review closed with no remaining P1/P2; parent owns frozen full-repository verification and commits.",
+  "priorValidation": [
+    {
+      "name": "original defects",
+      "testFiles": 1,
+      "passed": 8,
+      "failed": 0,
+      "config": "review-runtime.vitest.config.ts",
+      "log": "review-runtime-probe-green.log"
+    },
+    {
+      "name": "four current owner suites",
+      "testFiles": 4,
+      "passed": 99,
+      "failed": 0,
+      "log": "review-runtime-cross-owner.log",
+      "durationSeconds": 44.63,
+      "note": "Concurrent local Vitest processes increased wall time; final summary observed, no build/fullcheck run."
+    },
+    {
+      "name": "independent analysis controls",
+      "testFiles": 1,
+      "tests": 4,
+      "passed": 3,
+      "failed": 1,
+      "config": "analysis-cross.vitest.config.ts",
+      "log": "analysis-cross-probe.log"
+    }
+  ],
+  "inputHashesStableBeforeAfter": true,
+  "changedDuringFinalProbe": [],
+  "inputHashesFile": "review-runtime-cross-final-inputs.json"
+}

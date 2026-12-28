@@ -1,0 +1,12 @@
+{
+  "id": "U24-F4",
+  "verdict": "confirmed",
+  "reasoning": "尝试驳倒未成功。HookSystem.ts L23-34 公开 HookEvent 声明 12 个事件，其中 agent:exit、context:compact:before/after、exploration:phase_transition、exploration:budget_warning 在 src 中只出现在 HookSystem.ts 自身。全仓 emit/emitSync 调用均为字面量事件名（AgentRuntime L564/603/615/1179/1273/1501/1671/2061），没有动态拼接事件名的路径，因此这 5 个事件确实永不发出；registerDefaultHooks 中 agent:exit→step:completed 桥接（L344-354）是死代码，AgentEvents.STEP_COMPLETED（AgentEventBus.ts L38）在 src 中无任何 publish 者。ExplorationTracker/NudgeGenerator 中的 phase_transition、budget_warning 只是 nudge 类型字符串，ContextWindow 的压缩只写日志，均未转成 hook。test/ 无任何用例引用这些事件，上一轮台账也没有把它们记为有意保留。可达性方面：AgentRuntime 公开 getter hookSystem（L2107）与构造注入 config.hookSystem（L243），HookSystem/HookEvent/HookPayloadMap/registerDefaultHooks 均为公开导出，外部订阅可通过类型检查但永不触发；但唯一生产宿主 ../Alembic/lib 与 bin 未引用 hookSystem、agent:exit 或 step:completed，当前没有调用方受影响，属于契约漂移而非生产错误。",
+  "reachable": "yes",
+  "realCallChain": "AgentRuntime 构造 L243-244 → registerDefaultHooks(hookSystem, id, bus) 注册 agent:exit→bus.publish('step:completed') 桥接；运行循环只 emitSync agent:iteration:*、llm:call:*、tool:execute:*、agent:finalize；ExitController 的退出原因与 ContextWindow 压缩只进日志/诊断，从未调用 emit('agent:exit'|'context:compact:*'|'exploration:*')。外部可经 runtime.hookSystem.on(...) 或注入的 HookSystem 订阅，处理器永不被调用；宿主 ../Alembic 当前未订阅。",
+  "probe": "静态核实：rg 'agent:exit|context:compact|exploration:phase_transition|exploration:budget_warning|step:completed|STEP_COMPLETED' 于 src/test/../Alembic/lib/../Alembic/bin，事件字符串只命中 HookSystem.ts 声明与桥接以及 AgentEventBus.ts 常量定义；rg '\\.emit(Sync)?\\(' src 仅见上述 8 处字面量调用。由于事件名均为字面量，未另写运行时探针。",
+  "adjustedSeverity": "medium",
+  "fixGuidance": "取决于待定决定②（公开面收窄）。(a) 接线：在 AgentRuntime 的退出分支 emitSync('agent:exit', {reason, iteration, detail})，在 ContextWindow 压缩处、ExplorationTracker 阶段转换与预算告警处发出对应 hook；这会新增宿主可见事件与 step:completed 广播。(b) 收窄：从 HookEvent/HookPayloadMap 删除 5 个未发出事件并删除 agent:exit 桥接，必要时同步 AgentEvents.STEP_COMPLETED；属于公开类型变更，需更新 config/agent-public-api-signatures.json 相关检查。决定前最小动作：在类型旁注明“当前运行时未发出”。",
+  "behaviorChange": "public-api",
+  "contractRisk": "HookEvent、HookPayloadMap、HookSystem、registerDefaultHooks 与 AgentEvents 均为公开导出；方案(a)新增可观察事件，方案(b)删除联合类型成员，二者都改变公开契约。当前唯一宿主 ../Alembic 未使用这些事件，实际破坏面为零，但需按决定②走公开面变更流程。"
+}

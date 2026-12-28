@@ -1,0 +1,181 @@
+{
+  "schemaVersion": 1,
+  "baseline": "d1646f0cd0d4c44159f8c08e3fd9f11b7296ee90",
+  "outcome": "implemented-and-frozen; root owns final consolidation/acceptance",
+  "noCommitReason": "父任务明确 no build/no commit；所有改动留给 root 统一整合与全检。",
+  "ownedProductFiles": [
+    "src/tools/kernel/result.ts",
+    "src/tools/kernel/presenter.ts",
+    "src/tools/kernel/registry.ts",
+    "src/tools/runtime/adapter/ToolRouterAdapter.ts"
+  ],
+  "ownedTestAtValidation": "test/tool-v2-contract.test.ts",
+  "testHandoff": "已冻结后交给 root；display/guard 与知识 DTO 真实入口 describe 将移入既有 tool-system，剩余运行契约文件拟改名 tool-runtime-contract.test.ts。本报告日志保留执行时原路径，不再以旧路径运行。",
+  "changes": [
+    "ordinary output 将 null-prototype/class 自有字段转成无共享引用的安全数据；__proto__ 通过 defineProperty 保留为数据；不执行自定义 toJSON/getter，不返回清理失败的原始敏感 payload。",
+    "原生 Date 转 ISO，invalid Date 转 null；循环/不支持类型/64层与4096节点显示上限使用固定占位与 TOOL_RESULT_DISPLAY_* 诊断。先为当前层字段预留节点，防止先出现的大子树吞掉后置 id/lifecycle。",
+    "cache 和 failureTaxonomy 显式字段复制；adapter 的 diagnostics/trust、所有诊断数组和输入 warning 条目逐调用独立。",
+    "adapter 在 JSON 显示前保留 ok/resultStatus，复用现有 projector（内部禁用敏感字段策略，仅执行显示归一）；已确认 publish 遇循环/BigInt/getter/toJSON 等不会误入执行失败或重试。",
+    "公开 envelope guard 验证完整 required/optional shape、嵌套 diagnostics、可选 artifacts/resources/cache；拒绝继承伪装/accessor 与对象枚举伪装，不调用 toString。",
+    "ToolResultMeta.resultStatus 由旧 decision 子集扩展为 ToolResultStatus，adapter 显式状态优先；signal 仅在 producer 未提供明确终态且 ok:false 时补 aborted。",
+    "按 tool_flow 的真实 RED，首次 getAvailability 同步取消后 adapter 在 contextFactory.create 前返回 aborted。"
+  ],
+  "sharedRootChanges": [
+    {
+      "owner": "root",
+      "path": "src/tools/runtime/handlers/terminal.ts",
+      "acceptance": "本线程将两个旧 cancel/partial 用例收敛为真实 handler→adapter→readToolObservation 三分支；普通取消=aborted、TimeoutError reason=timeout、无取消137=error。保留 ok:true/部分stdout，观察成功判定为 false，并确认 interrupted 不调用 compressor。"
+    },
+    {
+      "owner": "tool_flow",
+      "path": "src/tools/runtime/router.ts",
+      "acceptance": "tool_flow 的 tool-availability 35/35 覆盖 preflight/create/slot-refresh 取消；adapter 的第一段检查由本线程实现，其余 router 由 tool_flow 实现。",
+      "validation": "tool_flow sent 35/35 PASS after running its owned cancellation matrix; not represented as this thread test run or guessed log locator."
+    }
+  ],
+  "evidence": [
+    {
+      "kind": "baseline",
+      "log": "result-baseline.log",
+      "result": "55/55 PASS",
+      "command": "Node22 node node_modules/vitest/vitest.mjs run test/tool-v2-contract.test.ts",
+      "sha256": "09631229d4ea664504f73315b6e210e6bdbe986eacac706fff0e48c24c93c566"
+    },
+    {
+      "kind": "red",
+      "log": "result-projection-red.log",
+      "result": "5 FAIL",
+      "scope": "null prototype/class/toJSON、__proto__、投影 cache/taxonomy 引用",
+      "sha256": "5f7db8fa62ad3feb216318c7342c5176e06ec1561bf7255b299d5b8c333c53bd"
+    },
+    {
+      "kind": "red",
+      "log": "result-display-red.log",
+      "result": "12 FAIL",
+      "scope": "真实 knowledge detail/publish/validate 显示；已确认 publish 不丢身份；不执行getter/toJSON",
+      "sha256": "1dc17acfec6b5457338f8ee923366a35856e2dea8d8b19c7f306d8c3898119eb"
+    },
+    {
+      "kind": "red",
+      "log": "terminal-status-red.log",
+      "result": "3 FAIL",
+      "scope": "真实终端中止三分支均被旧 adapter 标为 success",
+      "sha256": "b8b1f1f7c205c87d45a83ab84ef798dc09d7636135fd78ca567fc37ed3712b9f"
+    },
+    {
+      "kind": "red",
+      "log": "result-parent-identity-red.log",
+      "result": "1 FAIL",
+      "scope": "root 独立复核：detail:Array(11000) 在 id/lifecycle 前，首版显示限额丢后置身份",
+      "sha256": "728b3f3422517328a1266e632beb1923463e4a3c33fc4c841a69df26ece2d18f"
+    },
+    {
+      "kind": "green",
+      "log": "result-display-green.log",
+      "result": "15 PASS",
+      "scope": "12 display +3 terminal，包含后置身份保留",
+      "sha256": "827c6b2762757d57a827e06ee26618c41575dfd99217cf06ba2fbc92141c513f"
+    },
+    {
+      "kind": "red",
+      "log": "result-guard-ownership-red.log",
+      "result": "20 FAIL",
+      "scope": "无效guard、跨回执共享、显式timeout被signal覆盖",
+      "sha256": "c26ecf36d89b69bbb54c96f63808537af62c969b224e317c386c6888f11edc5a"
+    },
+    {
+      "kind": "green",
+      "log": "result-ownership-green.log",
+      "result": "5 PASS",
+      "scope": "四种后续receipt隔离及显式timeout优先",
+      "sha256": "0a42b33226de12a1d51a8e98c65c97ff6e514ae1a1aa9c830cd7ebcf5d740ded"
+    },
+    {
+      "kind": "red",
+      "log": "result-enum-coercion-red.log",
+      "result": "4 FAIL",
+      "scope": "status/cache/artifact/trust 四处对象toString伪装枚举",
+      "sha256": "de8304bf1f6cde14c29785557543a598cb590c27232000ed9edd7fd57c30e4f2"
+    },
+    {
+      "kind": "green",
+      "log": "result-all-green.log",
+      "result": "92/92 PASS",
+      "scope": "完整原 tool-v2-contract suite；最终 guard 四枚举spy零调用",
+      "sha256": "0f66abd74fda6bb6e34fe33dd5fa4cec9907f0bbce14d1701bc406dea74254a7"
+    },
+    {
+      "kind": "consumer-regression",
+      "log": "result-consumers-green.log",
+      "result": "5 suites /307 tests PASS",
+      "command": "Node22 node node_modules/vitest/vitest.mjs run test/tool-system.test.ts test/tool-v2-contract.test.ts test/runtime-efficiency.test.ts test/task-tool-outcomes.test.ts test/recipe-production-profile-adapter.test.ts",
+      "sha256": "eaaf571385346a0369bc84b5611c196256935361b243085d7a3e6b108d6e908f"
+    },
+    {
+      "kind": "types",
+      "log": "result-types.log",
+      "result": "PASS",
+      "command": "Node22 node node_modules/typescript/bin/tsc -p tsconfig.json --noEmit",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "kind": "lint",
+      "log": "result-biome.log",
+      "result": "PASS",
+      "command": "Biome check four owned product files + owned test",
+      "sha256": "746930c1c63f96a2ad477b0bb5f7ad8fe3fe3dd4bf9fef5164ab4be888755cd3"
+    },
+    {
+      "kind": "layer-boundary",
+      "log": "result-layer-contract.log",
+      "result": "PASS",
+      "command": "Node22 node scripts/lint-layer-contract.mjs",
+      "sha256": "abd411476c7c91980ec074855bea4c4ab7ba2283c2db81f4b46ea1f459754ffd"
+    },
+    {
+      "kind": "core-boundary",
+      "log": "result-core-boundary.log",
+      "result": "PASS",
+      "command": "Node22 node ../AlembicCore/scripts/lint-consumer-core-imports.mjs . --config config/core-import-boundary.json",
+      "sha256": "f35435620a0cfdaf086e219836e5055cd5baa7a0b5b6b62b4d2be470d0ee8fc3"
+    }
+  ],
+  "intermediateCorrections": [
+    "第一版 display 节点预算10000的完整ordinary JSON（text+structuredContent）超过用例100000字符上限；改为4096节点，不降低断言。",
+    "一次 apply_patch 空上下文导致 state.remaining-- 落在模块末尾，load失败；立即纠正，日志 result-display-intermediate-load-error.log，未当作行为RED。",
+    "root 独立指出父层后置身份与 enum coercion，两者均增加真实 RED 后修正。",
+    "Biome发现测试局部变量toString遮蔽全局，改名stringifyEnum；最终lint通过。"
+  ],
+  "review": {
+    "specification": "只改授权的四个产品文件与原有一个测试文件；registry仅结果状态类型/注释变更。未新增public helper，未移除兼容导出，未build/commit/邻仓写入。",
+    "correctness": "成功、失败、partial、aborted、timeout 显示真值保留；终态不因序列化失败变更；已确认写入只调用一次；显示路径无自定义getter/toJSON执行；诊断不回传宿主异常文字。",
+    "dependencies": [
+      "新增 adapter→现有 kernel/result 运行时依赖，无反向层依赖；result/presenter无新外部依赖。"
+    ],
+    "outstanding": [
+      "executeChildCall 丢 parentCallId 仍按 root 决策仅记录（P3、无仓内生产执行消费者）。",
+      "有限显示投影有意降级超大结构，非保真序列化库；自定义toJSON/getter/class隐式字段不执行，主线程需将此明确写进宿主集成文档。",
+      "未经 JSON 解析的普通自由文本保持原样；策略只按已定义的结构化字段过滤，不声称扫描任意文本中的所有敏感串。",
+      "本线程只验证指定消费者，不替代 root 的最终全量验收与测试归档后验证。"
+    ]
+  },
+  "recordedAt": "2026-09-21T12:06:27.152Z",
+  "productSnapshot": [
+    {
+      "path": "src/tools/kernel/result.ts",
+      "sha256": "18dbd3c0513805f13da7952cf56e380994077861fe190b987ed38e356dfa8197"
+    },
+    {
+      "path": "src/tools/kernel/presenter.ts",
+      "sha256": "5285a1761a31547b92e673ce16b1b27eb5ada76b4979952fdab250ad58109928"
+    },
+    {
+      "path": "src/tools/kernel/registry.ts",
+      "sha256": "2db5d978cf3ba30a007ceff33ade9d03e7ccf055147c020f690ac58d3fc34f93"
+    },
+    {
+      "path": "src/tools/runtime/adapter/ToolRouterAdapter.ts",
+      "sha256": "1175f8165efe560907a50b613814852ade90e3412dbb27038b9b746c285e91e0"
+    }
+  ]
+}

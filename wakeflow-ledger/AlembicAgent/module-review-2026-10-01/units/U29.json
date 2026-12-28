@@ -1,0 +1,342 @@
+{
+  "unitId": "U29",
+  "moduleSummary": "U29 覆盖 AgentRuntime 工具轮次的数据投影与工具管道生命周期：processEvents（开发者过程事件投影与脱敏）、toolReceipt（回执构造与按配额投影）、toolPipeline/engine（before→execute→after 正序执行与后置失败回执登记）、accessGates（allowlist/参数大小/运行时安全策略）、callNormalization（note_finding 翻译与 action/params 读取）、duplicateCache（只读 snapshot 结果复用）、observations（证据落账→memory→tracker→trace 观察链及两个可选事件中间件）、contracts（类型端口）。主路径分层合理、无生产必然失败问题；主要风险是：回执丢失 metadata.blocked 导致成功判定在管道观察者与 Runtime/下游之间不一致；runtimeSafetyGate 只归一 path/filePath/filePaths，code.structure 的 directory 绕过 fileScope；duplicateCache 在生产中因 snapshot 通道无人写入而不启用，若按决定①随图谱接线启用，会对 graph.* 证据工具重复落账、跨维度复用且无界增长；observationRecord、progressEmitter、eventBusPublisher 在生产中是死链或与 Runtime 发射逻辑漂移的重复实现；sanitizeDeveloperData 把共享引用误标为 [Circular]；若干静默 fallback 违反日志规则。相关测试 runtime-efficiency/EvidenceCapture 66 条全部通过。",
+  "files": [
+    {
+      "path": "src/agent/runtime/processEvents.ts",
+      "readCompletely": true,
+      "lines": 497,
+      "responsibility": "开发者过程事件（AgentProgressProcessEvent）的纯投影：拥有 tool/llm.input/llm.output/llm.reflection 事件的标题、摘要、内容格式、隐藏推理省略、LLM 输出完整度元数据与 key/文本脱敏。不拥有时钟、PCV 快照读取、事件发送通道、Hook 与业务状态（这些由 AgentRuntime.buildAgentProcessEvent 注入 origin 并负责发送）。",
+      "interface": [
+        { "name": "ProcessEventOrigin", "kind": "interface", "contract": "Runtime 在发射点采集的只读来源快照：createdAt/iteration/source/phase/dimensionId/targetName/pcvNodeEvidence。" },
+        { "name": "ProcessEventInput", "kind": "type", "contract": "投影层产出的事件草稿；phase 由 Runtime 的 buildAgentProcessEvent 优先采用，其余可选字段在 createAgentProcessEvent 中补默认值。" },
+        { "name": "createAgentProcessEvent", "kind": "function", "contract": "(origin, input) → 可写的 AgentProgressProcessEvent；metadata 合并 origin(iteration/source/pcvNodeEvidence) 与 input.metadata（后者覆盖同名键）并经 sanitizeDeveloperData 递归按 key 脱敏；不抛错（JSON 不参与）。" },
+        { "name": "projectToolStartEvent", "kind": "function", "contract": "(FunctionCall, source) → kind=tool 的开始事件草稿；content 为脱敏后的 tool/args 文本，metadata.source 被设为调用来源（native/text-compat），覆盖 origin.source。" },
+        { "name": "projectToolEndEvent", "kind": "function", "contract": "(call, {durationMs,cacheHit,cacheMiss}, resultText, succeeded, source) → 结束事件草稿；content 为 redactDeveloperText(resultText)，severity success/error。" },
+        { "name": "projectLlmInputEvent", "kind": "function", "contract": "(assembly, measurement, {trace, modelRef, dynamicContext, requestedToolChoice, effectiveToolChoice}) → llm.input 草稿；content 为分节、脱敏的开发者可见输入；metadata 合并 trace、尺寸估计与 assembly.metadata。" },
+        { "name": "projectLlmOutput", "kind": "function", "contract": "(LLMResult) → {event, completeness}；completeness 区分 visible_text_complete/provider_truncated/tool_call_only/empty 并标记隐藏推理省略；纯函数。" },
+        { "name": "projectSemanticNudgeEvent", "kind": "function", "contract": "(nudge, origin, requestedSemanticKind?) → llm.reflection 草稿；按 semanticKind 生成中文标题/摘要，内容脱敏。" },
+        { "name": "isDeveloperVisibleReflectionNudge", "kind": "function", "contract": "(type) → 是否把该 nudge 类型作为 reflection 过程事件发射（不含 transition，transition 由 Runtime 单独发射）。" }
+      ],
+      "consumers": [
+        "src/agent/runtime/AgentRuntime.ts（buildAgentProcessEvent 调 createAgentProcessEvent；工具开始/结束、LLM 输入/输出、语义 nudge 过程事件；#prepareIteration 用 isDeveloperVisibleReflectionNudge 过滤）",
+        "../Alembic/lib/recipe-pipeline/generate/execution/AgentRunProcessEvents.ts（间接：经 progress 事件转发 processEvent.title/metadata 到 Dashboard）",
+        "../Alembic/lib/daemon/observability/PcvObservabilityLinkage.ts（间接：读取 processEvent.metadata 中的 PCV/sourceRefs）"
+      ],
+      "dependencies": [
+        "src/agent/utils/Redaction.ts（redactDeveloperText）",
+        "src/agent/runtime/AgentRuntimeTypes.ts（类型）",
+        "src/agent/runtime/LLMInputAssembly.ts、LLMInputMeasurement.ts（类型）",
+        "#ai/AiProvider.js（UnifiedMessage 类型）"
+      ],
+      "failureHandling": "纯投影无 IO；stringifyDeveloperData 的 JSON 失败被 catch 后静默退回 String(value)（无日志）；循环引用用 WeakSet 标记为 [Circular]，但同一对象的非循环重复引用也会被误标。",
+      "testCoverage": "test/AgentRuntime.test.ts 覆盖 llm.input/llm.output（含 provider_truncated、reasoningContentOmitted）、reflection/transition/digest/continue nudge 元数据、工具事件参数与结果脱敏及 pcvNodeEvidence 投影。缺口：tool_call_only/empty 完整度、isSafeNumericTokenMetric 白名单、共享引用/循环引用脱敏、evidence-grounding-nudge 标题均无断言；无独立单元测试。",
+      "layerFit": "位于 agent/runtime 合适：只依赖 agent utils 与类型，被 layer-contract.test.ts 断言不得反向依赖 AgentRuntime/LoopContext。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/runtime/toolReceipt.ts",
+      "readCompletely": true,
+      "lines": 36,
+      "responsibility": "已返回工具回执的数据投影：构造 ToolCallEntry（保持 args/result/envelope 身份）并按显式配额生成模型可见文本，判断 code.read 截断是否使读视图失效。不执行工具、不写 history/PCV/预算、不发事件。",
+      "interface": [
+        { "name": "createToolReceipt", "kind": "function", "contract": "(FunctionCall, result, ToolMetadata) → ToolCallEntry{tool,args,result,envelope,durationMs}；不复制 metadata.blocked/cacheHit 等管道状态。" },
+        { "name": "projectToolReceipt", "kind": "function", "contract": "(entry, quota) → {text, invalidatesReadView}；有信封时取 envelope.text，否则取 result，经 limitToolResult 限额；code.read 且文本被改写时 invalidatesReadView=true。result 为 undefined 且无信封时 limitToolResult 的通用分支会对 undefined 取 length 抛 TypeError。" }
+      ],
+      "consumers": [
+        "src/agent/runtime/AgentRuntime.ts（#processToolCalls：正常回执与后置失败回执入 ctx.toolCalls/toolCallHistory；结果文本限额与读视图失效）"
+      ],
+      "dependencies": [
+        "#tools/kernel/index.js（isToolResultEnvelope）",
+        "src/agent/context/ContextWindow.ts（limitToolResult）",
+        "src/agent/runtime/AgentRuntimeTypes.ts（类型）"
+      ],
+      "failureHandling": "不捕获异常；正确性依赖调用方保证 result/envelope 至少一个非 undefined。成功/失败判定由下游 readToolObservation(entry) 从 payload 推断，回执本身不携带 blocked 事实。",
+      "testCoverage": "间接：test/tool-resource-scope.test.ts 覆盖 tool_read_view_invalidated；test/runtime-efficiency.test.ts 的 failed tool postprocessing 用例覆盖后置失败回执。缺口：blocked 但 payload 无 error 的回执成功判定、result 为 undefined 的投影无测试。",
+      "layerFit": "合适；被 layer-contract.test.ts 约束不得依赖 AgentRuntime/LoopContext。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/runtime/toolPipeline/accessGates.ts",
+      "readCompletely": true,
+      "lines": 185,
+      "responsibility": "工具管道的通用访问边界：capability/action 白名单（含 note_finding 直呼桥）、模型参数字节上限与可序列化校验、运行时安全策略（PolicyEngine.validateToolCall 与 terminal commandAllowlist）。不负责阶段门（phaseGates）、缓存、执行或观察。",
+      "interface": [
+        { "name": "allowlistGate", "kind": "const middleware", "contract": "before：工具名不在 allowedToolIds 时返回 blocked {error}（含前 5 个可用工具）；schema 要求 action 但缺失、或 action 不在 allowedToolActions 时 blocked；direct note_finding 在 memory.note_finding 授权时放行。" },
+        { "name": "toolArgumentBoundsGate", "kind": "const middleware", "contract": "before：stableStringify(args) 失败→blocked TOOL_ARGS_INVALID；UTF-8 字节 >256000→blocked TOOL_ARGS_TOO_LARGE；两者都写 diagnostics.warn。" },
+        { "name": "runtimeSafetyGate", "kind": "const middleware", "contract": "before：对 code 工具把 path/filePath/filePaths 相对 projectRoot 解析后交 policies.validateToolCall；拒绝→blocked {error: reason}；terminal 命令对每个 capability 的 commandAllowlist 逐一校验（交集语义）。validateToolCall 抛错会沿管道上抛并终止运行。" }
+      ],
+      "consumers": [
+        "src/agent/runtime/ToolExecutionPipeline.ts（createToolPipeline 默认装配顺序前三位；再导出 allowlistGate/toolArgumentBoundsGate）",
+        "src/agent/runtime/index.ts（公开再导出 allowlistGate）",
+        "宿主 ../Alembic/lib、bin 无直接引用"
+      ],
+      "dependencies": [
+        "#shared/serialization.js（stableStringify）",
+        "#tools/kernel/registry.js、#tools/kernel/toolSelection.js（isToolActionAllowed）",
+        "#tools/runtime/handlers/terminalSafety.js（checkTerminalCommandAllowlist）",
+        "./callNormalization.js、./contracts.js"
+      ],
+      "failureHandling": "拒绝以 BeforeVerdict{blocked,result:{error}} 返回，由 engine 记录 recordBlockedTool；参数测量失败为 fail-closed 且有诊断；measureToolArgBytes 使用无绑定 catch。",
+      "testCoverage": "test/runtime-efficiency.test.ts：参数超限、repository-relative 路径按 projectRoot 校验；test/runtime-terminal-safety.test.ts：Command blocked。缺口：action 级拒绝（'is not available in the current stage'）、schema 要求 action 但缺失、note_finding 直呼桥授权分支、不可序列化参数分支无测试。",
+      "layerFit": "合适；属 agent 层对 tools kernel/runtime 的消费，符合 agent→tools 方向。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/runtime/toolPipeline/callNormalization.ts",
+      "readCompletely": true,
+      "lines": 49,
+      "responsibility": "请求字段读取与旧 note_finding 直呼到 memory.note_finding 的翻译；不做执行、缓存或权限判断。",
+      "interface": [
+        { "name": "isDirectNoteFindingCall", "kind": "function", "contract": "call.name === 'note_finding'。" },
+        { "name": "toExecutableToolCall", "kind": "function", "contract": "非 note_finding 原样返回；note_finding 改写为 {name:'memory', args:{action:'note_finding', params:{finding,evidenceRefs,excerpt,evidence,importance, 深度槽...}}}，其余平铺字段丢弃（schema additionalProperties:false 保证无其他字段）。" },
+        { "name": "getToolAction", "kind": "function", "contract": "按 args.action → params.action → params.operation 顺序取 action 并 String() 化；缺失返回 ''。" },
+        { "name": "getToolParams", "kind": "function", "contract": "args.params 为对象时返回之，否则返回 args 本身（平铺工具）。" }
+      ],
+      "consumers": [
+        "src/agent/runtime/toolPipeline/accessGates.ts（白名单与安全门）",
+        "src/agent/runtime/toolPipeline/phaseGates.ts（阶段门）",
+        "src/agent/runtime/toolPipeline/duplicateCache.ts（副作用 action 判定与缓存键）",
+        "src/agent/runtime/toolPipeline/runtimeBridge.ts（宿主请求装配）"
+      ],
+      "dependencies": ["#tools/runtime/registry.js（DEPTH_SLOT_PROPS）", "./contracts.js"],
+      "failureHandling": "纯函数，无异常路径。",
+      "testCoverage": "test/runtime-efficiency.test.ts 'forwards direct finding depth slots through the memory tool bridge' 覆盖翻译；getToolAction 的 params.operation 回退无直接测试。",
+      "layerFit": "合适。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/agent/runtime/toolPipeline/contracts.ts",
+      "readCompletely": true,
+      "lines": 89,
+      "responsibility": "工具管道类型边界：ToolCall、窄化的 Runtime/Loop 端口、公共 ToolExecContext、带 cacheKey 的 ToolMetadata、BeforeVerdict、ToolMiddleware、ToolExecutor。只含类型。",
+      "interface": [
+        { "name": "ToolCall", "kind": "interface", "contract": "{name,args,id}。" },
+        { "name": "ToolRuntimePort / ToolLoopPort / ToolPipelineContext", "kind": "type", "contract": "内置中间件实际使用的窄端口。" },
+        { "name": "ToolExecContext", "kind": "interface", "contract": "公共 use/execute 的完整上下文（AgentRuntime + LoopContext）。" },
+        { "name": "ToolMetadata", "kind": "interface", "contract": "Runtime ToolMetadata + 内部 cacheKey。" },
+        { "name": "BeforeVerdict", "kind": "interface", "contract": "{blocked?, result?}；契约未说明非 blocked 的 result 语义，engine 将其一律视为缓存命中。" },
+        { "name": "ToolMiddleware / ToolExecutor", "kind": "type", "contract": "before 可短路，after 观察结果，均可异步。" }
+      ],
+      "consumers": [
+        "src/agent/runtime/toolPipeline/*.ts（全部兄弟文件）",
+        "src/agent/runtime/ToolExecutionPipeline.ts（ToolCall/ToolExecContext/ToolMiddleware）"
+      ],
+      "dependencies": ["../AgentRuntime.js、../AgentRuntimeTypes.js、../LoopContext.js（均为 type import）"],
+      "failureHandling": "不适用（仅类型）。",
+      "testCoverage": "tsc 与 test/layer-contract.test.ts 的子路径别名用例间接覆盖。",
+      "layerFit": "合适。注意：这些类型未经 runtime 公开桶导出，公开的 ToolExecutionPipeline.use 消费方无法具名引用 ToolMiddleware。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/agent/runtime/toolPipeline/duplicateCache.ts",
+      "readCompletely": true,
+      "lines": 190,
+      "responsibility": "会话级只读结果复用：只对 manifest 声明只读、非 exclusive、cachePolicy≠none、且绑定 project snapshot 的非 code/memory/knowledge/evidence 调用短路复用成功结果；不负责宿主路由层缓存。",
+      "interface": [
+        { "name": "deterministicDuplicateGuard", "kind": "const middleware", "contract": "before：候选调用计算 cacheKey（tool/action/args/snapshot/source/pipelinePhase/pipelineType/preset），命中则返回克隆结果并设置 cacheHit/duplicateShortCircuit 与 durationMs=0 的克隆信封；after：仅在非 blocked、非短路且 readToolObservation.ok 时写入 sharedState._toolEfficiencyCache 并标记 cacheMiss。" }
+      ],
+      "consumers": [
+        "src/agent/runtime/ToolExecutionPipeline.ts（默认管道第 8 位）",
+        "src/agent/runtime/index.ts（公开再导出）",
+        "宿主无引用；生产中 _projectSnapshotId/_projectRevision/_workspaceRevision 与 context.projectSnapshotId 等无人写入（test/implicit-keys-lint.test.ts 已登记为 unwired channels），守卫恒不启用"
+      ],
+      "dependencies": [
+        "#shared/serialization.js",
+        "#tools/kernel/index.js、#tools/kernel/manifest.js（类型）",
+        "src/agent/utils/toolOutcomes.ts（readToolObservation）",
+        "./callNormalization.js、./contracts.js"
+      ],
+      "failureHandling": "失败/blocked 结果不入缓存；structuredClone 失败时静默返回原引用（无诊断，且可能让缓存与后续被就地修改的信封共享对象）；缓存 Map 无上限、无淘汰。",
+      "testCoverage": "test/runtime-efficiency.test.ts：snapshot 内重复调用短路、submit/副作用不短路、参数超限不入缓存。缺口：evidence 类工具（graph.*）命中后的重复落账、跨维度键隔离、克隆失败路径均无测试。",
+      "layerFit": "目录合适；是否保留属待决定①。",
+      "verdict": "needs-fix"
+    },
+    {
+      "path": "src/agent/runtime/toolPipeline/engine.ts",
+      "readCompletely": true,
+      "lines": 116,
+      "responsibility": "管道生命周期执行器：正序 before（遇 blocked 或 result 短路）→ executor → 正序 after → 效率诊断；after 失败时按 (Error, context, call) 登记已确认回执供 Runtime 保留。不拥有中间件注册与默认装配。",
+      "interface": [
+        { "name": "executeToolPipeline", "kind": "async function", "contract": "(middlewares, call, context, executor) → {result, metadata}；before 抛错直接上抛（无回执）；executor 由入口注入（runtimeBridge 不抛）；after 或效率记录抛错时把非 Error 包装为 Error、登记回执后上抛。短路时仍运行所有 after。非 blocked 的 before result 一律记为 cacheHit。" },
+        { "name": "takeToolPipelineFailure", "kind": "function", "contract": "(error, context, call) → 本次调用登记的 {call,result,metadata} 或 undefined；只认同一 context 与同一 call 对象身份，取出即删除（一次性）。" }
+      ],
+      "consumers": [
+        "src/agent/runtime/ToolExecutionPipeline.ts（ToolExecutionPipeline.execute）",
+        "src/agent/runtime/AgentRuntime.ts（#processToolCalls 捕获后置失败并保留回执）"
+      ],
+      "dependencies": ["./contracts.js（类型）"],
+      "failureHandling": "after 异常不撤销执行回执，经 WeakMap 交给 Runtime；before 异常（含宿主 policy 校验抛错）整体终止运行。",
+      "testCoverage": "test/runtime-efficiency.test.ts：before 等待与 after 注册顺序、metadata-only blocked、后置失败回执隔离/一次性消费/before 失败不产生回执/效率记录失败保留回执。",
+      "layerFit": "合适；不反向依赖入口与业务中间件。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/runtime/toolPipeline/observations.ts",
+      "readCompletely": true,
+      "lines": 168,
+      "responsibility": "执行结果观察链：evidenceCapture（成功证据工具信封落台账并在 envelope.text 追加 [evidence] 标注）、observationRecord（memory 观察）、trackerSignal（ExplorationTracker 信号与 isNew）、traceRecord（ActiveContext 推理链）；另含默认不装配的 progressEmitter/eventBusPublisher。",
+      "interface": [
+        { "name": "evidenceCapture", "kind": "const middleware", "contract": "after：有 evidenceLedger 且信封 ok 时采集；部分失败保留已落账条目标注并 diagnostics.warn EVIDENCE_CAPTURE_FAILED，不上抛。会就地修改 meta.envelope.text。" },
+        { "name": "observationRecord", "kind": "const middleware", "contract": "after：memoryCoordinator.recordObservation(name,args,envelope||result,iteration, envelope?true:cacheHit)。" },
+        { "name": "trackerSignal", "kind": "const middleware", "contract": "after：失败（blocked 或观察失败）时以 {ok:false,status,data} 喂给 tracker，否则喂原始结果；写回 meta.isNew。" },
+        { "name": "traceRecord", "kind": "const middleware", "contract": "after：trace.recordToolCall(name,args,envelope||result,isNew)，依赖 trackerSignal 先运行。" },
+        { "name": "progressEmitter / eventBusPublisher", "kind": "const middleware", "contract": "可选：发 tool_call/tool_end 进度与 tool:call:start/end 总线事件；默认管道不装配。" }
+      ],
+      "consumers": [
+        "src/agent/runtime/ToolExecutionPipeline.ts（默认装配 evidenceCapture/observationRecord/trackerSignal/traceRecord；再导出全部）",
+        "src/agent/runtime/index.ts（公开 observationRecord/trackerSignal/traceRecord/progressEmitter/eventBusPublisher）",
+        "宿主 ../Alembic/lib、bin 无引用"
+      ],
+      "dependencies": [
+        "src/agent/evidence/EvidenceCapture.ts",
+        "src/agent/utils/toolOutcomes.ts",
+        "./contracts.js"
+      ],
+      "failureHandling": "evidenceCapture 吞掉采集异常但写诊断并保留部分结果；其余中间件异常沿 engine 后置失败路径上抛并保留回执。",
+      "testCoverage": "test/runtime-efficiency.test.ts（证据先于 memory/tracker/trace、可选观察者对 blocked 的失败上报）、test/EvidenceCapture.test.ts、test/EvidenceToolAndQuota.test.ts、test/ExplorationStrategies.test.ts（批量部分失败不计 novelty）。缺口：observationRecord 实际写入效果、progressEmitter 在信封 ok 但业务失败时的 error 字段无测试。",
+      "layerFit": "合适；progressEmitter/eventBusPublisher 与 AgentRuntime 自身发射逻辑重复。",
+      "verdict": "minor-issues"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U29-F1",
+      "file": "src/agent/runtime/toolReceipt.ts",
+      "line": 9,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "回执丢失 metadata.blocked，Runtime 与下游对被拦截调用的成功判定与管道观察者不一致",
+      "evidence": "toolReceipt.ts:14-20 `return { tool: call.name, args: call.args, result, envelope: metadata.envelope, durationMs: metadata.durationMs };`（无 blocked）；AgentRuntime.ts:1579 `const toolSucceeded = readToolObservation(toolEntry).ok;`；而 observations.ts:15-17 `return !meta.blocked && readToolObservation(...).ok;`。engine.ts:59-62 对 blocked verdict 直接返回 `verdict.result`，不要求其为失败 payload；runtime-efficiency.test.ts:200 用例正是 `before: () => ({ blocked: true, result: { retained: 'readback instruction' } })`。",
+      "failureScenario": "任一 before 中间件返回 blocked 且 result 不含 error/ok:false/失败 status（契约允许，测试已把这种形状当作合法输入）：管道内 trackerSignal/progressEmitter/eventBusPublisher 视为失败，但 AgentRuntime 用 readToolObservation(toolEntry) 判为成功 → recordPcvToolResult 记成功、code.read 计入 evidenceToolCallDelta、process 事件 severity=success、总线 success=true；ctx.toolCalls 中的该回执被 collectEvolutionDecisions/hasPersistedCandidate 等下游当成成功回执。若 blocked 的 result 为 undefined，projectToolReceipt→limitToolResult 通用分支 `JSON.stringify(undefined).length` 抛 TypeError 终止运行。当前默认门全部带 error，生产未触发；下一个新增门即会踩中。",
+      "suggestedFix": "在 engine.runBeforeMiddlewares 的 blocked 分支归一结果：若 readToolObservation({...call,result}).ok 为 true 或 result 为 undefined，则包装为 `{ error: diagnosticReason(result) , status: 'blocked', data: result }`；或在 createToolReceipt 中当 metadata.blocked 为真且 payload 未表达失败时做同样包装。两者都只影响内部回执形状，不改公开导出名；会改变 runtime-efficiency.test.ts:212 对 result 身份的断言（需同步更新）。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U29-F2",
+      "file": "src/agent/runtime/toolPipeline/accessGates.ts",
+      "line": 138,
+      "severity": "medium",
+      "category": "security",
+      "title": "runtimeSafetyGate 只归一 path/filePath/filePaths，code.structure 的 directory 不受 fileScope 约束",
+      "evidence": "accessGates.ts:138-149 只对 `['path','filePath']` 与 `filePaths` 做 `path.resolve(ctx.runtime.projectRoot, …)`；PolicyEngine.ts:115-131 同样只收集 path/filePath/filePaths；code.ts:1001 `const directory = (params.directory as string) || '.';` 由 handleStructure 只按 projectRoot 解析。",
+      "failureScenario": "配置了 SafetyPolicy.fileScope（例如限定到某子目录）的 profile 下，模型调用 `code {action:'structure', params:{directory:'../secrets', depth:5}}` 或 `directory:'.'`：runtimeSafetyGate 与 PolicyEngine 都不检查 directory，调用放行，列出 fileScope 之外（项目根内）的目录树；而同目录的 code.read 会被拒，安全边界不一致。当前生产 profile 未设置 fileScope，因此为潜在边界缺口。",
+      "suggestedFix": "在 runtimeSafetyGate 的归一键中加入 'directory'（code.structure）并在 PolicyEngine.validateSafetyToolCall 的 filePathsToCheck 中同步加入；code.search 的 glob 视需要按 fileScope 前缀约束。只影响设置了 fileScope 的 profile 的宿主可见行为，不改公开面。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U29-F3",
+      "file": "src/agent/runtime/toolPipeline/duplicateCache.ts",
+      "line": 79,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "重复调用缓存若启用会对 graph.* 证据工具重复落账、跨维度复用且无界增长",
+      "evidence": "duplicateCache.ts:80 只排除 `['code','memory','knowledge','evidence']`，而 Core EVIDENCE_TOOL_IDS 含 'graph.overview'/'graph.query'/'terminal.exec'；命中时 :165-172 返回克隆信封 `{...cloneCacheValue(cached.envelope), durationMs: 0, cache: {hit:true, policy:'session'}}`（保留原 callId/startedAt），随后 observations.ts:36 `captureEvidenceFromEnvelope(ledger, call, envelope)` 再次落账（EvidenceLedgerStore.append 不去重）；:128-141 buildCacheKey 不含维度作用域，:25 声明的 `_dimensionScopeId` 从未读取，而 runtimeBridge 把 dimensionScopeId 传给宿主；:97-100 Map 无上限。生产中 snapshot 通道无人写入（implicit-keys-lint 已登记），守卫目前恒不启用。",
+      "failureScenario": "按决定①随图谱接线并提供 snapshot 后：同一维度内重复 graph.query → 第二次命中缓存，evidenceCapture 以新 callId 再追加同内容台账条目（E-n 递增）并刷新 tracker 台账统计，RECORD 配额被重复证据抬高；共享 sharedState 的下一维度用相同参数调用 graph.query 时直接拿到上一维度（不同 dimensionScopeId）的结果；PCV/信封 callId 指向旧调用；长会话中缓存只增不减。",
+      "suggestedFix": "依赖待决定①：若删除重复调用缓存，则删去本守卫及 snapshot 读取（公开导出 deterministicDuplicateGuard 的去留另依赖决定②）；若保留并随图谱接线，需 (a) 排除 isEvidenceToolId(`${name}.${action}`) 的调用或在 evidenceCapture 中跳过 meta.duplicateShortCircuit 并复用首次标注；(b) cacheKey 加入 `_dimensionScopeId`/resourceScope；(c) 命中时改写信封 callId/startedAt 为本次调用；(d) 加 LRU 上限与命中/淘汰诊断。启用后行为变化对宿主可见（工具结果复用），不改导出名。",
+      "confidence": "high",
+      "scope": "cross-repo"
+    },
+    {
+      "id": "U29-F4",
+      "file": "src/agent/runtime/toolPipeline/observations.ts",
+      "line": 62,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "observationRecord 在生产中是空操作，SessionStore 工具缓存写入链路已断",
+      "evidence": "observations.ts:65-71 `recordObservation?.(call.name, call.args, meta.envelope || result, ctx.iteration, meta.envelope ? true : meta.cacheHit)`；MemoryCoordinator.ts:392 `if (!cacheHit && this.#sessionStore) { this.#sessionStore.cacheToolResult(...) }`；SessionStore.ts:669-677 只缓存 code 且拒绝 `ok===false`/`error!==undefined`。src/tools 中无任何 getCachedResult/cacheToolResult 调用。",
+      "failureScenario": "宿主正常执行总会返回信封 → cacheHit 传 true → 不写缓存；无信封的结果只有门拦截/宿主抛错/取消三种，都带 error → SessionStore 拒收。因此每次工具调用都执行该中间件却从不产生效果，注释“记录工具执行观察”与实际不符，维护者会误以为 session 读缓存仍在工作。",
+      "suggestedFix": "从 createToolPipeline 默认装配中移除 observationRecord 并更新 ToolExecutionPipeline.ts:59 的顺序注释；公开导出 observationRecord 及 MemoryCoordinator.recordObservation/SessionStore 工具缓存的去留依赖决定②（公开面收窄）与决定①（缓存去留）。移除默认装配不改变宿主可见行为。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U29-F5",
+      "file": "src/agent/runtime/toolPipeline/observations.ts",
+      "line": 115,
+      "severity": "low",
+      "category": "duplication",
+      "title": "progressEmitter/eventBusPublisher 是与 AgentRuntime 发射逻辑漂移的重复实现",
+      "evidence": "observations.ts:127-130 `error: success ? undefined : meta.envelope?.text || (resultObj?.error as string | undefined) || undefined`；AgentRuntime.ts:1650-1653 `envelope && !envelope.ok ? envelope.text : (toolResultObj?.error ...)`；observations.ts:145/157 使用字面量 'tool:call:start'/'tool:call:end' 而非 AgentEvents 常量，且不带 processEvent/resultSize。两者默认不装配，宿主无引用。",
+      "failureScenario": "公开消费者按导出把 progressEmitter 装进自建管道：信封 ok=true 但 structuredContent 为 `{ok:false,error:'x'}` 的业务失败时，tool_end.error 报出的是成功信封的全文而不是 'x'；事件缺 processEvent，与 Runtime 自发事件形状不同；Runtime 若改事件名，这里不会跟随。",
+      "suggestedFix": "依赖决定②：若收窄公开面则删除两者及测试用例；若保留则改为复用 Runtime 的错误选择逻辑（envelope && !envelope.ok ? envelope.text : result.error）并引用 AgentEvents 常量。删除属 public-api 变更（runtime 子路径两个绑定）。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U29-F6",
+      "file": "src/agent/runtime/processEvents.ts",
+      "line": 467,
+      "severity": "low",
+      "category": "correctness",
+      "title": "sanitizeDeveloperData 把非循环的共享引用误标为 [Circular]",
+      "evidence": "processEvents.ts:467-472 `if (seen.has(value)) { return '[Circular]'; } seen.add(value); ...` —— seen 在整个遍历中只增不删，未在子树遍历结束后移出祖先集合。createAgentProcessEvent:51-56 把 origin.pcvNodeEvidence 与 input.metadata 合并后整体传入；PcvNodeEvidenceRecorder.cloneEvidence 以 `...evidence` 浅拷贝 stageIdentity/repair/sourceRefDiagnostics 等字段。",
+      "failureScenario": "metadata 中同一对象出现两次（如 `{a: x, b: x}`，或 pcv 摘要的两个字段引用同一子对象、或宿主 hook 在 metadata 中复用对象）时，第二处被替换为字符串 '[Circular]'，Dashboard 与 PcvObservabilityLinkage 读到的过程事件元数据丢失真实内容，而实际并无循环。",
+      "suggestedFix": "改为祖先栈语义：递归前 seen.add(value)，处理完子节点后 seen.delete(value)；补一条 DAG 与真循环各一的单测。只修正开发者事件元数据内容，不改公开面。",
+      "confidence": "medium",
+      "scope": "local"
+    },
+    {
+      "id": "U29-F7",
+      "file": "src/agent/runtime/processEvents.ts",
+      "line": 304,
+      "severity": "low",
+      "category": "observability",
+      "title": "语义 nudge 标题/摘要缺少 evidence-grounding 等分支，Dashboard 显示错误类别",
+      "evidence": "AgentRuntime.ts:1796-1804 以 `semanticKind: 'evidence-grounding-nudge'` 发射分析证据门阻断事件；processEvents.ts:304-331 formatSemanticNudgeTitle 无该分支，落到 `return 'Agent 反思 Nudge';`；formatSemanticNudgeSummary（333-354）也无 planning-nudge/convergence-nudge/evidence-grounding-nudge 分支，退回英文通用句 `Injected ${nudge.type} semantic nudge ...`。",
+      "failureScenario": "analyze 阶段无证据结论被阻断时，宿主 AgentRunProcessEvents 把 title 原样转发，Dashboard 时间线显示为“Agent 反思 Nudge”，开发者无法从标题区分这是证据门拦截而不是普通反思；planning/convergence 事件标题中文、摘要英文，风格不一致。",
+      "suggestedFix": "为 evidence-grounding-nudge 增加标题（如“Agent 证据门 Nudge”）与摘要（说明结论缺证据被阻断），并为 planning/convergence 补摘要分支。仅改变过程事件展示文本，不改公开面。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U29-F8",
+      "file": "src/agent/runtime/toolPipeline/duplicateCache.ts",
+      "line": 103,
+      "severity": "low",
+      "category": "repo-rule",
+      "title": "多处静默 fallback 与无绑定 catch 违反日志与 catch 规则",
+      "evidence": "duplicateCache.ts:103-109 `try { return structuredClone(value); } catch { return value; }`；accessGates.ts:28-33 `try { ... } catch { return { ok: false }; }`；processEvents.ts:454-457 `catch (err: unknown) { void err; return redactDeveloperText(String(value)); }`。",
+      "failureScenario": "缓存值含不可克隆成员时 cloneCacheValue 静默返回原引用：缓存条目与 meta.envelope 共享对象，随后 evidenceCapture 就地追加标注会污染缓存，命中时标注重复，且无任何诊断可定位；开发者事件 JSON 化失败时内容退化为 '[object Object]' 也无日志。",
+      "suggestedFix": "改为 `catch (err: unknown)` 并写 diagnostics.warn（如 TOOL_CACHE_CLONE_FAILED，且克隆失败时不入缓存而非共享引用）；processEvents 的退化路径至少记录一次 debug 诊断或在文本中注明序列化失败原因。不改公开面。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U29-F9",
+      "file": "src/agent/runtime/toolPipeline/engine.ts",
+      "line": 64,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "engine 把任何非 blocked 的 before 短路结果都记为缓存命中",
+      "evidence": "engine.ts:64-67 `if (verdict?.result !== undefined) { metadata.cacheHit = true; return { result: verdict.result, hasResult: true }; }`；contracts.ts:65-68 BeforeVerdict 未规定非 blocked result 的语义；该值随后进入 recordEfficiencyToolCall（:102-106）与工具结束事件 metadata.cacheHit。",
+      "failureScenario": "公开 ToolExecutionPipeline.use 的消费者或下一个内置中间件用非 blocked result 实现“合成结果/降级应答”，效率诊断会把它计为缓存命中，工具结束事件 cacheHit=true，掩盖真实缓存命中率与降级事实。当前默认管道只有 deterministicDuplicateGuard 走此分支，它已自行设置 cacheHit。",
+      "suggestedFix": "删除 engine 中的 `metadata.cacheHit = true`，由短路中间件自行声明（duplicate guard 已设置）；并在 BeforeVerdict 注释中写明非 blocked result 的语义。不改导出名，默认管道行为不变。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U29-F10",
+      "file": "src/agent/runtime/toolPipeline/accessGates.ts",
+      "line": 77,
+      "severity": "low",
+      "category": "test-gap",
+      "title": "action 级白名单拒绝与过程事件完整度分支缺测试",
+      "evidence": "accessGates.ts:77-88 的 `(requiresAction && !action) || (action && !isActionAllowed(...))` 分支在 test/ 中无任何断言（rg 'is not available in the current stage'/'(missing)' 无命中）；processEvents.ts:234-240 的 'tool_call_only'/'empty' 状态、:489-496 的 token 指标白名单、:467 的 [Circular] 分支在 test/ 中均无命中。",
+      "failureScenario": "有人改动 isToolActionAllowed 语义或 allowedToolActions 归一（null=不限、[]=全禁）时，阶段 action 门可能静默放行写操作或误拒读操作而测试仍全绿；完整度元数据改动可能让 Dashboard 把纯工具调用轮显示为空输出而无人发现。",
+      "suggestedFix": "在 runtime-efficiency.test.ts 增加：allowedToolActions={code:['read']} 时 code.write 被拒、schema 要求 action 而缺失被拒、memory.note_finding 授权时 note_finding 直呼放行；为 projectLlmOutput 增加 tool_call_only/empty 用例与 sanitizeDeveloperData 的 token 指标/循环用例。不改公开面。",
+      "confidence": "high",
+      "scope": "module"
+    }
+  ],
+  "crossFileNotes": [
+    "成功判定有三套来源：observations.isSuccessfulToolObservation（!meta.blocked && readToolObservation）、AgentRuntime.toolSucceeded（readToolObservation(toolEntry)，不含 blocked）、duplicateCache.after（meta.blocked 检查 + readToolObservation）。建议把“blocked 必为失败 payload”收敛到 engine 一处（见 U29-F1），其余位置只读 payload。",
+    "AgentRuntime.#processToolCalls 的 hook 拒绝分支（AgentRuntime.ts:1545-1550）绕过整个管道，trackerSignal/traceRecord 不记录该次尝试，与门拦截（走 after 链）的观察口径不同；属 AgentRuntime 单元，记录供该单元复核。",
+    "runtimeBridge 在宿主请求中传 `policyValidator: runtime.policies`（runtimeBridge.ts:97），但 src/tools 中无任何读取者；安全策略实际只在 runtimeSafetyGate 执行。若未来路由层开始使用它，会用未按 projectRoot 解析的相对路径做 fileScope 判定，与本单元的归一结果不一致。",
+    "ToolExecutionPipeline.ts 再导出 toolArgumentBoundsGate/producerSubmitOnlyGate/evidenceCapture，但 src/agent/runtime/index.ts 公开桶未导出它们，也未导出 ToolMiddleware/ToolCall 类型；公开的 ToolExecutionPipeline.use 消费者既拿不到完整默认门集合也无法具名类型化自定义中间件。此不对称应在决定②（公开面收窄）中一并处理。",
+    "processEvents.projectToolStartEvent/EndEvent 的 metadata.source（调用来源 native/text-compat）会覆盖 createAgentProcessEvent 注入的 origin.source（循环来源）；当前宿主只读 metadata.sourceRefs/PCV 字段，未受影响，但两个“source”语义同名不同义，建议改名 callSource。",
+    "duplicateCache 的 SIDE_EFFECT_ACTIONS 与 phaseGates/submissionLedger 各自维护的 action 集合以及 tools manifest 的 risk.sideEffect 是三处独立的副作用判定，若决定①保留缓存，建议以 manifest 的 action 级声明为单源。"
+  ]
+}

@@ -1,0 +1,948 @@
+{
+  "region": "R05",
+  "status": "complete-bounded-region",
+  "baseHead": "2ca6f0a0b177aa94b54f3fd2a7c4c287126a2d43",
+  "validatedCommit": "b2221132ee5289d9218f5d5f6619f00c17f908dd",
+  "reviewedFiles": 50,
+  "newlyCompletedReviews": 44,
+  "baselineLines": 15833,
+  "scope": "Agent main only; 5 prior lifecycle files hash-checked, SingleStrategy re-read; 44 queued/partial files completed",
+  "files": [
+    {
+      "path": "src/agent/coordination/AgentRunCoordinator.ts",
+      "fullFileRead": true,
+      "baselineSha256": "355ced9e0835d7228ea80014d72f89c78253cc38f8acbc1a97db35e8149a91bb",
+      "validatedSha256": "ca7f41adf57b9503c36da13511bf68d04c42322ae3fdedcc2387a43a038ccf4c",
+      "status": "fixed",
+      "lines": 730,
+      "role": "注册 partitioner/merger，分层派发真实 child run，执行宿主结果消费回调并聚合维度/模块结果。",
+      "consumers": [
+        "AgentService.run",
+        "service/index.ts",
+        "Main AgentModule injection",
+        "Main generate SessionExecutionBuilder/AiDimensionSessionRunner"
+      ],
+      "report": "r05-strategies-review.json",
+      "conclusion": "调度生命周期与确定性内置 partition/merge 可分文件，但先修回执/失败边界。生产宿主回调包含 checkpoint 持久化，不能当作纯观察器吞错。"
+    },
+    {
+      "path": "src/agent/policies/BudgetPolicy.ts",
+      "fullFileRead": true,
+      "baselineSha256": "eaafd4cf8d8c23960db2945ed5f0bfb8c3118f979154b5af155aed7419655b45",
+      "validatedSha256": "eaafd4cf8d8c23960db2945ed5f0bfb8c3118f979154b5af155aed7419655b45",
+      "status": "reviewed",
+      "lines": 121,
+      "role": "预算配置、限额投影和迭代前检查。",
+      "consumers": [
+        "PolicyEngine.getBudget",
+        "profiles/presets",
+        "AgentProfileCompiler",
+        "ExitController"
+      ],
+      "report": "r05-strategies-review.json",
+      "conclusion": "本文件全文审阅未新增独立确证缺陷；执行前后计数/零值语义必须由 runtime/exit 统一验证，不另造第二套预算状态。"
+    },
+    {
+      "path": "src/agent/policies/index.ts",
+      "fullFileRead": true,
+      "baselineSha256": "ce0bb0dbd50cb1a7f6a1f58fc53300b50c9d43867a23e635bbf40d1ab1e9feb7",
+      "validatedSha256": "ce0bb0dbd50cb1a7f6a1f58fc53300b50c9d43867a23e635bbf40d1ab1e9feb7",
+      "status": "reviewed",
+      "lines": 16,
+      "role": "政策命名与默认导出组合。",
+      "consumers": [
+        "agent/index.ts",
+        "AgentRuntime",
+        "AgentRuntimeBuilder",
+        "AgentProfileCompiler",
+        "presets"
+      ],
+      "report": "r05-strategies-review.json",
+      "conclusion": "无需新 barrel 或额外包装。"
+    },
+    {
+      "path": "src/agent/policies/Policy.ts",
+      "fullFileRead": true,
+      "baselineSha256": "32e1b78bd096e6e0e69654a38264f3f43d9251f2b23fa6bf1966bc62d91bfa19",
+      "validatedSha256": "32e1b78bd096e6e0e69654a38264f3f43d9251f2b23fa6bf1966bc62d91bfa19",
+      "status": "reviewed",
+      "lines": 42,
+      "role": "政策验证生命周期的公开基类与输入输出契约。",
+      "consumers": [
+        "BudgetPolicy",
+        "SafetyPolicy",
+        "QualityGatePolicy",
+        "PolicyEngine",
+        "agent/index.ts"
+      ],
+      "report": "r05-strategies-review.json",
+      "conclusion": "validateBefore/During/After 各自边界清楚；保留兼容抽象。"
+    },
+    {
+      "path": "src/agent/policies/PolicyEngine.ts",
+      "fullFileRead": true,
+      "baselineSha256": "306daeebe81e1523e46c7552d920afd7bf6bcf361e4d6188903d2e9bb7f216a9",
+      "validatedSha256": "1be27f24df9c354555d79f64e94e06aab19b54f3d16a14831955efb1e77f6351",
+      "status": "fixed",
+      "lines": 152,
+      "role": "多政策 validate/apply、预算查找和工具安全决策。",
+      "consumers": [
+        "AgentRuntime",
+        "AgentRuntimeBuilder",
+        "runtime/toolPipeline/accessGates.ts",
+        "runtime/toolPipeline/runtimeBridge.ts"
+      ],
+      "report": "r05-strategies-review.json",
+      "conclusion": "validateToolCall 当前只找第一个 SafetyPolicy，和其他生命周期遍历所有policy不一致。建议遍历每个SafetyPolicy并短路第一个真实拒绝。"
+    },
+    {
+      "path": "src/agent/policies/QualityGatePolicy.ts",
+      "fullFileRead": true,
+      "baselineSha256": "76ffc0cb0912c4e130d6b2b0dc0c49826f4073ad875abe3d03437967211e951a",
+      "validatedSha256": "4125f33d2e086ae5a033ddd2931b0033bd4eeb520bdb5939a755874e824c793a",
+      "status": "fixed",
+      "lines": 81,
+      "role": "运行后文本/引用/调用量质量告警与旧 gate config 转换。",
+      "consumers": [
+        "insightPreset",
+        "AgentRuntime.executeRun.validateAfter",
+        "agent/index.ts public export"
+      ],
+      "report": "r05-strategies-review.json",
+      "conclusion": "保持 post-run warning 语义；空文本和无reason否决需保留拒绝真值。toGateConfig 的 ok/pass 转换只公共桥接可达，未发现生产调用。"
+    },
+    {
+      "path": "src/agent/policies/SafetyPolicy.ts",
+      "fullFileRead": true,
+      "baselineSha256": "8001dd251ee08e8dddfbe24a57d9b993e7382b07fda3721a2ffce2bbc5c118f0",
+      "validatedSha256": "103cef118c1334e30866524a454311defd7a2eaca0659896e83c48cace6f444a",
+      "status": "fixed",
+      "lines": 127,
+      "role": "sender allowlist、命令黑名单、词法文件 scope 和 approval 工具名单。",
+      "consumers": [
+        "AgentProfileCompiler.compilePolicyDeclarations",
+        "PolicyEngine",
+        "runtime/toolPipeline/runtimeBridge.ts"
+      ],
+      "report": "r05-strategies-review.json",
+      "conclusion": "状态性 RegExp 会交替放行；建议独立可重复匹配，不破坏调用者 RegExp.lastIndex。文件实际项目根/realpath由执行边界负责，不宣称此同步词法检查是sandbox。"
+    },
+    {
+      "path": "src/agent/runtime/AgentEventBus.ts",
+      "fullFileRead": true,
+      "baselineSha256": "979c03e1836925e66c7a7dbcf2ef43ecd9b16c20f6b64c9c59608315811a7eaa",
+      "validatedSha256": "979c03e1836925e66c7a7dbcf2ef43ecd9b16c20f6b64c9c59608315811a7eaa",
+      "status": "reviewed",
+      "lines": 235,
+      "role": "R01/R05 已完成的生命周期与通知切片；本轮验证内容未变化。",
+      "consumers": [
+        "Agent runtime public surface"
+      ],
+      "report": "root-review.json (R01 lifecycle slice)",
+      "conclusion": "沿用既有全文审阅，当前hash与本轮基线一致。"
+    },
+    {
+      "path": "src/agent/runtime/AgentExecutionTimeoutError.ts",
+      "fullFileRead": true,
+      "baselineSha256": "909b561df2fcb3d743a1a91179d6d1ecda5830ef8739d23585f96bd500e73cd9",
+      "validatedSha256": "909b561df2fcb3d743a1a91179d6d1ecda5830ef8739d23585f96bd500e73cd9",
+      "status": "reviewed",
+      "lines": 13,
+      "role": "R01/R05 已完成的生命周期与通知切片；本轮验证内容未变化。",
+      "consumers": [
+        "Agent runtime public surface"
+      ],
+      "report": "root-review.json (R01 lifecycle slice)",
+      "conclusion": "沿用既有全文审阅，当前hash与本轮基线一致。"
+    },
+    {
+      "path": "src/agent/runtime/AgentInterfaceContract.ts",
+      "fullFileRead": true,
+      "baselineSha256": "982ef82efedcb981d9254dc86a5c49a1fa4531d9589febdcb134572b36c93402",
+      "validatedSha256": "982ef82efedcb981d9254dc86a5c49a1fa4531d9589febdcb134572b36c93402",
+      "status": "reviewed",
+      "lines": 528,
+      "role": "公开 Agent 分支/普通输出/失败 taxonomy 的元数据与自检；确定性 taxonomy 通过 Core 包入口导入。",
+      "consumers": [
+        "test/agent-dcr-retirements.test.ts",
+        "src/agent/runtime/index.ts",
+        "src/agent/index.ts"
+      ],
+      "report": "r05-input-contracts-review.json",
+      "conclusion": "完整阅读；见分区报告与最终独立复核。"
+    },
+    {
+      "path": "src/agent/runtime/AgentMessage.ts",
+      "fullFileRead": true,
+      "baselineSha256": "ad478dc56880a01ff936139a86ac23832f2371a48ece534e4376cfda5b3dfe96",
+      "validatedSha256": "ad478dc56880a01ff936139a86ac23832f2371a48ece534e4376cfda5b3dfe96",
+      "status": "reviewed",
+      "lines": 282,
+      "role": "R01/R05 已完成的生命周期与通知切片；本轮验证内容未变化。",
+      "consumers": [
+        "Agent runtime public surface"
+      ],
+      "report": "root-review.json (R01 lifecycle slice)",
+      "conclusion": "沿用既有全文审阅，当前hash与本轮基线一致。"
+    },
+    {
+      "path": "src/agent/runtime/AgentRuntime.ts",
+      "fullFileRead": true,
+      "baselineSha256": "24f3e6c68a6227159a1f2d08adbe9fb2deca3e7c5c0675f6768e3272307e1d5d",
+      "validatedSha256": "2cbac907b18cb6e737f73782e8410450437fc619cdc3143d88bd457a01eb1838",
+      "status": "fixed",
+      "lines": 3009,
+      "role": "运行入口、ReAct 编排、工具回执、收尾与宿主事件；阶段决策交给现有 controller，摘要只有一个实现入口。",
+      "consumers": [
+        "AgentService/AgentRuntimeBuilder",
+        "Single/Pipeline/FanOut strategies",
+        "runtime exports"
+      ],
+      "report": "r05-root-review.json",
+      "conclusion": "已全文阅读并核对真实调用链；修改路径已定向与全检验证。"
+    },
+    {
+      "path": "src/agent/runtime/AgentRuntimeBoundary.ts",
+      "fullFileRead": true,
+      "baselineSha256": "e6bc136a27daa734ebd215203ab9b7c712b3e1c0d1dd917e8d577955f89acc14",
+      "validatedSha256": "e6bc136a27daa734ebd215203ab9b7c712b3e1c0d1dd917e8d577955f89acc14",
+      "status": "reviewed",
+      "lines": 120,
+      "role": "公开 Agent/Core/host 责任边界及支持路由元数据。",
+      "consumers": [
+        "test/agent-dcr-retirements.test.ts",
+        "src/agent/runtime/AgentInterfaceContract.ts",
+        "src/agent/runtime/index.ts",
+        "src/agent/index.ts"
+      ],
+      "report": "r05-input-contracts-review.json",
+      "conclusion": "完整阅读；见分区报告与最终独立复核。"
+    },
+    {
+      "path": "src/agent/runtime/AgentRuntimeResponsibility.ts",
+      "fullFileRead": true,
+      "baselineSha256": "85a4ff091a61e4d2e91594e4760b551d7cae543a7e97a4397982df2d05f0f98c",
+      "validatedSha256": "f205123b06e4ee21df1be0abb58aa9ee00d50f6bc2617daa5f4f531bc07393ab",
+      "status": "fixed",
+      "lines": 204,
+      "role": "公开 runtime seam、术语、配置项与 provider 边界索引，不承担执行。",
+      "consumers": [
+        "src/agent/runtime/AgentRuntimeBoundary.ts"
+      ],
+      "report": "r05-input-contracts-review.json",
+      "conclusion": "完整阅读；见分区报告与最终独立复核。"
+    },
+    {
+      "path": "src/agent/runtime/AgentRuntimeTypes.ts",
+      "fullFileRead": true,
+      "baselineSha256": "7fe53fd31c751fd8fc298326b5fe6b1313eb67462efd9f5e6683f298e5b84770",
+      "validatedSha256": "7fe53fd31c751fd8fc298326b5fe6b1313eb67462efd9f5e6683f298e5b84770",
+      "status": "reviewed",
+      "lines": 280,
+      "role": "Agent runtime 公共输入输出、控制选项、诊断和工具调用类型；LLMResult 含内部 continue discriminator，保留兼容。",
+      "consumers": [
+        "test/mining-e2e-pipeline.test.ts",
+        "test/agent-lifecycle.test.ts",
+        "test/tool-resource-scope.test.ts",
+        "test/scan-run-projection.test.ts",
+        "src/agent/evaluation/StrictProductionFixtureEvaluation.ts",
+        "src/agent/runtime/toolPipeline/contracts.ts",
+        "src/agent/runtime/DiagnosticsCollector.ts",
+        "src/agent/runtime/index.ts",
+        "src/agent/runtime/HookSystem.ts",
+        "src/agent/runtime/AgentRuntime.ts",
+        "src/agent/runtime/AgentExecutionTimeoutError.ts",
+        "src/agent/strategies/pipeline/attempt.ts",
+        "src/agent/strategies/pipeline/contracts.ts",
+        "src/agent/runs/evolution/EvolutionAgentRun.ts",
+        "src/agent/service/AgentRunContracts.ts",
+        "src/agent/runs/scan/ScanAgentRun.ts",
+        "src/agent/runs/scan/ScanRunProjection.ts"
+      ],
+      "report": "r05-input-contracts-review.json",
+      "conclusion": "完整阅读；见分区报告与最终独立复核。"
+    },
+    {
+      "path": "src/agent/runtime/AgentState.ts",
+      "fullFileRead": true,
+      "baselineSha256": "53713b82b57c88b6478e713de1765fd836466834c12fe83bc069cf2bdd8bf0cb",
+      "validatedSha256": "53713b82b57c88b6478e713de1765fd836466834c12fe83bc069cf2bdd8bf0cb",
+      "status": "reviewed",
+      "lines": 238,
+      "role": "状态转移、guard/action、事件和序列化兼容表面；不改共享状态/恢复协议。",
+      "consumers": [
+        "AgentRuntime",
+        "runtime exports"
+      ],
+      "report": "r05-root-review.json",
+      "conclusion": "保留当前职责和公开兼容表面；无本轮已复现的阻断缺陷。"
+    },
+    {
+      "path": "src/agent/runtime/AnalyzeGroundingGuard.ts",
+      "fullFileRead": true,
+      "baselineSha256": "473ffcaa5a2abd7b84553a693c7d58e5c44c1787e46e8ec3bbd5655049281174",
+      "validatedSha256": "473ffcaa5a2abd7b84553a693c7d58e5c44c1787e46e8ec3bbd5655049281174",
+      "status": "reviewed",
+      "lines": 69,
+      "role": "Build explicit opt-in analyze policy and produce block/nudge decisions from current PCV burn.",
+      "consumers": [
+        "src/agent/runtime/LLMInputAssembly.ts",
+        "src/agent/runtime/AgentRuntime.ts"
+      ],
+      "report": "r05-tool-pipeline-review.json",
+      "conclusion": "No independent confirmed issue. Runtime owns actual gate application/rollback/events; provider eligibility remains provider policy. PCV changes must retain off/guard contract and cannot turn observations into always-on control."
+    },
+    {
+      "path": "src/agent/runtime/BudgetController.ts",
+      "fullFileRead": true,
+      "baselineSha256": "36b5532c0b8d1585eb1fe32dba8f0902a54b112a640e5e361b8134605626f22a",
+      "validatedSha256": "36b5532c0b8d1585eb1fe32dba8f0902a54b112a640e5e361b8134605626f22a",
+      "status": "reviewed",
+      "lines": 574,
+      "role": "单 loop 预算压力与压缩调度、运行级引用的用量累计、工具配额；实际停止仍由 ExitController/Policy 负责。",
+      "consumers": [
+        "AgentRuntime",
+        "runtime exports"
+      ],
+      "report": "r05-root-review.json",
+      "conclusion": "保留当前职责和公开兼容表面；无本轮已复现的阻断缺陷。"
+    },
+    {
+      "path": "src/agent/runtime/DiagnosticsCollector.ts",
+      "fullFileRead": true,
+      "baselineSha256": "0eb5f0ba5583e52abf85779eec099d7c474f2cd3f63d0cb70235631a6bea0e52",
+      "validatedSha256": "0eb5f0ba5583e52abf85779eec099d7c474f2cd3f63d0cb70235631a6bea0e52",
+      "status": "reviewed",
+      "lines": 437,
+      "role": "R01/R05 已完成的生命周期与通知切片；本轮验证内容未变化。",
+      "consumers": [
+        "Agent runtime public surface"
+      ],
+      "report": "root-review.json (R01 lifecycle slice)",
+      "conclusion": "沿用既有全文审阅，当前hash与本轮基线一致。"
+    },
+    {
+      "path": "src/agent/runtime/ExitController.ts",
+      "fullFileRead": true,
+      "baselineSha256": "a67598cad09777fbc5fa269fa8ed3c6567f2c5b18a3168f56657dbc3b2b0a1fd",
+      "validatedSha256": "b23b004b8d4d4824cd1a752a3a783ed1b0de604d81c11962bed6e6ef9da89d54",
+      "status": "fixed",
+      "lines": 393,
+      "role": "按取消、期限、阶段和预算条件返回退出信号；本轮接入空回复/工具轮结束的已有方法，无 Tracker 同样有限。",
+      "consumers": [
+        "AgentRuntime",
+        "runtime exports"
+      ],
+      "report": "r05-root-review.json",
+      "conclusion": "已全文阅读并核对真实调用链；修改路径已定向与全检验证。"
+    },
+    {
+      "path": "src/agent/runtime/finalAnswer.ts",
+      "fullFileRead": true,
+      "baselineSha256": "13843626160ec90b1819671cf63c6cb6a20ea9c2b29181adff0e4f16f76f7770",
+      "validatedSha256": "13843626160ec90b1819671cf63c6cb6a20ea9c2b29181adff0e4f16f76f7770",
+      "status": "reviewed",
+      "lines": 22,
+      "role": "清除已知最终答复前缀和系统 nudge 残留；保留既有用户文本清理兼容语义。",
+      "consumers": [
+        "AgentRuntime",
+        "forcedSummary",
+        "runtime exports"
+      ],
+      "report": "r05-root-review.json",
+      "conclusion": "保留当前职责和公开兼容表面；无本轮已复现的阻断缺陷。"
+    },
+    {
+      "path": "src/agent/runtime/forcedSummary.ts",
+      "fullFileRead": true,
+      "baselineSha256": "48ed13485558e5dd67b313e944224be1239173d2ec12cf7e0920402d6808a2bf",
+      "validatedSha256": "4744b32eabb30e61c6916478b514d8ea4a178bb00ffb6130f30962158cc077e2",
+      "status": "fixed",
+      "lines": 319,
+      "role": "唯一强制摘要入口：有界真实回执、显式输出预算、取消/降级结果与成本回传。",
+      "consumers": [
+        "AgentRuntime",
+        "runtime exports"
+      ],
+      "report": "r05-root-review.json",
+      "conclusion": "已全文阅读并核对真实调用链；修改路径已定向与全检验证。"
+    },
+    {
+      "path": "src/agent/runtime/HookSystem.ts",
+      "fullFileRead": true,
+      "baselineSha256": "9f3201376ee749e6199577eaadc7987f55a62947f42b282fb708b56a65cab985",
+      "validatedSha256": "9f3201376ee749e6199577eaadc7987f55a62947f42b282fb708b56a65cab985",
+      "status": "reviewed",
+      "lines": 359,
+      "role": "R01/R05 已完成的生命周期与通知切片；本轮验证内容未变化。",
+      "consumers": [
+        "Agent runtime public surface"
+      ],
+      "report": "root-review.json (R01 lifecycle slice)",
+      "conclusion": "沿用既有全文审阅，当前hash与本轮基线一致。"
+    },
+    {
+      "path": "src/agent/runtime/index.ts",
+      "fullFileRead": true,
+      "baselineSha256": "377ae12443580cab55ac592149fe94efcac811062843f78ba5be4e184230f3c9",
+      "validatedSha256": "377ae12443580cab55ac592149fe94efcac811062843f78ba5be4e184230f3c9",
+      "status": "reviewed",
+      "lines": 167,
+      "role": "runtime 唯一公开聚合入口，导出既有 12 个被审模块及相邻模块，不添加执行逻辑。",
+      "consumers": [
+        "test/tool-runtime-contract.test.ts",
+        "test/task-tool-outcomes.test.ts",
+        "test/hook-system.test.ts",
+        "test/BudgetController.test.ts",
+        "test/pcv-observe-only-baseline.characterization.test.ts",
+        "test/ExplorationStrategies.test.ts",
+        "test/runtime-terminal-safety.test.ts",
+        "test/evidence-recording-phase-chain.test.ts",
+        "test/llm-input-correctness.test.ts",
+        "test/contract-surface.test.ts",
+        "test/tool-schema-projection.test.ts",
+        "test/pcv-observe-only-five-scenario.acceptance.test.ts",
+        "test/AgentRuntime.test.ts",
+        "test/runtime-efficiency.test.ts",
+        "test/recipe-production-profile-adapter.test.ts",
+        "test/tool-system.test.ts",
+        "test/tool-output-compression.test.ts",
+        "test/llm-input-layering.test.ts",
+        "src/tools/index.ts"
+      ],
+      "report": "r05-input-contracts-review.json",
+      "conclusion": "完整阅读；见分区报告与最终独立复核。"
+    },
+    {
+      "path": "src/agent/runtime/LLMInputAssembly.ts",
+      "fullFileRead": true,
+      "baselineSha256": "a2dc7031dc9da26636f35fcbeb4be0d3a0e438a4cdfa0ae3448dce023e6dfac8",
+      "validatedSha256": "0ff3e63e2d648b39c73a0774a2b123223b796d9dce8f202bb0c17690d9f583bb",
+      "status": "fixed",
+      "lines": 707,
+      "role": "为当前 LLM 调用组装静态 identity 与阶段/工具/任务/证据/动态上下文；Producer 历史投影归本 owner。",
+      "consumers": [
+        "src/agent/runtime/LLMInputMeasurement.ts",
+        "src/agent/runtime/index.ts",
+        "src/agent/runtime/AgentRuntime.ts",
+        "src/agent/runtime/PcvNodeEvidenceRecorder.ts"
+      ],
+      "report": "r05-input-contracts-review.json",
+      "conclusion": "完整阅读；见分区报告与最终独立复核。"
+    },
+    {
+      "path": "src/agent/runtime/LLMInputMeasurement.ts",
+      "fullFileRead": true,
+      "baselineSha256": "ce7a5f7ecf919c92d615b538d47e41743dacaf5b2473fac28b26666fadce7266",
+      "validatedSha256": "2a1f465133b24a341b93c99acc509f07153d9f28256ef14311a023166072e324",
+      "status": "fixed",
+      "lines": 210,
+      "role": "估算 provider 实际输入、分区 token 与重复块；重复比率只作诊断，不能变更执行 gate。",
+      "consumers": [
+        "src/agent/runtime/index.ts",
+        "src/agent/runtime/AgentRuntime.ts"
+      ],
+      "report": "r05-input-contracts-review.json",
+      "conclusion": "完整阅读；见分区报告与最终独立复核。"
+    },
+    {
+      "path": "src/agent/runtime/LLMResultType.ts",
+      "fullFileRead": true,
+      "baselineSha256": "dbd8b20b486cdcb5c1f372ca9c968c2bf5aa7708fccbe2374aa83d42d56829c2",
+      "validatedSha256": "dbd8b20b486cdcb5c1f372ca9c968c2bf5aa7708fccbe2374aa83d42d56829c2",
+      "status": "reviewed",
+      "lines": 33,
+      "role": "公开结果 discriminator 常量与 continue result helper；当前循环使用 CONTINUE，其他公开值保留。",
+      "consumers": [
+        "src/agent/runtime/index.ts",
+        "src/agent/runtime/AgentRuntime.ts"
+      ],
+      "report": "r05-input-contracts-review.json",
+      "conclusion": "完整阅读；见分区报告与最终独立复核。"
+    },
+    {
+      "path": "src/agent/runtime/LoopContext.ts",
+      "fullFileRead": true,
+      "baselineSha256": "15cbc0b97bc19b7344af19be186762ff91cea2e1558228889a78f77a2aad55b6",
+      "validatedSha256": "15cbc0b97bc19b7344af19be186762ff91cea2e1558228889a78f77a2aad55b6",
+      "status": "reviewed",
+      "lines": 285,
+      "role": "单次 loop 的资源视图身份、上下文、诊断、工具和成本结果。PCV快照由 recorder 所有。",
+      "consumers": [
+        "AgentRuntime",
+        "toolPipeline/*",
+        "LLMInputAssembly",
+        "ExitController"
+      ],
+      "report": "r05-root-review.json",
+      "conclusion": "保留当前职责和公开兼容表面；无本轮已复现的阻断缺陷。"
+    },
+    {
+      "path": "src/agent/runtime/MessageAdapter.ts",
+      "fullFileRead": true,
+      "baselineSha256": "e0878fe781da8208ea051488a563b5dc9cf36d146e50e89ea85e3c7831710c51",
+      "validatedSha256": "e0878fe781da8208ea051488a563b5dc9cf36d146e50e89ea85e3c7831710c51",
+      "status": "reviewed",
+      "lines": 359,
+      "role": "ContextWindow 与简单对话数组的公共消息存储桥接；保持 continuation 与 read-view revision。",
+      "consumers": [
+        "test/native-provider-sdk.test.ts",
+        "test/openai-sdk.test.ts",
+        "src/agent/runtime/index.ts",
+        "src/agent/runtime/LoopContext.ts",
+        "src/agent/runtime/AgentRuntime.ts"
+      ],
+      "report": "r05-input-contracts-review.json",
+      "conclusion": "完整阅读；见分区报告与最终独立复核。"
+    },
+    {
+      "path": "src/agent/runtime/PcvNodeEvidenceRecorder.ts",
+      "fullFileRead": true,
+      "baselineSha256": "5644aaf5664eff5d4a70b9aeb97fbad42ab02cfb9bc2568c05501c6a21a8ac37",
+      "validatedSha256": "f9d61685a4af402c87f220f1e50768f29003b4119463d3fded874b4426867009",
+      "status": "fixed",
+      "lines": 1695,
+      "role": "Own per-loop PCV input/burn/finding/source/quality-gate observation state and public/event snapshots.",
+      "consumers": [
+        "src/agent/runtime/AgentRuntime.ts",
+        "src/agent/runtime/LoopContext.ts",
+        "src/agent/runtime/LLMInputAssembly.ts",
+        "src/agent/runtime/AnalyzeGroundingGuard.ts",
+        "src/agent/evaluation/gateEvaluators.ts",
+        "src/agent/runtime/index.ts"
+      ],
+      "report": "r05-tool-pipeline-review.json",
+      "conclusion": "Four confirmed P2 issues below. Scope is accurate observation and snapshot ownership, not a new production quality gate. The 1670-line file also has separable source-index normalization and snapshot/projection responsibilities, but preserve public exports and provenance before any extraction."
+    },
+    {
+      "path": "src/agent/runtime/ProviderToolChoicePolicy.ts",
+      "fullFileRead": true,
+      "baselineSha256": "e578a232ba850db704ec33d780de1a1863e89b38024e0dc56c35364bef67ba4c",
+      "validatedSha256": "e578a232ba850db704ec33d780de1a1863e89b38024e0dc56c35364bef67ba4c",
+      "status": "reviewed",
+      "lines": 116,
+      "role": "由 ModelQuirks 决定首轮 analyze 的 tool-choice 兼容策略并提供观察 mode；不参与 grounding 质量 gate。",
+      "consumers": [
+        "src/agent/runtime/AnalyzeGroundingGuard.ts",
+        "src/agent/runtime/AgentRuntime.ts"
+      ],
+      "report": "r05-input-contracts-review.json",
+      "conclusion": "完整阅读；见分区报告与最终独立复核。"
+    },
+    {
+      "path": "src/agent/runtime/SystemPromptBuilder.ts",
+      "fullFileRead": true,
+      "baselineSha256": "13b90981e650e2531f455e33625b5fd9b2656182c393314d46550623c3090562",
+      "validatedSha256": "803ddc5c3899a559381d800d5ce4d79c72b054b62cccc948c4535284a218efbb",
+      "status": "fixed",
+      "lines": 190,
+      "role": "稳定 persona、能力片段、文件缓存目录、语言、阶段预算提示 owner。",
+      "consumers": [
+        "src/agent/runtime/index.ts",
+        "src/agent/runtime/AgentRuntime.ts"
+      ],
+      "report": "r05-input-contracts-review.json",
+      "conclusion": "完整阅读；见分区报告与最终独立复核。"
+    },
+    {
+      "path": "src/agent/runtime/SystemRunContext.ts",
+      "fullFileRead": true,
+      "baselineSha256": "cb19c70ef640d063b649a9aa6c82af688a11ff62fb94583541c72e4f263ac5ad",
+      "validatedSha256": "cb19c70ef640d063b649a9aa6c82af688a11ff62fb94583541c72e4f263ac5ad",
+      "status": "reviewed",
+      "lines": 155,
+      "role": "将宿主 ActiveContext、tracker、window、sharedState 等句柄组装与投影到系统调用上下文。",
+      "consumers": [
+        "test/mining-e2e-pipeline.test.ts",
+        "test/pipeline-context-projection.test.ts",
+        "src/agent/runtime/index.ts",
+        "src/agent/strategies/PipelineStrategy.ts",
+        "src/agent/service/SystemRunContextFactory.ts",
+        "src/agent/service/AgentRunContracts.ts"
+      ],
+      "report": "r05-input-contracts-review.json",
+      "conclusion": "完整阅读；见分区报告与最终独立复核。"
+    },
+    {
+      "path": "src/agent/runtime/ToolExecutionPipeline.ts",
+      "fullFileRead": true,
+      "baselineSha256": "108f6f1bff741cdf46b783d44c013b5dd3a8f6498267937bdb7a353dae54c9a4",
+      "validatedSha256": "108f6f1bff741cdf46b783d44c013b5dd3a8f6498267937bdb7a353dae54c9a4",
+      "status": "reviewed",
+      "lines": 77,
+      "role": "Public compatibility facade and default middleware assembly; owns middleware list.",
+      "consumers": [
+        "src/agent/runtime/AgentRuntime.ts",
+        "src/agent/runtime/index.ts"
+      ],
+      "report": "r05-tool-pipeline-review.json",
+      "conclusion": "No new confirmed issue. Stable public hooks and default ordering are needed by runtime, direct imports and strict consumer fixture. Existing split is cohesive; further facade/adapter layers are unnecessary."
+    },
+    {
+      "path": "src/agent/runtime/toolPipeline/accessGates.ts",
+      "fullFileRead": true,
+      "baselineSha256": "4cc9c6bdb338c8dcf0d9497f507d91cb22418f5ddb12fafba80b76ea684c99cb",
+      "validatedSha256": "4cc9c6bdb338c8dcf0d9497f507d91cb22418f5ddb12fafba80b76ea684c99cb",
+      "status": "reviewed",
+      "lines": 185,
+      "role": "Capability/action admission, argument byte bounds, runtime policy and command allowlist before execution/cache.",
+      "consumers": [
+        "src/agent/runtime/ToolExecutionPipeline.ts"
+      ],
+      "report": "r05-tool-pipeline-review.json",
+      "conclusion": "No new confirmed issue. Allows old note_finding only when memory.note_finding is currently admitted. Relative code paths are made project-absolute for policy while host owns canonical path checks. Model arguments are JSON inputs; cyclic/unsupported cases were not promoted to a cache redesign."
+    },
+    {
+      "path": "src/agent/runtime/toolPipeline/callNormalization.ts",
+      "fullFileRead": true,
+      "baselineSha256": "0ce7354f08782d90b0d6ca67e256b3495ba0cf3f128643433908c3d6d03bd4af",
+      "validatedSha256": "0ce7354f08782d90b0d6ca67e256b3495ba0cf3f128643433908c3d6d03bd4af",
+      "status": "reviewed",
+      "lines": 49,
+      "role": "Translate direct note_finding into the current memory action and read common action/params fields.",
+      "consumers": [
+        "src/agent/runtime/toolPipeline/accessGates.ts",
+        "src/agent/runtime/toolPipeline/phaseGates.ts",
+        "src/agent/runtime/toolPipeline/duplicateCache.ts",
+        "src/agent/runtime/toolPipeline/runtimeBridge.ts"
+      ],
+      "report": "r05-tool-pipeline-review.json",
+      "conclusion": "No new confirmed issue. Legacy evidence passes only to the handler migration rejection; current evidenceRefs and supported depth slots survive. This module neither executes nor changes permissions."
+    },
+    {
+      "path": "src/agent/runtime/toolPipeline/contracts.ts",
+      "fullFileRead": true,
+      "baselineSha256": "a864e2c5f951b598fb34c37510ef5b52c54620fa1c5ba86e36a3dd514ff61a84",
+      "validatedSha256": "a864e2c5f951b598fb34c37510ef5b52c54620fa1c5ba86e36a3dd514ff61a84",
+      "status": "reviewed",
+      "lines": 89,
+      "role": "Narrow type-only middleware ports and preserve complete public custom-hook contexts.",
+      "consumers": [
+        "src/agent/runtime/ToolExecutionPipeline.ts",
+        "src/agent/runtime/index.ts",
+        "src/agent/runtime/toolPipeline/accessGates.ts",
+        "src/agent/runtime/toolPipeline/callNormalization.ts",
+        "src/agent/runtime/toolPipeline/duplicateCache.ts",
+        "src/agent/runtime/toolPipeline/engine.ts",
+        "src/agent/runtime/toolPipeline/observations.ts",
+        "src/agent/runtime/toolPipeline/phaseGates.ts",
+        "src/agent/runtime/toolPipeline/runtimeBridge.ts",
+        "src/agent/runtime/toolPipeline/submissionLedger.ts"
+      ],
+      "report": "r05-tool-pipeline-review.json",
+      "conclusion": "No runtime import cycle: AgentRuntime and LoopContext references are type-only. Keep public full context for source compatibility; no new generic adapter required."
+    },
+    {
+      "path": "src/agent/runtime/toolPipeline/duplicateCache.ts",
+      "fullFileRead": true,
+      "baselineSha256": "3afb87a001d6218a99825835b5afd2a17682ea6ba647d46050e55e4f92e5d6b7",
+      "validatedSha256": "3afb87a001d6218a99825835b5afd2a17682ea6ba647d46050e55e4f92e5d6b7",
+      "status": "reviewed",
+      "lines": 190,
+      "role": "Admission and snapshots for read-only deterministic tool reuse within an explicit project snapshot and strategy.",
+      "consumers": [
+        "src/agent/runtime/ToolExecutionPipeline.ts"
+      ],
+      "report": "r05-tool-pipeline-review.json",
+      "conclusion": "No confirmed new defect with current legal model inputs. Side effects and mutable code/memory/knowledge/evidence/review are excluded; all gates run before reuse; failed host observations are not admitted; copies precede evidence annotations. Public non-JSON stableStringify concerns remain unproven as current production inputs; do not alter key semantics without a reachable counterexample."
+    },
+    {
+      "path": "src/agent/runtime/toolPipeline/engine.ts",
+      "fullFileRead": true,
+      "baselineSha256": "566b07bf531fe2a8d3ab768a85d9587c718e0c72d936c005d8651e98e11c07f7",
+      "validatedSha256": "566b07bf531fe2a8d3ab768a85d9587c718e0c72d936c005d8651e98e11c07f7",
+      "status": "reviewed",
+      "lines": 83,
+      "role": "Ordered before/executor/after lifecycle, blocked/cache short circuit metadata, efficiency completion.",
+      "consumers": [
+        "src/agent/runtime/ToolExecutionPipeline.ts"
+      ],
+      "report": "r05-tool-pipeline-review.json",
+      "conclusion": "No new confirmed issue. Null/false/zero results are respected, all after hooks still run on before short circuits, and custom hook exceptions deliberately propagate per existing public tests. Do not globally swallow custom-hook failures."
+    },
+    {
+      "path": "src/agent/runtime/toolPipeline/observations.ts",
+      "fullFileRead": true,
+      "baselineSha256": "f4ad5c34068c8530958b888c323b624738f3cabf81ec6da1d4afc06f19f7b839",
+      "validatedSha256": "f4ad5c34068c8530958b888c323b624738f3cabf81ec6da1d4afc06f19f7b839",
+      "status": "reviewed",
+      "lines": 162,
+      "role": "Capture evidence, record memory observation, update exploration signal and trace; optional progress/bus observers.",
+      "consumers": [
+        "src/agent/runtime/ToolExecutionPipeline.ts"
+      ],
+      "report": "r05-tool-pipeline-review.json",
+      "conclusion": "No new confirmed issue. Uses readToolObservation for failure status priority; evidence capture is separately guarded. Default progress/bus emission stays in Runtime after output formatting. Runtime bare envelope.ok divergence is reported under PCV facts, not a reason to duplicate truth parsing here."
+    },
+    {
+      "path": "src/agent/runtime/toolPipeline/phaseGates.ts",
+      "fullFileRead": true,
+      "baselineSha256": "2ea0db99758e663fffab8d5850aad83db105a25626ebd6230cca500e3c14ddf6",
+      "validatedSha256": "2ea0db99758e663fffab8d5850aad83db105a25626ebd6230cca500e3c14ddf6",
+      "status": "reviewed",
+      "lines": 211,
+      "role": "Restrict evolution decision repair, record repair, analyst VERIFY and producer phase actions.",
+      "consumers": [
+        "src/agent/runtime/ToolExecutionPipeline.ts"
+      ],
+      "report": "r05-tool-pipeline-review.json",
+      "conclusion": "No new confirmed issue. Stage gates run before cache/host; record and VERIFY admit readonly evidence lookups, producer SUMMARIZE blocks all tool actions. Existing behavior-owner tests cover blocked exploration and focused evidence reads."
+    },
+    {
+      "path": "src/agent/runtime/toolPipeline/runtimeBridge.ts",
+      "fullFileRead": true,
+      "baselineSha256": "e1be5b47f00adf60d5f419ba5d70b9b3f8873c6c645d103182c0bbbba3aa8a9c",
+      "validatedSha256": "e1be5b47f00adf60d5f419ba5d70b9b3f8873c6c645d103182c0bbbba3aa8a9c",
+      "status": "reviewed",
+      "lines": 161,
+      "role": "Build one host ToolCallRequest, preserve live shared/resource identities, project envelope result and normalize host failure.",
+      "consumers": [
+        "src/agent/runtime/ToolExecutionPipeline.ts"
+      ],
+      "report": "r05-tool-pipeline-review.json",
+      "conclusion": "No new confirmed issue. Aborted/timeout/blocked envelopes preserve structured partial data and metadata; host rejection produces non-cacheable error. Cancellation is carried to host and checked at Runtime before calls; no competing write cancellation loop is introduced."
+    },
+    {
+      "path": "src/agent/runtime/toolPipeline/submissionLedger.ts",
+      "fullFileRead": true,
+      "baselineSha256": "8d72c72bae6f2f9b5540823954c7faef73c1e874a37b32a0ae83f5563ca1e755",
+      "validatedSha256": "8d72c72bae6f2f9b5540823954c7faef73c1e874a37b32a0ae83f5563ca1e755",
+      "status": "reviewed",
+      "lines": 238,
+      "role": "Record only confirmed persisted knowledge candidate identities, titles/triggers/patterns and producer coverage.",
+      "consumers": [
+        "src/agent/runtime/ToolExecutionPipeline.ts"
+      ],
+      "report": "r05-tool-pipeline-review.json",
+      "conclusion": "No new confirmed issue. Uses isPersistedSubmission success+created+id+lifecycle and rejects blocked or failed receipts. Owns accounting, not validation/write/retry decisions. No cleanup should remove current submit identity or readiness diagnostics."
+    },
+    {
+      "path": "src/agent/strategies/FanOutStrategy.ts",
+      "fullFileRead": true,
+      "baselineSha256": "47c926842377d82157d1d34e154ec547e17b724353b20a20342842a523c02eb5",
+      "validatedSha256": "7f5fff327510b8513e072a43bbeccec00817ddf9a06be4225433399b78d2d285",
+      "status": "fixed",
+      "lines": 230,
+      "role": "按 tier 与并发额度执行 itemStrategy，构造内部消息并聚合结果。",
+      "consumers": [
+        "profiles/presets/index.ts resolveStrategy(fan_out)",
+        "agent/index.ts public export",
+        "AgentRuntime.execute direct public entry"
+      ],
+      "report": "r05-strategies-review.json",
+      "conclusion": "目前 Main 与内置生产 profile 用 Coordinator；FanOut 保留公开 Runtime 调用，不擅自删除/改接新生产流程。"
+    },
+    {
+      "path": "src/agent/strategies/index.ts",
+      "fullFileRead": true,
+      "baselineSha256": "d34eb04aea41d0b87d15d5e5475ee2f992e27a3582d2262dbef4f5fa7e66375d",
+      "validatedSha256": "d34eb04aea41d0b87d15d5e5475ee2f992e27a3582d2262dbef4f5fa7e66375d",
+      "status": "reviewed",
+      "lines": 15,
+      "role": "既有命名与默认策略导出。",
+      "consumers": [
+        "agent/index.ts",
+        "profiles/presets/index.ts",
+        "AgentRuntimeTypes.ts",
+        "AgentRuntimeBuilder.ts"
+      ],
+      "report": "r05-strategies-review.json",
+      "conclusion": "兼容导出不因文件小而删除；Pipeline 在 agent/index 单独导出是现有布局。"
+    },
+    {
+      "path": "src/agent/strategies/pipeline/attempt.ts",
+      "fullFileRead": true,
+      "baselineSha256": "20e3692a08b8c35321cebab94ffea529b325f0a3ea412bbb320f4a9c1301c8fe",
+      "validatedSha256": "20e3692a08b8c35321cebab94ffea529b325f0a3ea412bbb320f4a9c1301c8fe",
+      "status": "reviewed",
+      "lines": 232,
+      "role": "单阶段 attempt 的期限/取消、工具观察、partial truth 与诊断/用量归集。",
+      "consumers": [
+        "PipelineStrategy.#executeStage"
+      ],
+      "report": "r05-strategies-review.json",
+      "conclusion": "原子 attempt 层有真实消费者；成功结果不应再用共享 runtime 全局计数扩大局部 iterations。未证明 stableStringify 风险可达，未改其算法。"
+    },
+    {
+      "path": "src/agent/strategies/pipeline/contracts.ts",
+      "fullFileRead": true,
+      "baselineSha256": "ee031b5c068f093bcea7d813ee58cf505ff8f5df8d069dcf4856e23b8baeffdd",
+      "validatedSha256": "ee031b5c068f093bcea7d813ee58cf505ff8f5df8d069dcf4856e23b8baeffdd",
+      "status": "reviewed",
+      "lines": 29,
+      "role": "Pipeline 可选观测 runtime 与带 partial receipt 的 stage result 内部契约。",
+      "consumers": [
+        "PipelineStrategy",
+        "pipeline/attempt.ts"
+      ],
+      "report": "r05-strategies-review.json",
+      "conclusion": "职责单一，保持历史宿主只实现 reactLoop 的结构兼容。"
+    },
+    {
+      "path": "src/agent/strategies/PipelineStrategy.ts",
+      "fullFileRead": true,
+      "baselineSha256": "f4f8fde4ed2000767d52cac4f124d44a1ba1d62c783341656b08ea66cabd30b9",
+      "validatedSha256": "06bb84ef8790953cf3a5f3fe859696298b152ac521f03ed528d0639452ac8202",
+      "status": "fixed",
+      "lines": 1612,
+      "role": "顺序阶段、质量门、legacy repair/retry、strict role route 与阶段资源投影编排。",
+      "consumers": [
+        "profiles/presets/index.ts",
+        "agent/index.ts public export",
+        "AgentRuntime.execute through selected strategy"
+      ],
+      "report": "r05-strategies-review.json",
+      "conclusion": "保留真实准备/执行/取消/失败/重试链；可在修复后提炼 gate normalization，但不能搬入 Core deterministic 实现。"
+    },
+    {
+      "path": "src/agent/strategies/SingleStrategy.ts",
+      "fullFileRead": true,
+      "baselineSha256": "c55c5333cccafdfe909d3955769a784d760ea72da8bb510c8c71b6c4e1b8a181",
+      "validatedSha256": "c55c5333cccafdfe909d3955769a784d760ea72da8bb510c8c71b6c4e1b8a181",
+      "status": "reviewed",
+      "lines": 20,
+      "role": "默认单轮策略，向 reactLoop 转发 message history/context 和显式 opts。",
+      "consumers": [
+        "profiles/presets/index.ts",
+        "FanOutStrategy",
+        "agent/index.ts"
+      ],
+      "report": "r05-strategies-review.json",
+      "conclusion": "全文重读；与 R01 reviewed hash 一致，不需要增加测试或改写。"
+    },
+    {
+      "path": "src/agent/strategies/Strategy.ts",
+      "fullFileRead": true,
+      "baselineSha256": "5d835931f8bbf115d0a30aee24c37e4d83b066b586e4fad5de047edd983b2ef6",
+      "validatedSha256": "5d835931f8bbf115d0a30aee24c37e4d83b066b586e4fad5de047edd983b2ef6",
+      "status": "reviewed",
+      "lines": 48,
+      "role": "公开策略基类、runtime/result/item contract；策略选择与实际循环之间的最小执行协议。",
+      "consumers": [
+        "SingleStrategy",
+        "FanOutStrategy",
+        "PipelineStrategy",
+        "agent/index.ts",
+        "profiles/presets/types.ts"
+      ],
+      "report": "r05-strategies-review.json",
+      "conclusion": "保留抽象基类与兼容宽结果，不为空壳化实际策略。"
+    }
+  ],
+  "commits": [
+    "9b0d8d23f924069d0c5cdbfc2a6fd33b681b92b1",
+    "c0a70e44dea4813b07d2aef2e6442621068877c1",
+    "b2221132ee5289d9218f5d5f6619f00c17f908dd"
+  ],
+  "changes": [
+    "Runtime：无tracker轮数上限、取消重试等待；退出优先级和重复摘要收口；摘要失败/空/取消仍保留回执，透传identity/maxTokens/temperature，真实有界正文和最新finding不被参数/旧回执挤掉，保留四字段成本。",
+    "输入：逐字完整长行去重；物理重复块仅计一次；Producer调用/回执ID非空、唯一、一一配对，合并只作用于本次新生成摘要。纠正Producer证据工具说明与实际high/max effort元数据。",
+    "PCV：现代ledger evidenceRefs只读解析、独立嵌套快照、派生缺失链接重算；不把调用意图/拒绝当证据成功，逐条完成即记账，取消批次保留完成部分。观察结果不升级生产门。",
+    "Policy/Pipeline：叠加安全规则均执行，g/y正则无跨调用游标；正确识别..notes合法路径；空文本/无原因否决不放行，ok/pass只有一个翻译点；负gate结果与显式继续清理选择分开，最终超时与成功重试分开。",
+    "Coordinator/FanOut：预验证merger，失败消费回调仍抛错并带partialResult，停止新任务并结算已启动项；await后复核停止/取消，按计划索引保留回执；取消tier不报完成。FanOut执行选项与工具观察保留、item诊断独立，避免读取父共享计数；注入共享可变loop对象时明确串行。"
+  ],
+  "cleanup": {
+    "sourceFilesAdded": 0,
+    "sourceFilesDeleted": 0,
+    "publicExportsChanged": false,
+    "testFileMigration": {
+      "from": "test/agent-interface-contract.test.ts",
+      "to": "test/contract-surface.test.ts",
+      "preservedCases": 9,
+      "consumerScan": "rg -n agent-interface-contract.test excluding ignored artifacts: no references",
+      "result": "73 -> 72 test files; 52 additional regression cases, no validation-floor reduction"
+    },
+    "privateConsolidation": [
+      "Removed unreachable #shouldExit legacy fallback; normal initialization always constructs ExitController.",
+      "Empty response and post-tool decisions use existing ExitController methods.",
+      "Removed duplicate inline terminal summary; one forcedSummary handles every exit.",
+      "Coordinator child/aborted/hooks use one receipt owner; removed three superseded private helpers.",
+      "Removed unused PCV evidenceFunctionCallCount/isEvidenceFunctionCall calculation."
+    ]
+  },
+  "validation": {
+    "region": "R05",
+    "baseHead": "2ca6f0a0b177aa94b54f3fd2a7c4c287126a2d43",
+    "validatedCommit": "b2221132ee5289d9218f5d5f6619f00c17f908dd",
+    "commits": [
+      "9b0d8d23f924069d0c5cdbfc2a6fd33b681b92b1",
+      "c0a70e44dea4813b07d2aef2e6442621068877c1",
+      "b2221132ee5289d9218f5d5f6619f00c17f908dd"
+    ],
+    "branch": "main",
+    "command": "npm run check",
+    "exitCode": 0,
+    "testFiles": 72,
+    "passedTests": 1754,
+    "baselineTests": 1702,
+    "netTestIncrease": 52,
+    "lintWarnings": 17,
+    "publicExports": 15,
+    "publicBindings": 451,
+    "strictConsumer": "passed",
+    "node": "22.23.2",
+    "log": "full-check-final.log",
+    "logSha256": "df43047863b58c14a76363e9cf321f4da0f9659118edcc65e2e076f4e9a73def",
+    "inputsMatchCommittedFiles": true,
+    "frozenFileCount": 404,
+    "workingTreeClean": true,
+    "pushed": false,
+    "readOnlyDependencies": {
+      "AlembicCore": "f27749a9e193eb238d5b8e96e54de675b8d2ff5d",
+      "Alembic": "dada6e60360728ac60c3984defdff89e28043ff8"
+    },
+    "initialFailure": {
+      "log": "full-check.log",
+      "reason": "One newly copied test used string concatenation rejected by Biome useTemplate; corrected without threshold changes; original failure retained"
+    },
+    "guard": {
+      "explicitFiles": 14,
+      "errors": 0,
+      "warnings": 30,
+      "kind": "AST size/complexity advisories; not equivalent to repository checks",
+      "workLifecycle": "start failed internal output validation; no finish claim"
+    }
+  },
+  "independentReview": {
+    "inputPolicy": "11/11 same probes passed",
+    "strategies": "9/9 same probes passed",
+    "runtimeEvidence": "12/12 same probes passed",
+    "reports": [
+      "r05-input-policy-cross-review.json",
+      "r05-root-loop-cross-review.json",
+      "r05-final-runtime-cross-review.json",
+      "r05-strategies-cross-review.json"
+    ]
+  },
+  "remainingRisks": [
+    "Guard returned 0 errors and 30 AST length/complexity warnings; no claim of zero architectural debt. Follow-up extraction should use actual ownership boundaries of input preparation, process presentation and strict gates, after R06/R07 context review.",
+    "Core/Main source consumed read-only; no real provider keys or live model calls. Callback errors expose recovery receipts, but no new Main recovery flow was implemented.",
+    "No current valid production input proves the non-JSON duplicateCache key concern; algorithm unchanged. Public unused ExitController compatibility methods and BudgetController legacy summary/config fields remain for R09 consumer review.",
+    "AgentState existing snapshot/custom transition API semantics were not redesigned; public state API changes require R09 consumer/compatibility review."
+  ],
+  "knowledgeWorkflow": {
+    "prime": "degraded stale checkpoint; exact comment-boundary Recipe read",
+    "work": "internal output schema error; no usable workRef; no finish claim",
+    "guard": {
+      "files": 14,
+      "errors": 0,
+      "warnings": 30,
+      "basis": "built-in and AST checks; retrieved Recipe overlap zero"
+    }
+  },
+  "primaryReferences": [
+    {
+      "url": "https://www.anthropic.com/engineering/building-effective-agents",
+      "use": "Simple composable workflows as a design lens; no wholesale framework adoption."
+    },
+    {
+      "url": "https://github.com/nodejs/node/blob/main/doc/api/timers.md",
+      "use": "Abortable timers/promises delay; tests verify actual Node22 behavior."
+    },
+    {
+      "url": "https://tc39.es/ecma262/multipage/text-processing.html#sec-regexpbuiltinexec",
+      "use": "RegExp lastIndex state explained by the standard and proven in repeated-call tests."
+    }
+  ],
+  "next": "R06 context/memory/prompts, then R07 evidence/production/evaluation. This completes R05, not the entire multi-region review."
+}

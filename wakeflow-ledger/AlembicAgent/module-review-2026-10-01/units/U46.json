@@ -1,0 +1,313 @@
+{
+  "unitId": "U46",
+  "moduleSummary": "evaluation 子目录中负责 legacy insight/scan/relations 管线的“门 + 阶段装配”四个文件：qualityGates 计算分析工件的多维评分并把失败路由到 analysis_retry/record_repair/summary_rewrite/degrade；gateEvaluators 把 PipelineStrategy 的 gate.evaluator 签名适配到质量门、深度门、模块覆盖门、进化决策门和提交拒绝率门，并把本轮 graph/行范围投影写入 sharedState 供 submit handler 使用；stageBuilders 组装 scan 四阶段与 relations 两阶段管线；index 是仅被 prompts/index.ts 使用的内部 barrel。核心评分/路由逻辑与现有测试一致（相关 4 个测试文件 108 条全绿），主要问题集中在装配层：relations 探索阶段拿不到其提示强制要求的 knowledge.search 却拿到了 knowledge.submit（宿主 HTTP 关系发现主路径受影响，已用探针确认）；拒绝率门只看最后一次 produce 尝试，重试后会把已落库候选的维度判成 abandoned（探针确认）；scan 管线“候选模式”判据在基础门与深度门之间分裂；另有若干 Core 单源阈值硬编码、死参数、旧别名与注释漂移。",
+  "files": [
+    {
+      "path": "src/agent/evaluation/gateEvaluators.ts",
+      "readCompletely": true,
+      "lines": 413,
+      "responsibility": "PipelineStrategy gate.evaluator 适配层：把 analyze 阶段结果组装成分析工件并依次叠加基础质量门、深度接地门、模块覆盖门，同时把本轮 graphEvidence/接地行范围投影写入 sharedState、挂 PCV 节点证据；另提供进化决策门（按真实工具回执统计每个 Recipe 的 evolved/deprecated/skipped）、按阶段名读取进化门产物、以及 produce 提交拒绝率门。不拥有评分阈值（在 qualityGates）、不拥有回执解析（在 utils/toolOutcomes）、不执行重试（PipelineStrategy 负责）。",
+      "interface": [
+        {
+          "name": "applyModuleCoverageGate",
+          "kind": "function",
+          "contract": "(gate:T, artifact, strategyContext={}, {minModuleFiles=8,minGroundedOwnedFiles=3}) => T。仅在 gate.pass 时介入；strategyContext.moduleContext.ownedFiles ≥8 且其中被 groundedFiles(缺省回退 referencedFiles) 宽容路径匹配到的 <3 时返回 {pass:false, action:'analysis_retry', reason 点名最多 5 个未读文件}；否则原样返回。纯函数不抛错。"
+        },
+        {
+          "name": "insightGateEvaluator",
+          "kind": "function",
+          "contract": "(source, phaseResults, strategyContext={}) => {action, reason, artifact}。先把 sharedState._analystGraphEvidence/_analystGroundedRanges 清空；source.reply 为空直接返回 {action:'degrade', artifact:null}；否则有 activeContext 走 buildAnalysisArtifact(可带 projectRoot 做磁盘锚点补齐)，无则走 buildAnalysisReport(v1)，再 analysisQualityGate→applyDepthRetryGate(needsCandidates)→applyModuleCoverageGate，写 sharedState 投影与 artifact.pcvNodeEvidence/metadata，打印 [QualityGate] 日志。同步执行，不消费 abortSignal；下游构建抛错会冒泡成 pipeline gate 失败。"
+        },
+        {
+          "name": "EvolutionGateArtifact",
+          "kind": "interface",
+          "contract": "{processed,totalRecipes,pendingIds,evolved,deprecated,skipped}；约定 evolved+deprecated+skipped===processed。"
+        },
+        {
+          "name": "EVOLUTION_GATE_STAGE",
+          "kind": "const",
+          "contract": "'evolution_gate'：进化门阶段名，evolutionPreset 与 AgentStageFactoryRegistry 按名取阶段、readEvolutionGateArtifact 按名取产物。"
+        },
+        {
+          "name": "evolutionGateEvaluator",
+          "kind": "function",
+          "contract": "(source{toolCalls}, _phaseResults, strategyContext{existingRecipes?|decayedRecipes?}) => {action:'retry'|'pass', reason?, artifact:EvolutionGateArtifact}。用 collectEvolutionDecisions 只认成功回执、只认清单内 id；有未决策 Recipe 时 retry。依赖门配置 useCumulativeToolCalls 才能覆盖补写轮。existingRecipes 非数组时会抛 TypeError（未归一化）。"
+        },
+        {
+          "name": "readEvolutionGateArtifact",
+          "kind": "function",
+          "contract": "(phaseResults) => EvolutionGateArtifact|null。读 phaseResults['evolution_gate'].artifact，五个计数必须是有限非负数，否则 null；pendingIds 过滤非字符串。"
+        },
+        {
+          "name": "producerRejectionGateEvaluator",
+          "kind": "function",
+          "contract": "(source{toolCalls}, _phaseResults, ctx{submitToolNames?=['knowledge']}) => {action:'retry'|'pass', reason}。统计 submit 调用中未形成 created+pending/staging 回执的数量，rejected>success 且 rejected≥2 时 retry。只看传入的 source（即最后一次 produce 尝试）。"
+        }
+      ],
+      "consumers": [
+        "src/agent/profiles/presets/insightPreset.ts（quality_gate/rejection_gate 的 evaluator，analyze promptBuilder 用 readEvolutionGateArtifact 注入进化结果）",
+        "src/agent/profiles/presets/evolutionPreset.ts（evolution_gate 阶段名与 evaluator）",
+        "src/agent/profiles/AgentStageFactoryRegistry.ts（按 EVOLUTION_GATE_STAGE 取进化门阶段）",
+        "src/agent/evaluation/stageBuilders.ts（scan 管线 quality_gate/rejection_gate）",
+        "src/agent/prompts/index.ts（公开 ./prompts 子路径再导出 insightGateEvaluator/evolutionGateEvaluator/producerRejectionGateEvaluator）",
+        "src/tools/runtime/handlers/knowledge/authoring.ts、sources.ts（读取本门写入的 sharedState._analystGraphEvidence/_analystGroundedRanges）",
+        "宿主 ../Alembic/lib：无直接 import；lib/recipe-pipeline/generate/execution/DimensionRuntimeBuilder.ts 只为本门注入 projectRoot/existingRecipes/needsCandidates"
+      ],
+      "dependencies": [
+        "@alembic/core/logging",
+        "#shared/observers.js（observeSafely）",
+        "../utils/toolOutcomes.js（collectEvolutionDecisions/hasPersistedCandidate/isKnowledgeSubmit/readToolObservation）",
+        "../runtime/PcvNodeEvidenceRecorder.js（buildPcvQualityGateEvidence）",
+        "./analysisArtifact.js",
+        "./qualityGates.js"
+      ],
+      "failureHandling": "insightGateEvaluator 对空 reply 返回 degrade（无日志、无 PCV 证据），其余错误（artifact 构建、PCV 构建）不捕获，冒泡由 PipelineStrategy 包成 gate 失败；日志经 observeSafely 防止 logger 故障影响判定。进化门与拒绝率门是纯计算，不抛错（existingRecipes 非数组例外）。无取消处理（同步执行）。",
+      "testCoverage": "test/analysis-quality-gates.test.ts（insightGateEvaluator 每轮清空 sharedState 投影、applyModuleCoverageGate 不以提及路径代替接地）；test/module-context-assembler.test.ts（覆盖门小模块不触发/点名未读/宽容匹配/失败门不叠加）；test/agent-surface-floor.test.ts 与 test/generate-evolution-handoff.test.ts（进化门回执口径、去重、旧 decayedRecipes 别名、分析提示按名取产物；拒绝率门忽略非 submit 查询）。缺口：producerRejectionGateEvaluator 在 produce 重试后的二次判定、readEvolutionGateArtifact 畸形输入、insightGateEvaluator 空 reply 的 PCV/日志、existingRecipes 非数组。",
+      "layerFit": "放在 agent/evaluation 合理（agent 层，依赖 agent/runtime 与 utils）。但它同时承担了向 tools 层 submit handler 的 sharedState 侧信道写入（_analystGraphEvidence/_analystGroundedRanges），这是隐式跨层契约，只靠注释维系。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/evaluation/index.ts",
+      "readCompletely": true,
+      "lines": 11,
+      "responsibility": "evaluation 目录的内部 barrel，export * 七个模块；注释声明不作为包出口。只承担聚合，不拥有逻辑。",
+      "interface": [
+        {
+          "name": "export * from analysisArtifact/DurableSemanticReviewRuntime/gateEvaluators/IndependentValueReviewer/InvestigatedEmptyReviewer/qualityGates/stageBuilders",
+          "kind": "re-export",
+          "contract": "无运行时逻辑；不包含 MiningJudge/StrictProductionFixtureEvaluation。"
+        }
+      ],
+      "consumers": [
+        "src/agent/prompts/index.ts（按名再导出 10 个符号到公开 ./prompts 子路径）"
+      ],
+      "dependencies": [
+        "同目录 7 个模块"
+      ],
+      "failureHandling": "不适用。",
+      "testCoverage": "间接：test/contract-surface.test.ts 断言 prompts 子路径上的 buildScanPipelineStages/buildRelationsPipelineStages 等存在。",
+      "layerFit": "合适，但只有一个消费者且只取 10 个名字，export * 把 DurableSemanticReviewRuntime 等整面拉进来，属于可选的薄间接层。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/agent/evaluation/qualityGates.ts",
+      "readCompletely": true,
+      "lines": 397,
+      "responsibility": "分析质量的确定性评分（depth/breadth/evidence/coherence 四维加权）与门控路由：区分记录缺失(record_repair)、写作短板(summary_rewrite)、证据缺口(analysis_retry)与彻底失败(degrade)；导出路由常量供 prompts/insightGate 共享；深度接地门复用 Core reviewRecipeDepth。不拥有工件构建（analysisArtifact）与重试执行（PipelineStrategy）。",
+      "interface": [
+        { "name": "DEPTH_GAP_REASON", "kind": "const", "contract": "深度缺口 reason 前缀；buildRetryPrompt 用 startsWith 路由。" },
+        { "name": "REQUIRED_MEMORY_FINDING_SUGGESTION / INSUFFICIENT_MEMORY_FINDINGS_SUGGESTION", "kind": "const", "contract": "suggestion 文本即路由键，buildQualityScores 产出、applyGateThresholds 判定、buildRetryPrompt 映射提示。" },
+        { "name": "NormalizedFinding / QualityScores / QualityReport / GateOptions / GateResult / GateableReport", "kind": "type", "contract": "评分与门控的数据形状；GateResult.action ∈ analysis_retry|record_repair|summary_rewrite|retry|degrade。" },
+        { "name": "buildQualityScores", "kind": "function", "contract": "(analysisText, findings, evidence, {memoryFindingCount?, derivedFindingCount?}) => {scores,totalScore,suggestions}。纯函数；derivedFindingCount 被接收但未使用。" },
+        { "name": "getArtifactMemoryFindingCount", "kind": "function", "contract": "(artifact) => 非负整数，读 metadata.memoryFindingCount，非法取 0。" },
+        { "name": "analysisQualityGate", "kind": "function", "contract": "(report, {outputType?, memoryFindingCount?}) => GateResult。有 qualityReport.scores 走阈值（候选 60/分析 45，低于阈值-20 判 degrade），否则走 v1 四规则。" },
+        { "name": "applyDepthRetryGate", "kind": "function", "contract": "(baseGate, artifact, needsCandidates) => GateResult。仅 needsCandidates 且 baseGate.pass 时审查；会就地改写 artifact.metadata（depthGroundedDims 等）；尝试过深度但接地单元 <2 时按 findings 数分流 summary_rewrite/analysis_retry。" }
+      ],
+      "consumers": [
+        "src/agent/evaluation/gateEvaluators.ts（analysisQualityGate/applyDepthRetryGate/QualityReport）",
+        "src/agent/evaluation/analysisArtifact.ts（buildQualityScores/NormalizedFinding）",
+        "src/agent/prompts/insightGate.ts（路由常量与 getArtifactMemoryFindingCount）",
+        "src/agent/prompts/index.ts（公开再导出 analysisQualityGate/applyDepthRetryGate）",
+        "宿主 ../Alembic/lib、bin：无直接使用"
+      ],
+      "dependencies": [
+        "@alembic/core/knowledge（DEPTH_DIMENSIONS/DIMENSION_COMPLETION_FLOOR/reviewRecipeDepth）",
+        "../evidence/EvidenceCollector.js（类型）"
+      ],
+      "failureHandling": "全部为纯计算，不抛错、无 IO；非法 memoryFindingCount 归零。degrade/retry 的日志由调用方 insightGateEvaluator 与 PipelineStrategy 负责。",
+      "testCoverage": "test/analysis-quality-gates.test.ts 覆盖 coherence 短板分流、V1 写作类分流、深度门（非候选放行/失败门放行/未尝试放行/接地不足/防编造/≥2 维放行/findings 分流）、接地与提及分离。缺口：buildQualityScores 的派生 findings 计分、INSUFFICIENT 阈值与 Core floor 同步、degrade 分支边界。",
+      "layerFit": "合适：纯确定性评分在 agent/evaluation，阈值部分取自 Core 单源。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/evaluation/stageBuilders.ts",
+      "readCompletely": true,
+      "lines": 391,
+      "responsibility": "为 scanPipeline 组装 analyze→quality_gate→produce→rejection_gate 阶段（含 artifact-aware 的 produce 提示构建与源码回退），为 relationsPipeline 组装 explore→synthesize 两阶段及其提示文本。拥有阶段名、预算、能力选择与提示文本；不拥有门判定与执行。",
+      "interface": [
+        { "name": "buildScanPipelineStages", "kind": "function", "contract": "({task:'extract'|'summarize', producePrompt, analyzeCaps, produceCaps, files?, analyzeMaxIter=24}) => Record<string,unknown>[]。默认参数 {} as ScanPipelineOpts 会产出缺 rejection_gate、systemPrompt undefined 的残缺管线（无校验）。" },
+        { "name": "buildRelationsPipelineStages", "kind": "function", "contract": "({exploreCaps=['knowledge_production','code_analysis'], exploreMaxIter=20}={}) => [explore, synthesize]。explore 提示要求 knowledge.search 取 UUID；synthesize 无工具、把 explore.reply 转成 JSON。" }
+      ],
+      "consumers": [
+        "src/agent/profiles/AgentStageFactoryRegistry.ts（scanPipeline/relationsPipeline 工厂）",
+        "src/agent/prompts/index.ts（公开再导出两个 builder）",
+        "生产调用链：../Alembic/lib/cli/AiScanService.ts、lib/service/module/ModuleService.ts、lib/http/routes/extract.ts、lib/http/routes/ai.ts → runScanAgentTask → scan-extract/scan-summarize profile → scanPipeline；../Alembic/lib/http/routes/recipes.ts → runRelationDiscovery → relation-discovery profile → relationsPipeline（结果被宿主模糊匹配后写入知识图谱）"
+      ],
+      "dependencies": [
+        "../prompts/insightAnalyst.js、insightGate.js、insightProducer.js、producerFindings.js、producerRetry.js",
+        "./gateEvaluators.js"
+      ],
+      "failureHandling": "纯装配，无运行期错误处理；produce 提示在无 artifact 时降级到 analyze.reply 或源码截断，降级无日志（构建器在提示阶段运行）。",
+      "testCoverage": "test/analysis-quality-gates.test.ts 仅覆盖 scan produce 的 retryPromptBuilder 使用真实回执；test/contract-surface.test.ts 仅断言导出存在。缺口：relations 两阶段的能力/工具动作与提示一致性完全无测试；scan quality_gate 上下文（needsCandidates 缺失）无测试。",
+      "layerFit": "放错目录：它是阶段工厂与提示文本（属于 profiles 的 stage factory 或 prompts），并不做“评估”；放在 evaluation 下让 evaluation 反向依赖 5 个 prompts 模块。",
+      "verdict": "needs-fix"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U46-F1",
+      "file": "src/agent/evaluation/stageBuilders.ts",
+      "line": 360,
+      "severity": "high",
+      "category": "correctness",
+      "title": "relations 探索阶段拿不到提示强制要求的 knowledge.search，却被授予 knowledge.submit 写权限",
+      "evidence": "stageBuilders.ts:360 `exploreCaps = ['knowledge_production', 'code_analysis'],`；:301 提示第 1 步 `使用 knowledge({ action: \"search\" }) 查询知识库中的条目分类`，:320 `knowledge({ action: \"search\" }) 返回的每条结果都有 id 字段...你必须记录每条知识条目的 id`。而 src/tools/runtime/toolsets/GenerateProduce.ts 的 allowedTools 为 `knowledge: ['submit'], memory: ['recall'], evidence: ['get','search'], meta: ['review']`，GenerateAnalyze 不含 knowledge。探针输出确认两者并集中 knowledge 只有 ['submit']；AgentRuntime.#collectToolContract 按能力并集生成阶段 allowedTools，ToolRouter 对不在集合内的动作返回 `Permission denied: Action \"knowledge.search\" not allowed in the current stage`。",
+      "failureScenario": "宿主 ../Alembic/lib/http/routes/recipes.ts:154 调 runRelationDiscovery → relation-discovery profile → relationsPipeline。explore 阶段每次 knowledge.search 都被拒，模型拿不到任何知识条目的 id/标题，只能凭代码臆造“FromTitle → ToTitle”；synthesize 据此输出 relations，宿主再用 token Jaccard 相似度把臆造标题模糊匹配到真实 Recipe 并写入知识图谱，产生错误边或全部落空；同时该“只读发现”阶段可调用 knowledge.submit 新建候选，越过了关系发现的写边界。",
+      "suggestedFix": "在 Agent 内为 explore 阶段提供专用能力（例如新增 relation_exploration toolset：knowledge:['search','detail'] + code:['read','search'] + memory:['recall']，不含 submit/terminal），或给 explore 阶段设置 additionalTools 并收窄能力；同时确认宿主为 knowledge.search 接线（工具可用性）。补测试：断言 explore 阶段解析后的 allowedTools 含 knowledge.search 且不含 knowledge.submit。不改公开导出名；会改变宿主可见行为（关系发现开始能检索并引用真实 id，且不再可能写候选）。",
+      "confidence": "high",
+      "scope": "cross-layer"
+    },
+    {
+      "id": "U46-F2",
+      "file": "src/agent/evaluation/gateEvaluators.ts",
+      "line": 392,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "拒绝率门只看最后一次 produce 尝试，重试后把已落库候选的维度判为 abandoned",
+      "evidence": "gateEvaluators.ts:402-411 `const submitCalls = (source.toolCalls || []).filter(...)` / `if (rejected > success && rejected >= 2) { return { action: 'retry', ... } }`。PipelineStrategy.#executeStage 用 `phaseResults[stage.name] = stageResult` 覆盖 produce 结果，rejection_gate 未配置 useCumulativeToolCalls，二次判定只看到重试轮；重试耗尽后 PipelineStrategy 记 `action: 'retry_exhausted'` 并让 `_pipelineOutcome.outcome='abandoned'`。探针（首轮 3 created + 4 rejected，重试轮 2 rejected）输出 `{\"outcome\":\"abandoned\",\"stage\":\"rejection_gate\",\"action\":\"retry_exhausted\",\"reason\":\"2 rejections vs 0 successes\"}`，同时累计已落库 3 条。",
+      "failureScenario": "生成维度/scan 首轮 produce 已持久化若干候选但拒绝更多，触发一次 retry；重试轮（maxIterations 5）再被拒 2 次即判重试耗尽。结果：已落库候选的维度被报为 abandoned，AgentRunCoordinator.collectAbandonedUnits 把它列入 abandonedModules，FanOutStrategy 把该 item 标为 status:'failed'，评估 harness 的 abandonment rate 被高估，与“已有候选入库”的事实矛盾。",
+      "suggestedFix": "在评估器里区分“需要再试”和“事后质量信号”：当 phaseResults 显示 produce 已是重试轮（`_was_retry_produce` 或 `_retries_rejection_gate`≥1）时，按首轮+重试轮的 submit 回执合计判断（只取 produce 阶段回执，不能用 useCumulativeToolCalls，否则会混入 evolve 阶段的 supersedes 提交），若累计有持久化候选则返回 pass 并在 reason 里记录拒绝计数，或返回专门的非放弃 action。属于宿主可见的 outcome 语义变化，不改导出名；需同步 PipelineStrategy 对该 action 的处理与测试。",
+      "confidence": "high",
+      "scope": "cross-layer"
+    },
+    {
+      "id": "U46-F3",
+      "file": "src/agent/evaluation/gateEvaluators.ts",
+      "line": 144,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "“候选生成模式”判据分裂：基础门看 outputType，深度门只看 needsCandidates，scan 管线候选跳过深度接地门",
+      "evidence": "gateEvaluators.ts:144-150 `analysisQualityGate(artifact, { outputType: needsCandidates ? 'candidate' : outputType || 'analysis' })` 与 `applyDepthRetryGate(..., Boolean(needsCandidates))`；qualityGates.ts:222 基础门以 `options.outputType === 'dual' || 'candidate'` 判候选。SystemRunContextFactory.createSystemContext 为 scan 设置 `outputType: 'candidate'` 但不设 needsCandidates；stageBuilders.ts:73-80 注释称与冷启动“完全对齐”并只要求 activeContext/outputType/dimId。",
+      "failureScenario": "scan-extract/scan-summarize（宿主 CLI/HTTP/ModuleService 主路径）中，基础门按候选档 60 分和 note_finding 要求判定，但 applyDepthRetryGate 因 needsCandidates=false 直接放行：深度分节全部挂在未读文件上的分析也会进入 produce，scan 候选不受生成管线同样的深度接地约束；outputType='dual' 的调用方同样只得到一半的候选门。",
+      "suggestedFix": "在 insightGateEvaluator 内派生单一 `isCandidateOutput = needsCandidates === true || outputType === 'candidate' || outputType === 'dual'`，同时传给两个门；或在 stageBuilders 的 quality_gate 包一层显式注入 needsCandidates。会改变 scan 的宿主可见行为（可能多一次 analysis_retry/summary_rewrite），若 scan 不做深度门是有意设计，则改为在 stageBuilders 注释与测试中显式记录该差异。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U46-F4",
+      "file": "src/agent/evaluation/qualityGates.ts",
+      "line": 98,
+      "severity": "low",
+      "category": "correctness",
+      "title": "buildQualityScores 接收 derivedFindingCount 却不用，文本派生的 findings 按真实 note_finding 计满分",
+      "evidence": "qualityGates.ts:98 `options: { memoryFindingCount?: number; derivedFindingCount?: number } = {}`，函数体只读 memoryFindingCount；:119-123 `if (findingCount > 0) { scores.evidenceScore = Math.min(100, (evidencedFindings / findingCount) * 60 + findingCount * 10) }`，:124-135 的 “LLM didn't call note_finding … cap 40” 分支在派生 findings 存在时不可达。analysisArtifact.ts:378-383 在无 memory findings 时用 deriveFindingsFromAnalysisText（证据来自 referencedFiles，即“提及”而非“接地”）填充 findings 并单独传入 derivedFindingCount。",
+      "failureScenario": "Analyst 未调用 note_finding、只在正文小节里提及若干文件（未读）时，派生出 3–5 条“有证据”的 findings，evidenceScore 达 90–100、coherence +20；候选档虽仍被 REQUIRED_MEMORY_FINDING 拦下，但 coherence 被抬高会把 analysisAdequateForRecordRepair 从 false 翻成 true，路由到不允许探索的 record_repair 而不是 analysis_retry；分析档（45 分）会直接放行。",
+      "suggestedFix": "在 buildQualityScores 中用 derivedFindingCount 区分：派生 findings 只按 else 分支的 40 分上限计 evidence，coherence 的 findings 加分只计 memory findings；或删掉该选项与调用方传参以免误导。属内部评分变化，不改公开导出签名（analysisQualityGate/applyDepthRetryGate 行为可能轻微变化）。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U46-F5",
+      "file": "src/agent/evaluation/qualityGates.ts",
+      "line": 168,
+      "severity": "low",
+      "category": "duplication",
+      "title": "note_finding 数量阈值与 V1 门阈值硬编码，绕开 Core DIMENSION_COMPLETION_FLOOR 单源",
+      "evidence": "qualityGates.ts:53 `'At least 3 note_finding calls are required'`、:168 `} else if (memoryFindingCount < 3) {`、:279-280 `const minChars = needsCandidates ? 400 : 200; const minFileRefs = needsCandidates ? 3 : 2;`；同文件 :217 却写 `SUMMARY_REWRITE_MIN_FINDINGS = DIMENSION_COMPLETION_FLOOR.minKeyFindings`，PipelineStrategy 的 record_repair 底线也取 `DIMENSION_COMPLETION_FLOOR.minKeyFindings`；Core dimensionCompletion.ts 注明“改任一数字即是显式产品决策，两宿主同步”，minAnalysisChars=500。",
+      "failureScenario": "Core 把 minKeyFindings 调到 5 时：record_repair 要求补到 5 条、summary_rewrite 需 ≥5 条，但 buildQualityScores 只在 <3 时产出 INSUFFICIENT 建议，3–4 条 findings 的工件直接通过质量门，进入 produce 后再被宿主完成门判不足，三处口径静默分裂；V1 候选档 400 字也与 Core 候选档 500 字不一致。",
+      "suggestedFix": "把 3 替换为 DIMENSION_COMPLETION_FLOOR.minKeyFindings 并由此生成 INSUFFICIENT 文案（注意 insightGate.buildRetryPrompt 以 suggestion 文本作键，需同步），V1 候选档引用 minAnalysisChars/minFileRefs 或注释保留理由。当前数值相同，不改变现有行为与公开面。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U46-F6",
+      "file": "src/agent/evaluation/gateEvaluators.ts",
+      "line": 282,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "进化门保留无人写入的 decayedRecipes 别名，且 existingRecipes 未归一化",
+      "evidence": "gateEvaluators.ts:272 `兼容旧字段: 优先读 existingRecipes，回退 decayedRecipes。`、:282-286 `(strategyContext.existingRecipes ?? strategyContext.decayedRecipes ?? []).length` / `.map((r) => r.id)`。rg 在 AlembicAgent/src、Alembic/lib、Alembic/bin、AlembicCore/src 中找不到任何 decayedRecipes 写入方（宿主写 existingRecipes，EvolutionAgentRun 写 existingRecipes）；test/agent-surface-floor.test.ts:466-475 反而钉住了该别名。",
+      "failureScenario": "别名本身无运行时影响，但与 001241e“删除无人写入的别名读取”的口径相反，会让后续调用方误以为 decayedRecipes 是受支持输入；另外宿主若传入非数组（如对象或字符串）existingRecipes，`.map` 抛 TypeError，gate 评估失败冒泡成整条管线失败，而非可定位的配置错误。",
+      "suggestedFix": "依赖待定决定③（单宿主假设与旧宿主兼容分支）：若确认只有当前宿主，删除 decayedRecipes 回退与对应测试；无论如何对 existingRecipes 做 Array.isArray + id 为非空字符串的归一化，非法输入记诊断后按空清单处理或抛出带字段名的 Error。不改导出名。",
+      "confidence": "high",
+      "scope": "cross-repo"
+    },
+    {
+      "id": "U46-F7",
+      "file": "src/agent/evaluation/gateEvaluators.ts",
+      "line": 401,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "submitToolNames 选项对非 knowledge 工具语义失效，且 scan 侧配置恒为默认值",
+      "evidence": "gateEvaluators.ts:401-406 `const names = _strategyContext.submitToolNames ?? ['knowledge']; ... return names.includes(tool) && (tool !== 'knowledge' || isKnowledgeSubmit(call)); ... const success = submitCalls.filter(hasPersistedCandidate).length;`——hasPersistedCandidate 只认 `status === 'created'` + lifecycle pending/staging 的 knowledge 回执形状。stageBuilders.ts:137-139 `const isToolDriven = task === 'extract' || task === 'summarize'; ... const submitToolNames = isToolDriven ? ['knowledge'] : [];` 由于 task 类型只有这两值，恒为 ['knowledge']。参数名 `_strategyContext` 的下划线前缀也暗示未使用。",
+      "failureScenario": "下一个调用方把 submitToolNames 设为其他提交工具（如旧 submit_knowledge 名）时，所有该工具调用都被计为 rejected，第 2 次调用起就触发 retry；当前调用方未触发。",
+      "suggestedFix": "删除 submitToolNames 选项与 stageBuilders 中恒真的 isToolDriven 分支，直接以 isKnowledgeSubmit 计数（与 buildProducerRetryPrompt 口径一致）；或保留选项但要求调用方同时提供“持久化判定”函数。函数在公开 ./prompts 面上，签名变化需按决定②（公开面收窄）处理；仅删除 stageBuilders 内部分支不影响公开面。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U46-F8",
+      "file": "src/agent/evaluation/stageBuilders.ts",
+      "line": 98,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "buildScanPipelineStages 用 `{} as ScanPipelineOpts` 伪造默认参数，无参调用产出残缺管线",
+      "evidence": "stageBuilders.ts:90-98 `export function buildScanPipelineStages({ task, producePrompt, ... analyzeMaxIter = 24 }: ScanPipelineOpts = {} as ScanPipelineOpts)`；:137 isToolDriven 依赖 task。探针 `buildScanPipelineStages()` 输出阶段为 ['analyze','quality_gate','produce']、produce.systemPrompt 为 undefined，没有 rejection_gate 也没有 retryBudget。",
+      "failureScenario": "该函数经公开 ./prompts 子路径导出，外部或测试无参调用时不会报错，而是得到没有拒绝率门、没有系统提示的 produce 阶段，运行时才以低质量输出暴露。",
+      "suggestedFix": "去掉默认参数（让类型系统强制必填），或在入口校验 task ∈ {extract,summarize} 与 producePrompt 非空并抛 Error。导出签名的可选性变化属于 public-api（决定②），内部唯一调用方 AgentStageFactoryRegistry 已传全参不受影响。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U46-F9",
+      "file": "src/agent/evaluation/gateEvaluators.ts",
+      "line": 125,
+      "severity": "low",
+      "category": "observability",
+      "title": "空 reply 的 degrade 分支既不打 [QualityGate] 日志也不产 PCV 质量门证据",
+      "evidence": "gateEvaluators.ts:125-127 `if (!(source as AnalystResult | null | undefined)?.reply) { return { action: 'degrade', reason: 'No analysis output', artifact: null }; }`——提前返回，跳过 :180-194 的 buildPcvQualityGateEvidence 与 :196-222 的日志；而 PcvNodeEvidenceRecorder.updateQualityGateRepairState 明确为 action==='degrade' 设置 repair.status='rejected'，说明 degrade 本应有 PCV 证据。",
+      "failureScenario": "analyze 阶段出错/截断导致 reply 为空时，维度直接降级为 0 候选；PCV 节点链在 quality_gate 处缺节点，日志里没有该维度的 [QualityGate] 行，只能从 PipelineStrategy 的 recordGateFailure 推断，定位“为什么这个维度没有分析”需要翻多处。",
+      "suggestedFix": "在该分支用 observeSafely 打印 `[QualityGate] dim=... action=degrade reason=\"No analysis output\" toolCalls=N`，并调用 buildPcvQualityGateEvidence 生成最小证据（artifact 可为 {analysisText:'', findings:[]}）后随 degrade 一起返回（artifact 仍可为 null，证据放 metadata 或 reason 旁）。仅增加诊断，不改公开面与判定结果。",
+      "confidence": "medium",
+      "scope": "local"
+    },
+    {
+      "id": "U46-F10",
+      "file": "src/agent/evaluation/stageBuilders.ts",
+      "line": 111,
+      "severity": "low",
+      "category": "duplication",
+      "title": "scan analyze 的 retryPromptBuilder 与 insightPreset 的同名构建器逐字重复",
+      "evidence": "stageBuilders.ts:111-119 `const prevAnalysis = prev.analyze?.reply || ''; const retryHint = buildRetryPrompt(retryCtx.reason ?? ''); return `${prevAnalysis}\\n\\n⚠️ 上述分析未通过质量检查: ${retryCtx.reason}\\n\\n${retryHint}`;` 与 src/agent/profiles/presets/insightPreset.ts:84-92 内容一致（仅类型断言不同）。",
+      "failureScenario": "修复 analyze 重试提示（例如模块覆盖门的 reason 需要映射成 code({ action: \"read\" }) 指引，当前 buildRetryPrompt 对 'Module coverage too thin' 只能落到通用提示）时只改一处，scan 与生成管线的重试提示会悄悄分叉。",
+      "suggestedFix": "把该构建器提到 prompts/insightGate.ts（如 buildAnalystRetryStagePrompt）供两处复用。内部重构，不改公开面。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U46-F11",
+      "file": "src/agent/evaluation/gateEvaluators.ts",
+      "line": 42,
+      "severity": "low",
+      "category": "doc-drift",
+      "title": "insightGateEvaluator 的 JSDoc 被孤立在 applyModuleCoverageGate 之上，另有失真注释与过时类型断言",
+      "evidence": "gateEvaluators.ts:42-52 `面向 PipelineStrategy gate.evaluator 的包装函数 ... @returns }` 紧接 :53-60 applyModuleCoverageGate 的 JSDoc，导致 insightGateEvaluator(:111) 无文档、applyModuleCoverageGate 带两段注释；:389-390 等多处 `@returns }` 残缺。stageBuilders.ts:126 `buildSystemContext 通过 trace 设置 activeContext`，实际 SystemRunContextFactory.createSystemContext 直接创建 activeContext。qualityGates.ts:361-364 `(depthReview as { groundedSignalCount?: number })` 的防御性断言已过时——Core DepthReviewResult.groundedSignalCount 是必填 number。",
+      "failureScenario": "IDE/声明文件中 insightGateEvaluator 没有说明，applyModuleCoverageGate 显示错误的“包装函数”描述；维护者按 stageBuilders 注释排查 activeContext 缺失时会去找不存在的 trace 别名路径。",
+      "suggestedFix": "把 :42-52 移到 :111 之前并补全 @returns；删除各处残缺 `@returns }`；更正 stageBuilders.ts:123-126 注释为“SystemRunContextFactory 直接注入 activeContext，缺失时 PipelineStrategy 以 trace 兜底并告警”；qualityGates.ts:361-364 直接读 depthReview.groundedSignalCount。仅注释/类型，不改行为。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U46-F12",
+      "file": "src/agent/evaluation/stageBuilders.ts",
+      "line": 359,
+      "severity": "low",
+      "category": "test-gap",
+      "title": "relations 管线与拒绝率门二次判定、readEvolutionGateArtifact 畸形输入均无测试",
+      "evidence": "rg test/ 中 buildRelationsPipelineStages 只在 test/contract-surface.test.ts:175 断言 `typeof ... toBe('function')`；relation-discovery/relationsPipeline 无任何行为测试；producerRejectionGateEvaluator 仅 test/agent-surface-floor.test.ts:123 一条单次判定用例；readEvolutionGateArtifact 无直接用例（仅经 generate-evolution-handoff 正常路径间接覆盖）。",
+      "failureScenario": "U46-F1（探索阶段工具动作与提示不一致）与 U46-F2（重试后误判 abandoned）都能在现有测试全绿时存在并进入生产，且回归时也不会被发现。",
+      "suggestedFix": "新增：①relationsPipeline 经 AgentRuntime 能力解析后 explore 阶段 allowedTools 含 knowledge.search、不含 knowledge.submit；②PipelineStrategy + producerRejectionGateEvaluator 的“首轮有持久化、重试轮被拒”场景断言 outcome；③readEvolutionGateArtifact 对缺字段/负数/数组产物返回 null。只加测试，不改公开面。",
+      "confidence": "high",
+      "scope": "module"
+    }
+  ],
+  "crossFileNotes": [
+    "stageBuilders.ts 本质是阶段工厂+提示文本（scan produce 提示、relations 两段提示），却放在 evaluation/ 下，使 evaluation 反向依赖 5 个 prompts 模块；建议随 AgentStageFactoryRegistry 一并归到 profiles/stages 或 prompts，evaluation 只留评分与门判定。",
+    "insightGateEvaluator 通过 sharedState._analystGraphEvidence/_analystGroundedRanges 向 tools 层 knowledge submit handler（authoring.ts:201、sources.ts:83）传数据，是没有类型契约的跨层侧信道；建议在 tools/kernel 或 shared 中声明这两个键的类型与所有权（已有 b600d9b 隐式键登记，可纳入登记表核对）。",
+    "scan 管线与 insightPreset 是两套平行的 analyze/quality_gate/produce/rejection_gate 装配：analyze 重试构建器重复（U46-F10）、候选模式判据不同（U46-F3）、produce 提示一个走 buildScanProducerPrompt 一个走 buildProducerPromptV2；与待定决定④（旧 insight 链与 strict 链收敛/阶段策略对象）相关，收敛时应把这两套也统一到一个阶段策略对象。",
+    "buildScanProducerPrompt（stageBuilders.ts:266-268）与 insightProducer.buildProducerPromptV2（insightProducer.ts:348-349）都把 artifact.referencedFiles（含仅被提及、未真实读取的文件）作为“分析中引用的关键文件”喂给 Producer，而 analysisArtifact 已区分 groundedFiles；Producer 引用未接地文件会在 submit 证据校验处被拒，进而推高 U46-F2 的拒绝率门触发概率。建议两处改用 groundedFiles（属 prompts 单元）。",
+    "模块覆盖门/深度门在基础门已 pass 的分析上追加 analysis_retry，重试耗尽后 PipelineStrategy 走 retry_exhausted 并 break，已合格的分析整体不进 produce；这是 P1-B-4 注释中记录的有意设计，但与 U46-F2 同属“软质量信号被当作放弃”的语义，建议在 PipelineStrategy 单元统一评估 retry_exhausted 是否应区分“基础门未过”和“增强门未过”。",
+    "evolution preset 的 evolution_gate maxRetries=8 且未设 skipOnFail=false：进化补写 8 次仍有未决 Recipe 时，组合生成管线会在进化门 break，整个维度的 analyze/produce 不执行；属 evolutionPreset/AgentStageFactoryRegistry 单元的取舍，但影响本单元 readEvolutionGateArtifact 的消费前提。",
+    "evaluation/index.ts 只有 prompts/index.ts 一个消费者且只取 10 个名字，export * 却把 DurableSemanticReviewRuntime/IndependentValueReviewer 等整面拉入；若按决定②收窄公开面，可让 prompts/index.ts 直接从具体模块按名导入并删掉该 barrel。"
+  ]
+}

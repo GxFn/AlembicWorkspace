@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  NODE_ENV: test
+
+jobs:
+  check:
+    name: Build, Check, Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout AlembicAgent
+        uses: actions/checkout@v5
+        with:
+          path: AlembicAgent
+
+      - name: Checkout AlembicCore sibling
+        uses: actions/checkout@v5
+        with:
+          repository: GxFn/AlembicCore
+          path: AlembicCore
+          token: ${{ secrets.ALEMBIC_CI_TOKEN || github.token }}
+
+      - name: Setup Node
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            AlembicAgent/package-lock.json
+            AlembicCore/package-lock.json
+
+      - name: Install AlembicCore dependencies
+        working-directory: AlembicCore
+        run: npm ci
+
+      - name: Build AlembicCore sibling
+        working-directory: AlembicCore
+        run: npm run build
+
+      - name: Install dependencies
+        working-directory: AlembicAgent
+        run: npm ci
+
+      - name: Repository and Core contract gates
+        working-directory: AlembicAgent
+        run: npm run check:ci
+
+      - name: Package export smoke
+        working-directory: AlembicAgent
+        run: npm run smoke:public-imports

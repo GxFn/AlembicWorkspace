@@ -1,0 +1,44 @@
+{
+  "verdicts": [
+    {
+      "findingId": "U17-F6",
+      "verdict": "confirmed",
+      "reasoning": "management.ts:436-443 对 outcome:'error' 固定传 writeStarted=true，managementFailure(:117,:130) 因此得到 requiresReadback=true、writeState='unknown'。Core ProposalGateway.submit 在 findById 返回空时（写入前）返回 'Recipe not found'，未知 action 也在写入前返回；只有 #immediateDeprecate 的 catch（lifecycle.transition 抛错）可能处于写入中途。因此一次普通的 id 不存在会被报成写入状态未知并降级。EvolutionResult 目前没有可区分的结构化字段，Agent 侧只能靠匹配错误字符串，这不可取，所以修复依赖 Core。影响仅限诊断字段，不会造成错误持久化，维持 low。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "跨仓：先在 Core EvolutionResult 增加结构化字段（如 code: 'RECIPE_NOT_FOUND' | 'UNKNOWN_ACTION'，或 writeState: 'not-started'），并在 ProposalGateway 写入前的两个早返回处填写；Agent 再按该字段传入 writeStarted=false，缺少该字段时保持当前保守的 true。Core 改动之前，Agent 不要匹配 'Recipe not found' 字符串。需补一条 not-found 的单测，断言 writeState='not-started'、requiresReadback=false。",
+      "behaviorChange": "cross-repo"
+    },
+    {
+      "findingId": "U17-F7",
+      "verdict": "confirmed",
+      "reasoning": "management.ts:405-408 在模型和参数都没有给出 confidence 时，evolve 代填 0.9、deprecate 代填 0.7；resolveEvolutionSource(:461-466) 遇到不在 EVOLUTION_SOURCES 中的字符串时静默回落到 AGENT_RUNTIME_SOURCE。两处都没有日志，违反仓库规则“fallback/降级必须有可定位日志”。Core EvolutionPolicy 中 update 提案 confidence≥0.7 即为 observing，deprecate 在 source 不是 metabolism 且 confidence≥0.8 时立即执行，所以代填值确实决定提案的初始状态。不过当前唯一生产宿主只传 'rescan-evolution'（合法值），source 写错属于假设场景；manage 的 schema 中 confidence 为可选。修复以补日志为主，维持 low。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "在模块内修：confidence 采用默认值时打 info 日志，写明 operation、id 和代填值，并在 evidence 中加 confidenceDefaulted:true；source 原值是非空但非法的字符串时打 warn 日志，写明原值和回落值（未设置时不必告警）。是否把 evolve 默认值调到 0.7 以下、让缺省提案进入 pending，是产品决策，需要用户确认，不要在本次修复中顺带修改。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U17-F8",
+      "verdict": "confirmed",
+      "reasoning": "在 src、../Alembic/lib 和 ../Alembic/bin 中，_submitTitleAttempts 的写入只有 authoring.ts:80/82 两处，没有宿主预先写入顶层字典，所以顶层读取(:78)只能读到本文件自己的回写，属于兼容死路径。需要补充一点：它不是完全无约束的死代码，test/recipe-production-profile-adapter.test.ts:1036-1066 专门构造了“旧宿主顶层字典”，并断言顶层与盒内是同一引用；config/implicit-keys.json:155-158 也登记了它。删除时要同步修改这条测试。是否删除取决于待决事项③。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "依赖待决事项③（单宿主假设与旧宿主兼容分支）：用户确认后，删除 authoring.ts:78 的顶层读取和 :81-83 的顶层回写，只保留 _sessionCounters 盒内计数；同步删除 implicit-keys.json 中 _submitTitleAttempts 的登记（若该键仍存在于盒内，改为盒内键描述）。把 recipe-production-profile-adapter.test.ts:1036-1066 改为只对盒内字典做断言，保留 constructor/__proto__ 标题的覆盖。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U17-F9",
+      "verdict": "confirmed",
+      "reasoning": "在 src、test、config、scripts、../Alembic/lib 和 ../Alembic/bin 中检索 KnowledgeRepoLike，只有 contracts.ts:32 的定义命中，没有任何消费者。它是类型，不在 451 个运行时绑定之内。还需确认它不在公开子路径的类型再导出中；如果某个公开 d.ts 经 export * 带出了它，删除会成为类型层面的公开面变化。从检索结果看没有再导出。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "删除 contracts.ts:28-37 的接口及其废弃注释。删除前先确认 handlers/knowledge.ts 或任何公开入口没有用 export * 把它带出；删除后运行 npx tsc -p tsconfig.json --noEmit 和公开面签名检查。不要把它挪到 kernel 中，需要描述 legacy knowledgeRepo 形状时，以 ToolContext.knowledgeRepo 的现有类型为准。",
+      "behaviorChange": "none"
+    },
+    {
+      "findingId": "U17-F10",
+      "verdict": "confirmed",
+      "reasoning": "Core styleWaiver.ts 中 applyStyleWaiver 与 isSoftAuthoringViolation 使用同一个 SOFT_VIOLATION_CODES/后缀集合，因此凡是 waiver 能放行的情况（全为软违规），authoring.ts:314-326 的 advisory 分层同样会无条件放行。waiver 的实际作用只剩两点：跳过 :257 的修复子调用，以及用 reasoning.styleWaiver 代替 styleAdvisories 落库。会话上限 5 次（STYLE_WAIVER_SESSION_LIMIT）不再影响放行结果。registry.ts:361-365 仍告诉模型“软规则被拒后带理由重提即可通过”，而实际上软违规不会被拒。这与 2026-07-04 用户“软门不阻断”的裁定是契约漂移。模型如果相信 schema，会多花一个回合，复盘时也会误以为防滥用上限有效。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "需要维护者或用户决定 waiver 去留。若保留：修改 registry.ts 中 waiverJustification 的描述，说明软违规会自动作为 advisory 入库，该字段只用于附上理由并跳过自动修复；同时修改 authoring.ts:225-231 的中文注释，删除或改写日志中的 session waivers=x/5 上限措辞。若删除：移除 authoring.ts:232-254 和 schema 字段，这属于模型可见的工具 schema 变更，需同步更新相关测试。两种方案都不应改动 Core 的 applyStyleWaiver。",
+      "behaviorChange": "visible"
+    }
+  ]
+}

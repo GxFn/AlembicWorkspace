@@ -1,0 +1,343 @@
+{
+  "unitId": "U11",
+  "moduleSummary": "L4-tools-runtime 的静态工具面：registry.ts 是 7 个原生工具（code/terminal/knowledge/graph/memory/meta/evidence）动作 schema、handler 绑定、并发/风险/缓存提示的单源，并负责轻量 schema 投影与维度 submit 模型变体；parameters.ts 用 Ajv 做运行期参数形状校验（含维度 submit 执行变体与有界编译缓存）；availability.ts 按宿主注入服务的方法事实生成稀疏可用性快照；admission.ts 把准入拒绝统一成 not-started 的 ToolResult；recipeProductionContract.ts 是 knowledge.submit 的共享提示约定；index.ts 是 @alembic/agent/tools/runtime 公开出口。整体分层合理、主路径（宿主 ToolContextFactory.getAvailability → RuntimeCapabilityCatalog/ToolRouterAdapter → ToolRouter.explain/execute）一致，探针确认 22 个动作 schema 在 base 与 dimension-submit 变体下均可被 Ajv strict 编译。主要问题集中在可用性快照与 handler 实际拒绝条件的漂移（terminal 沙箱要求未进入快照、meta.review 不随会话存储收窄、knowledge.search kind 缩窄不产出 unavailable 条目），深度槽描述要求模型手写 file:line 与 E3 证据契约相悖，以及 schema 编译失败被吞并误归类为模型调用错误。",
+  "files": [
+    {
+      "path": "src/tools/runtime/admission.ts",
+      "readCompletely": true,
+      "lines": 32,
+      "responsibility": "把 ToolRouter.explain 的拒绝裁决（预检与排队后重检共用）转换成统一 ToolResult：按 stage 映射 code，标记 writeState=not-started、requiresReadback=false，并附 tool_preflight_rejected 诊断。不做裁决本身，也不进入 handler。",
+      "interface": [
+        {
+          "name": "toolAdmissionFailure",
+          "kind": "function",
+          "contract": "输入 ParsedToolCall 与 allowed=false 的 ToolDecision；输出 ok:false 的 ToolResult，data.code 为 TOOL_ACTION_DENIED(approve)/TOOL_UNAVAILABLE(execute)/TOOL_CALL_INVALID(其余，含 discover/plan)，data.status=resultStatus??'error'，_meta.resultStatus 原样透传。纯函数，不抛错，不涉及取消。"
+        }
+      ],
+      "consumers": [
+        "src/tools/runtime/router.ts:212,231（execute 入口预检与获得并发 slot 后重检的拒绝回执）",
+        "src/tools/runtime/adapter/ToolRouterAdapter.ts:139（宿主适配器在分配 context 前的准入拒绝）",
+        "宿主 ../Alembic/lib 无直接引用（经 ToolRouterAdapter 间接使用）"
+      ],
+      "dependencies": [
+        "#tools/kernel/decision.js（ToolDecision 类型）",
+        "#tools/kernel/registry.js（ParsedToolCall/ToolResult 类型）"
+      ],
+      "failureHandling": "只构造拒绝回执；reason 缺失时回落为 'Tool call not allowed'。不产生日志，诊断通过 _meta.diagnosticWarnings 交给上层采集。",
+      "testCoverage": "test/tool-availability.test.ts:39 与 test/tool-runtime-contract.test.ts:187/233/261 断言 TOOL_CALL_INVALID、TOOL_ACTION_DENIED 与 writeState=not-started；TOOL_UNAVAILABLE 分支仅通过 status:'blocked' 间接断言（tool-availability.test.ts:120 等），没有直接断言 code。",
+      "layerFit": "合适：属于 tools/runtime 的准入回执，router 与 adapter 共用，避免两处分叉。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/tools/runtime/availability.ts",
+      "readCompletely": true,
+      "lines": 176,
+      "responsibility": "根据 ToolAvailabilityContext 中宿主注入对象是否具备特定方法，生成稀疏 ToolAvailabilitySnapshot（actions、parameters 分支枚举、unavailable 原因）。不执行任何服务、不分配会话，不替代 Core/actor 业务权限。",
+      "interface": [
+        {
+          "name": "describeToolAvailability",
+          "kind": "function",
+          "contract": "输入 ToolAvailabilityContext（Partial<ToolContext> + sessionStoreAvailable）；输出 {actions, parameters, unavailable}。只对 code/graph/knowledge/memory（以及 runtime 在场时的 evidence 与 memory.note_finding）声明约束，未声明工具（terminal/meta）保持不受限。纯函数，不抛错；TOOL_REGISTRY 中缺少被硬编码的工具名时会在 initialize 处抛 TypeError。经 ToolRouter.describeAvailability 公开。"
+        }
+      ],
+      "consumers": [
+        "src/tools/runtime/router.ts:61（ToolRouter.describeAvailability 静态出口）",
+        "../Alembic/lib/tools/ToolContextFactory.ts:131-138（宿主每次查询/执行重读可用性）",
+        "../Alembic/lib/injection/modules/AgentModule.ts:33-39（RuntimeCapabilityCatalog 的 availability 回调，驱动 schema 投影与系统提示的未接线说明）"
+      ],
+      "dependencies": [
+        "#tools/kernel/availability.js（快照类型）",
+        "./registry.js（TOOL_REGISTRY，读取动作名与参数枚举）"
+      ],
+      "failureHandling": "所有判断都是方法存在性检查，不调用服务；不可用原因写入 unavailable 供 AgentRuntime 记 tool_host_unavailable 诊断并注入系统提示。terminal.exec、memory.get_previous_evidence、meta.* 的缺失分支显式留给 handler 处理（第 174 行注释）。",
+      "testCoverage": "test/tool-availability.test.ts:614-670 覆盖方法事实不执行服务、部分 knowledge/graph 能力、显式不完整端口不回落 knowledgeRepo、静态目录与已知运行的区别；tool-availability-prompt.test.ts 覆盖未接线工具提示。缺口：terminal.exec 无沙箱执行器时的可用性、knowledge.search kind 缩窄的 unavailable 条目、meta.review 与会话存储的关系均无用例。",
+      "layerFit": "合适：位于 tools/runtime，只读取注册表与 ToolContext 端口事实；分支映射与 handler 使用的方法一一对应（已核对 graph/knowledge/memory/evidence handler）。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/tools/runtime/index.ts",
+      "readCompletely": true,
+      "lines": 60,
+      "responsibility": "@alembic/agent/tools/runtime 公开子路径 barrel：再导出 kernel 的工具契约类型与 ok/fail/estimateTokens、adapter/cache/compressor 全部导出、registry 的 4 个值、ToolRouter 与 8 个 toolset。不导出 admission/availability/parameters/selection 内部 helper。",
+      "interface": [
+        {
+          "name": "（再导出）ToolContext/ToolResult/ToolSpec 等 kernel 类型",
+          "kind": "type re-export",
+          "contract": "来自 #tools/kernel/registry.js、availability.js、knowledge.js、toolSchema.js，类型单源。"
+        },
+        {
+          "name": "estimateTokens, fail, ok",
+          "kind": "function re-export",
+          "contract": "kernel/registry.js 的结果构造器。"
+        },
+        {
+          "name": "export * from adapter/cache/compressor",
+          "kind": "module re-export",
+          "contract": "ToolRouterAdapter、RuntimeCapabilityCatalog、DeltaCache、SearchCache、OutputCompressor 等。"
+        },
+        {
+          "name": "generateLightweightSchemas, getActionNames, getToolNames, TOOL_REGISTRY",
+          "kind": "value re-export",
+          "contract": "见 registry.ts。"
+        },
+        {
+          "name": "ToolRouter, RouterConfig",
+          "kind": "class/type re-export",
+          "contract": "见 router.ts。"
+        },
+        {
+          "name": "Conversation, Evolution, GenerateAnalyze, GenerateProduce, RuntimeCapability, ScanAnalyze, ScanProduce, System",
+          "kind": "value re-export",
+          "contract": "toolsets 能力定义。"
+        }
+      ],
+      "consumers": [
+        "src/tools/index.ts:11（根 tools barrel 再导出）",
+        "../Alembic/lib/tools/ToolContextFactory.ts:9-16（ToolRouter、OutputCompressor、类型）",
+        "../Alembic/lib/tools/KnowledgeServiceAdapter.ts:1-5（knowledge 端口类型）",
+        "../Alembic/lib/tools/ToolScopeResources.ts:3（DeltaCache、SearchCache）",
+        "../Alembic/lib/injection/modules/AgentModule.ts:18（RuntimeCapabilityCatalog、ToolRouterAdapter）",
+        "多个 test 文件（tool-runtime-contract、tool-system、tool-schema-projection 等）"
+      ],
+      "dependencies": [
+        "#tools/kernel/*",
+        "./adapter、./cache、./compressor、./registry、./router、./toolsets"
+      ],
+      "failureHandling": "无运行逻辑。",
+      "testCoverage": "test/contract-surface.test.ts 与 config/agent-public-api-signatures.json 冻结公开面；test/entrypoint-effects.test.ts 检查 dist 入口无副作用。",
+      "layerFit": "合适；公开面宽于宿主实际使用（宿主只用约 8 个值/类型），属于待决定事项②。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/tools/runtime/parameters.ts",
+      "readCompletely": true,
+      "lines": 141,
+      "responsibility": "工具参数的运行期形状合同：用 Ajv（strict、不转换/不补默认/不删字段）按动作 schema 校验 call.params；维度运行（runtime.evidenceLedger 在场）的 knowledge.submit 使用 evidenceRefs|sources 二选一的执行变体；提供模型面 submit 变体构造与对应描述常量。证据、权限与业务状态校验仍由 handler/Core 负责。",
+      "interface": [
+        {
+          "name": "DIMENSION_SUBMIT_REQUIREMENT_NOTE",
+          "kind": "const string",
+          "contract": "追加到维度运行 knowledge 工具 description 末尾的 evidenceRefs 必填提示；仅 registry.applyDimensionSubmitSchemaVariant 使用。"
+        },
+        {
+          "name": "dimensionSubmitParameters",
+          "kind": "function",
+          "contract": "输入 submit params schema 与 purpose('model'|'execution')；schema 无 properties.reasoning 时返回 null；否则返回深拷贝变体：model 设 reasoning.required=['evidenceRefs'] 并增加 scope 枚举；execution 去掉 sources/evidenceRefs 必填并追加 anyOf。sources 描述改为自动展开。不修改输入。"
+        },
+        {
+          "name": "validateToolParameters",
+          "kind": "function",
+          "contract": "输入 ParsedToolCall、静态 ToolAction、可选 runtime；params 非对象返回错误串；schema 编译失败返回 'Invalid tool parameter schema for X.Y'；校验失败返回首个 Ajv 错误的可读描述；通过返回 null。不抛错，同步执行。"
+        }
+      ],
+      "consumers": [
+        "src/tools/runtime/router.ts:77（ToolRouter.explain 的参数预检，execute 预检与排队重检及 adapter 预检共 3 次）",
+        "src/tools/runtime/registry.ts:21,886,894（模型面维度 submit 变体）",
+        "宿主无直接引用"
+      ],
+      "dependencies": [
+        "ajv（Ajv、ErrorObject、ValidateFunction）",
+        "#tools/kernel/context.js、#tools/kernel/registry.js（类型）"
+      ],
+      "failureHandling": "Ajv 编译异常在 catch 中被 void 丢弃，统一返回 'Invalid tool parameter schema'；$async schema 返回不支持错误。编译缓存按 schema 对象身份 + JSON 内容版本，LRU 上限 64。无日志或诊断事件。",
+      "testCoverage": "test/tool-runtime-contract.test.ts:194（允许的额外字段不被删除/转换）、:207（schema 原地修改后刷新、相同 $id 隔离）、:245/:267（排队后参数快照）；test/DimensionSchemaVariant.test.ts 覆盖模型变体。缺口：schema 编译失败与 $async 分支没有用例，也没有遍历全部注册动作断言可编译的守护用例（本次用临时探针确认 22 个动作在两种变体下都能编译）。",
+      "layerFit": "合适；DIMENSION_SUBMIT_REQUIREMENT_NOTE 是提示文案而非形状合同，放在这里略偏，但只服务于同一变体。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/tools/runtime/recipeProductionContract.ts",
+      "readCompletely": true,
+      "lines": 7,
+      "responsibility": "所有可调用 knowledge.submit 的 Agent 表面共享的 retrievalProfile/coreCode 提示约定单源。只是提示，不执行校验；实际约束由 submit schema、recipeProductionAdapter 与 Core readiness 承担。",
+      "interface": [
+        {
+          "name": "RECIPE_PRODUCTION_PROFILE_PROMPT",
+          "kind": "const string",
+          "contract": "Markdown 提示片段，要求 retrievalProfile 的结构与 provenance、禁止生成身份/生命周期字段、coreCode 只能取自有界非文档引用。"
+        }
+      ],
+      "consumers": [
+        "src/agent/prompts/insightProducer.ts:22（冷启动 Producer 提示）",
+        "src/agent/prompts/scanPrompts.ts:13（增量扫描 Producer 提示）",
+        "src/tools/runtime/toolsets/Conversation.ts:8（对话能力提示）",
+        "src/tools/runtime/toolsets/GenerateProduce.ts:5（生成 Producer 能力提示）"
+      ],
+      "dependencies": [],
+      "failureHandling": "无运行逻辑。",
+      "testCoverage": "test/llm-input-layering.test.ts:412 断言冷启动、增量扫描与对话 Producer 使用同一约定。",
+      "layerFit": "放在 tools 层是为了让 toolsets（tools）与 agent prompts 都能引用而不违反 tools→agent 禁止依赖，合理。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/tools/runtime/registry.ts",
+      "readCompletely": true,
+      "lines": 938,
+      "responsibility": "原生工具注册表单源：7 个工具 22 个动作的 summary/description/参数 JSON schema/handler 绑定/cache/concurrency/risk/maxOutputTokens；从 Core DEPTH_DIMENSIONS 渲染 note_finding 深度槽；提供轻量 schema 投影（单动作展开、多动作必填摘要与分支枚举合并）与维度 submit 模型变体。不拥有可用性判断、参数校验执行与业务语义。",
+      "interface": [
+        {
+          "name": "DEPTH_SLOT_PROPS",
+          "kind": "const Record<string,{type,description}>",
+          "contract": "Core DEPTH_DIMENSIONS 去掉 multiSourceCorroboration 后的可选字符串槽，模块加载时计算；被 note_finding schema、AgentRuntime 直呼 schema 与 callNormalization 透传共用。"
+        },
+        {
+          "name": "TOOL_REGISTRY",
+          "kind": "const ToolRegistry（公开、可变对象）",
+          "contract": "tool 名 → ToolSpec；router/availability/catalog 共用的单源。"
+        },
+        {
+          "name": "getToolNames",
+          "kind": "function",
+          "contract": "返回注册工具名数组。"
+        },
+        {
+          "name": "getActionNames",
+          "kind": "function",
+          "contract": "返回某工具的动作名；未知名或原型属性返回 []。"
+        },
+        {
+          "name": "DEPTH_SLOT_KEYS",
+          "kind": "const string[]",
+          "contract": "DEPTH_SLOT_PROPS 的键，ExplorationTracker 用于深度槽计数。"
+        },
+        {
+          "name": "applyDimensionSubmitSchemaVariant",
+          "kind": "function",
+          "contract": "输入 provider schema 数组；仅当 knowledge 为单动作 submit 展开形态时返回深拷贝变体（reasoning.required=['evidenceRefs']、scope 枚举、description 追加必填说明），其他原样返回；不修改输入。"
+        },
+        {
+          "name": "generateLightweightSchemas",
+          "kind": "function",
+          "contract": "输入可选 ToolSelection 与可用性快照；经 createToolRegistryView 投影后返回 {name, description, parameters} 数组；可用性快照非法时由 createToolRegistryView 抛 Error。"
+        },
+        {
+          "name": "projectRegistrySchemas",
+          "kind": "function（内部接缝，未经 index 导出）",
+          "contract": "把已投影的注册表视图转成 action/params envelope schema；restricted 时用动作摘要替换描述，多动作时只对带枚举约束的参数合并 enum。"
+        }
+      ],
+      "consumers": [
+        "src/tools/runtime/router.ts:32（TOOL_REGISTRY 查 spec、generateLightweightSchemas 供 getSchemas）",
+        "src/tools/runtime/availability.ts:7（读取动作名与枚举）",
+        "src/tools/runtime/adapter/RuntimeCapabilityCatalog.ts:22,63（宿主 schema 查询主路径 projectRegistrySchemas）",
+        "src/tools/runtime/toolsets/RuntimeCapability.ts:12（能力目录）",
+        "src/agent/runtime/AgentRuntime.ts:49-51,1041,2361（维度 submit 变体、直呼 note_finding 深度槽）",
+        "src/agent/runtime/toolPipeline/callNormalization.ts:2,27（直呼 note_finding 透传深度槽）",
+        "src/agent/context/ExplorationTracker.ts:29,383（深度槽计数）",
+        "宿主 ../Alembic/lib 不直接使用这些值（只经 RuntimeCapabilityCatalog/ToolRouterAdapter 间接）"
+      ],
+      "dependencies": [
+        "@alembic/core/knowledge（DEPTH_DIMENSIONS）",
+        "#tools/kernel/*（类型与 KNOWLEDGE_SEARCH_DEFAULT_KIND）",
+        "./handlers/*（7 个 handle）",
+        "./parameters.js、./selection.js"
+      ],
+      "failureHandling": "注册表本身无运行逻辑；handler 错误由 router 捕获。投影函数不抛错（非法可用性由 selection 抛出）。",
+      "testCoverage": "test/tool-schema-projection.test.ts（选择/动作级投影/不可变视图/分支缩窄/多动作合并）、test/DimensionSchemaVariant.test.ts（变体与深度槽）、test/llm-input-layering.test.ts:383（submit 必填摘要）、test/tool-runtime-contract.test.ts:548（router.getSchemas）。缺口：没有断言深度槽描述与 E3 引用契约一致；generateLightweightSchemas 与 RuntimeCapabilityCatalog.querySchemas 的一致性没有对照用例。",
+      "layerFit": "合适，作为 tools/runtime 单源；但 generateLightweightSchemas/getToolNames/getActionNames 只剩测试与公开面消费者，与 catalog 主路径重复。",
+      "verdict": "minor-issues"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U11-F1",
+      "file": "src/tools/runtime/availability.ts",
+      "line": 174,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "terminal.exec 在无沙箱执行器时必然被 handler 拒绝，但可用性快照仍把它广告为可用",
+      "evidence": "availability.ts:174 `// terminal.exec 的原生/fallback、memory.get_previous_evidence 的无前序证据分支继续由 handler 负责。` 快照对 terminal 不做任何 check；而 1cfe23a 之后 handlers/terminal.ts:100 `if (!ctx.sandboxExecutor && ctx.allowUnsandboxedTerminal !== true) { return finish({ ok: false, ... resultStatus: 'blocked', diagnosticWarnings: [{ code: 'terminal_sandbox_required' ...` 已不再有 fallback，注释描述的“原生/fallback”分支已不存在。",
+      "failureScenario": "宿主（或后续第二个宿主、测试宿主）的 ToolContextFactory 没注入 sandboxExecutor 且未设 allowUnsandboxedTerminal：describeToolAvailability 不把 terminal 写入 actions，按稀疏语义 terminal 视为不受限 → RuntimeCapabilityCatalog 仍向模型投影 terminal.exec schema、d7f58e3 的系统提示不会列出它 → 模型每次调用 terminal.exec 都得到 blocked，白白消耗回合；未接线缺口只能从逐次调用的 terminal_sandbox_required 诊断里拼出来。当前 Alembic 宿主固定注入 SandboxExecutorBridge，所以主路径未触发，属于下一个调用方会踩的契约漂移。",
+      "suggestedFix": "在 describeToolAvailability 中加入 `check('terminal', 'exec', hasMethod(ctx.sandboxExecutor, 'exec') || ctx.allowUnsandboxedTerminal === true, 'sandboxExecutor.exec is unavailable and allowUnsandboxedTerminal is not true')`，并把第 174 行注释改为只保留 memory.get_previous_evidence；同时让 handler 的判断与之对齐（用 exec 方法存在性而不是对象真值）。在 test/tool-availability.test.ts 增加无执行器/显式许可两个用例。不改公开导出名；对未注入沙箱的宿主，schema 不再列出 terminal.exec 且系统提示会说明，这是宿主可见行为变化（更真实）。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U11-F2",
+      "file": "src/tools/runtime/registry.ts",
+      "line": 36,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "深度槽描述要求模型手写 file:line，与 note_finding 的 E3 引用契约相悖且无校验",
+      "evidence": "registry.ts:36 `description: `${d.label}(可选)：${d.question} 必须挂真实 file:line；读不到真实证据就留空。``；同一动作的 evidenceRefs 描述 registry.ts:579 `Hand-written file:line strings are rejected.`。memory.ts:27-38 buildDepthBlock 对槽位文本只做 trim 后原样拼进 evidence，不做任何引用校验；ExplorationTracker.ts:383 只要任一槽非空就计入 depthSlottedFindingCount（配额加权 1.5）。",
+      "failureScenario": "Analyst 在维度运行调用 memory.note_finding（或直呼 note_finding）时，按 schema 描述在 designIntent 等槽里写 `src/foo.ts:120-140` 之类手写引用；evidenceRefs 被台账校验，但槽内 file:line 不经任何校验就进入 ActiveContext 并流向 Producer，且该发现获得 1.5 倍配额权重。E3 关闭的“手写 file:line 捏造”通道在深度槽里被重新打开，捏造的位置会以“已确认的设计意图依据”出现在 Producer 输入中。",
+      "suggestedFix": "把 DEPTH_SLOT_PROPS 描述改为“引用本条 evidenceRefs 中的台账 id（如 E-3@5-12），不要手写 file:line”；如需更强约束，在 memory.ts buildDepthBlock 中解析槽内 E-x 引用并用 ctx.runtime.evidenceLedger 校验，无效时拒收或剥离并产出诊断。只改模型可见描述与 handler 行为，不改导出名/种类；AgentRuntime 直呼 schema 通过 DEPTH_SLOT_PROPS 自动同步。",
+      "confidence": "medium",
+      "scope": "cross-layer"
+    },
+    {
+      "id": "U11-F3",
+      "file": "src/tools/runtime/parameters.ts",
+      "line": 108,
+      "severity": "medium",
+      "category": "observability",
+      "title": "schema 编译失败被吞掉原因并被归类为模型的 TOOL_CALL_INVALID",
+      "evidence": "parameters.ts:108-111 `} catch (err: unknown) { // 只报告合同问题，避免把schema或请求中的私有值写进诊断。 void err; return { error: 'Invalid tool parameter schema' }; }`；router.ts:77-79 把它作为 `{ allowed: false, stage: 'discover', reason: paramError }` 返回，admission.ts:11-16 再把 discover 映射成 `TOOL_CALL_INVALID`。编译失败结果未缓存，每次调用重编译重失败。",
+      "failureScenario": "注册表后续加入 Ajv strict 不认识的关键字或格式（例如给参数加 `format: 'uri'` 而未注册 ajv-formats），该动作的 compile 必然抛错：所有调用都返回 'Invalid tool parameter schema for X.Y'，code=TOOL_CALL_INVALID。模型把它当成自己的参数错误反复改参重试；宿主日志里没有 Ajv 的具体错误（哪个关键字/哪个路径），只能本地复现才能定位。编译失败本质是注册表/宿主缺陷，却被归为模型输入错误。",
+      "suggestedFix": "catch 中保留 Ajv 编译错误的 message（它只描述 schema 关键字与路径，不含请求值），通过 console/logger 或返回结构里的 diagnostic 字段输出一次可定位的 `tool_parameter_schema_invalid` 诊断，并让 explain 以 stage:'execute'、resultStatus:'blocked' 返回（映射为 TOOL_UNAVAILABLE），与模型输入错误区分；同时把失败结果也缓存进 variants 避免每次重编译。在测试中加一个遍历 TOOL_REGISTRY 全部动作（base 与 dimension-submit 两种变体）断言可编译的守护用例，以及 $async/非法 schema 用例。不改公开面；宿主可见变化是该类拒绝的 code 从 TOOL_CALL_INVALID 变为 TOOL_UNAVAILABLE。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U11-F4",
+      "file": "src/tools/runtime/availability.ts",
+      "line": 102,
+      "severity": "low",
+      "category": "observability",
+      "title": "knowledge.search 的 kind 分支缩窄不产出 unavailable 条目，全缺时原因文案误导",
+      "evidence": "availability.ts:102-114 `const kinds = Array.isArray(declaredKinds) ? enumValues('knowledge', 'search', 'kind').filter(...) : null; check('knowledge', 'search', canSearch && (kinds === null || kinds.length > 0), 'searchEngine.search is unavailable'); if (kinds) { (parameters.knowledge ??= {}).search = { kind: kinds }; }`——与 branches()（第 50-59 行）不同，被剔除的 kind 不写 unavailable；宿主 KnowledgeServiceAdapter.ts:60 固定 `supportedKinds = ['all']`。",
+      "failureScenario": "生产宿主下 recipe/candidate 两个 kind 被静默剔除：AgentRuntime.ts:750 的 tool_host_unavailable 诊断与 SystemPromptBuilder 的未接线说明都不会提到它们，开发者只能从 schema enum 反推；若宿主声明的 supportedKinds 与注册枚举完全不相交，search 被移除时原因写成 'searchEngine.search is unavailable'，而实际是 search 方法存在但不支持任何 kind，排查方向被带偏。",
+      "suggestedFix": "对 kind 复用 branches() 的做法：为每个被剔除的 kind 推入 `{tool:'knowledge', action:'search', operation: kind, reason: 'knowledge.search kind=<k> is not in searchEngine.supportedKinds'}`，并把全缺时的原因改为区分“无 search 方法”与“supportedKinds 与注册枚举不相交”。不改公开面；系统提示会多出 kind 分支说明。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U11-F5",
+      "file": "src/tools/runtime/availability.ts",
+      "line": 147,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "会话存储不可用时 memory.save/recall 被收窄，但同样依赖它的 meta.review 仍被广告且静默返回 ok",
+      "evidence": "availability.ts:147-150 `const sessionMethod = (method: string) => ctx.sessionStoreAvailable ?? hasMethod(ctx.sessionStore, method); check('memory', 'save', ...); check('memory', 'recall', ...);`，meta 工具没有任何 check；handlers/meta.ts:120-121 `if (!ctx.sessionStore) { return ok({ message: 'No session store — cannot review submissions' }); }` 没有 degraded 标记或诊断（对比同文件 meta.plan 有 META_PLAN_NOT_PERSISTED）。",
+      "failureScenario": "宿主未声明 sessionStoreAvailable 也未注入 sessionStore 时，快照已经知道 recall 不可用并移除 memory.recall，却继续让模型调用 meta.review；后者以 ok 返回一句文本，没有 degraded/诊断，结果被当作成功的自检，宿主也看不到降级。当前 Alembic 宿主固定 sessionStoreAvailable:true，主路径不触发。",
+      "suggestedFix": "在 describeToolAvailability 中加入 `check('meta', 'review', sessionMethod('recall'), 'sessionStore.recall is unavailable')`；或保留广告但让 handler 返回 degraded + 诊断（META_REVIEW_NO_SESSION_STORE）。不改公开面。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U11-F6",
+      "file": "src/tools/runtime/registry.ts",
+      "line": 900,
+      "severity": "low",
+      "category": "duplication",
+      "title": "generateLightweightSchemas/getToolNames/getActionNames 与 catalog 主路径重复且无生产消费者",
+      "evidence": "registry.ts:900-909 generateLightweightSchemas 只被 router.ts:335 的 ToolRouter.getSchemas 调用，而 src 与 ../Alembic/lib 中均无 getSchemas/getToolNames/getActionNames 的生产调用（仅 test/tool-runtime-contract.test.ts:548、tool-schema-projection.test.ts:77/87、llm-input-layering.test.ts:384 等）；生产 schema 走 RuntimeCapabilityCatalog.ts:43-67 querySchemas → projectRegistrySchemas，它额外按 selection 过滤并返回 unavailable，而 generateLightweightSchemas 不返回 unavailable。",
+      "failureScenario": "两条投影路径并存：测试大量用 generateLightweightSchemas 断言 schema 形状，但生产实际走 querySchemas；一旦两者在 restricted 判定或 unavailable 处理上分叉，测试通过而生产 schema 不同。外部消费者若按公开导出调用 ToolRouter.getSchemas，拿不到未接线原因。",
+      "suggestedFix": "依赖待决定事项②（公开面收窄）：若决定收窄，则删除 generateLightweightSchemas/getToolNames/getActionNames 与 ToolRouter.getSchemas 的公开导出，测试改用 RuntimeCapabilityCatalog.querySchemas；若保留，则让 generateLightweightSchemas 直接委托 querySchemas 的同一实现并补一条两者等价的对照测试。删除属于 public-api 变更（config/agent-public-api-signatures.json 需同步）。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U11-F7",
+      "file": "src/tools/runtime/registry.ts",
+      "line": 4,
+      "severity": "low",
+      "category": "doc-drift",
+      "title": "注册表头注释与变体注释描述的扩展方式和引用关系已过时",
+      "evidence": "registry.ts:4-6 `工具注册表 — 单一真相源。所有工具 metadata、action 参数 schema、handler 函数在此声明式定义。新增工具/action 只需在此文件加一行。`；registry.ts:870 `绝不修改注册表静态原件——lightweight schema 按引用直达 provider。`",
+      "failureScenario": "按头注释只在注册表加一行新动作时，availability.ts 硬编码的分支映射、toolsets 的动作白名单、handlers 分发、callNormalization/phaseGates 的动作集都不会更新：新动作在宿主缺服务时不会被收窄、阶段策略也不会放行。第 870 行所说的“按引用直达 provider”已不成立——createToolRegistryView（selection.ts:122）与 actionScopedParamsSchema（registry.ts:820）都深拷贝 schema，会误导读者以为原地修改投影会污染注册表。",
+      "suggestedFix": "头注释改为列出新增动作需同步的位置（handler、availability.ts 方法映射、toolsets 白名单、阶段策略动作集、测试），第 870 行改为说明投影已深拷贝、变体仍只返回副本。纯注释改动，不影响公开面与运行行为。",
+      "confidence": "high",
+      "scope": "local"
+    }
+  ],
+  "crossFileNotes": [
+    "RECIPE_PRODUCTION_PROFILE_PROMPT（recipeProductionContract.ts:4）要求 provenanceRefs 指向“already present in reasoning.sources”的 file:start-end，而维度运行的模型面变体（parameters.ts:41-42）告诉模型 sources 由台账自动展开、不要手写；两者同时出现在 GenerateProduce/ScanProduce 的维度 Producer 输入里。是否构成真实冲突取决于 [evidence] 标注是否向模型暴露展开后的 file:start-end 标签，本次未追到 Core readiness 对 provenanceRefs 的校验，记为待核对观察，不报为发现。",
+    "note_finding 有两份模型面 schema：registry.ts MEMORY_SPEC.note_finding（importance 无上下限、非必填、无 additionalProperties:false）与 AgentRuntime.ts:2327 buildDirectNoteFindingSchema（importance 必填且 1-10、additionalProperties:false）；执行校验只用前者。建议后续由 AgentRuntime 单元决定是否从 registry 派生直呼 schema，避免两处约束漂移。",
+    "深度槽过滤逻辑重复：registry.ts:32 用 `d.key !== 'multiSourceCorroboration'` 生成 DEPTH_SLOT_PROPS，handlers/memory.ts:29-31 buildDepthBlock 又独立写同一过滤；应让 buildDepthBlock 遍历 DEPTH_SLOT_KEYS。",
+    "availability.ts 对工具/动作名是硬编码字符串（'code','outline','graph','query' 等），与 registry 之间没有守护测试；registry 若改名，initialize() 中 `TOOL_REGISTRY[tool].actions` 会抛 TypeError 并打断宿主的每次可用性查询。可在 tool-availability.test.ts 加一条断言快照中每个 tool/action 都存在于 TOOL_REGISTRY 的用例。",
+    "memory.get_previous_evidence 在已知运行且无 MemoryCoordinator 时仍保持可用并由 handler 返回 ok 空结果，这是 test/tool-availability.test.ts:664-668 明确钉住的既有决定，本次不报为问题；但它与 F5 的 meta.review 属于同一类“无依赖时 ok 空结果”语义，建议在 U-handlers 单元统一判断是否需要 degraded 标记。",
+    "parameters.ts 的维度判定用 runtime.evidenceLedger（执行面），AgentRuntime.ts:1040 的模型面变体用 LoopContext.evidenceLedger；二者来自同一 loop，目前一致，但没有测试把两侧条件绑定在一起。",
+    "TOOL_REGISTRY、DEPTH_SLOT_PROPS、DEPTH_SLOT_KEYS 均为可变导出对象；parameters.ts 的内容版本缓存正是为了应对注册表被原地修改（tool-runtime-contract.test.ts:207）。是否冻结公开的 TOOL_REGISTRY 属于待决定事项②的一部分。",
+    "registry.ts 中各动作的 cache: 'session' 提示（knowledge.prime/search、graph.*、code.search/outline/structure）只作为 adapter 回执的 cachePolicy 元数据，是否保留真实重复调用缓存属于待决定事项①，本单元不评价。"
+  ]
+}

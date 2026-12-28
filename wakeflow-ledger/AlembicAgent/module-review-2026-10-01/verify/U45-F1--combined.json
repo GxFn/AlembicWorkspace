@@ -1,0 +1,11 @@
+{
+  "verdict": "confirmed",
+  "reasoning": "探针完全复现：'📊 中期反思 (第 8 轮):\\n反思行1\\n反思行2\\n反思行3' 清理后严格等于 '反思行2\\n反思行3'；'你最近的思考方向:\\n- 方向1\\n- 方向2\\n- 方向3' 剩 '- 方向2\\n- 方向3'；'### 探索计划\\n1. 步骤1\\n2. 步骤2\\n3. 步骤3' 剩 '2. 步骤2\\n3. 步骤3'；结尾的 '## 执行计划\\n- 读 x.ts\\n- 读 y.ts' 原样保留。按 NudgeGenerator.ts:357-394 实际拼接格式（parts.join('\\n')）构造的回显块，第二条思考方向 '2. 查 bar.ts 的缓存' 残留在清理结果中，会被 extractFileRefs 计入 referencedFiles。原因：这些块正则带 m 标志，'$' 在每个行尾都成立，惰性 [\\s\\S]*? 在第一个行尾就停下；第 80 行没有文本结尾分支。正则里同时写了 '\\n#{1,3}\\s'、'\\n(?=📊)' 等跨行终止条件，说明意图是删除整块，'$' 本意是文本结尾，并非有意设计。台账 files.json 中无相关记录，test/ 下也无 sanitizeAnalysisText 的直接测试。可达性：insightGateEvaluator（gateEvaluators.ts:133/137）→ buildAnalysisArtifact/buildAnalysisReport → analysisArtifact.ts:258 sanitizeAnalysisText，insightGateEvaluator 经 stageBuilders.ts 接入阶段管线；触发条件是模型在最终回复里回显 nudge/计划文本，这正是该函数存在的理由，属于边缘但真实的输入。影响限于 analysisText 噪声、referencedFiles 多计（只影响文本引用，不进入 groundedFiles），不是数据丢失，维持 medium。",
+  "reachable": "yes",
+  "realCallChain": "stageBuilders.ts(insight gate 阶段) → gateEvaluators.ts:111 insightGateEvaluator → :133 buildAnalysisArtifact / :137 buildAnalysisReport → analysisArtifact.ts:258 sanitizeAnalysisText(analystResult.reply) → :259 extractFileRefs → referencedFiles / analysisText 交给 Producer 与质量门",
+  "probe": "AlembicAgent/tmp/review-probes/U45-F1/sanitize.probe.test.ts（6 条用例全部通过，断言即为缺陷行为：toBe('反思行2\\n反思行3')、toBe('- 方向2\\n- 方向3')、toBe('2. 步骤2\\n3. 步骤3')、结尾执行计划 toContain('## 执行计划')、NudgeGenerator 真实格式回显后 toContain('bar.ts')）",
+  "adjustedSeverity": "medium",
+  "fixGuidance": "将第 86/87/88/90 行块正则末尾的 '|$))' 改为 '|(?![\\s\\S])))'（真正的文本结尾），保留 m 标志供 '^' 行首锚定；第 80 行前瞻补 '|(?![\\s\\S])'。注意第 88 行探索计划块用 '\\n\\n(?=[^#\\s\\d-])' 终止，修复后需确认紧随其后的正文段落不被误删。新增以 NudgeGenerator.reflection 与 PlanTracker 实际输出为样本的单元测试（含块在中间、块在结尾、块后紧跟真实分析小节三种位置）。",
+  "behaviorChange": "visible",
+  "contractRisk": "不改变任何导出名称或签名；analysisText 与 referencedFiles 的内容会变干净（宿主可见的 artifact 文本变化），质量分可能有轻微变化。需防止修复过度：结尾终止改为文本结尾后，若块后没有标题分隔，块之后的真实分析会被一并删除，必须用测试覆盖。"
+}

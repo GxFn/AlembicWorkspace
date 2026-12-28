@@ -1,0 +1,454 @@
+{
+ "generated": "2026-10-23",
+ "note": "第八轮审计第四批（W2a-07 至 W2a-11），按收敛口径执行。",
+ "audits": [
+  {
+   "key": "W2a-07",
+   "commit": "d8025c9",
+   "verdict": "defect",
+   "summary": "结论：提交 d8025c9 基本照规划完成了五项删除，但有一处安全判定的回退超出了规划授权，判为 defect（1 个 medium，1 个 low）。\n\n**已核实无误的部分**\n- 五项删除都做了：applyToConfig 整条链与 toGateConfig、SafetyPolicy 两个静态表、策略层与阶段级 maxSessionTokens（含 budget_session_tokens code、1.35 比例、insightPreset 兜底、两个微阶段、合并键）、ExitSignal.needsSummary（10 个接线产生点加 checkAfterAiError）、CompactionConfig.enableL4LLM 与 MODEL_CONTEXT_WINDOWS 私有化。tracker 与 forcedSummarize 按第 7 节第 2 项裁定保留。\n- 公开面计数：签名快照为 15 个出口 / 427 个绑定，零差异，与规划和提交说明一致。四处扫描计数逐项复现一致，宿主、Plugin、Dashboard、Core（含 scripts/、bin/）均为 0 处引用。宿主没有在传入现在被静默忽略的参数：_computedBudget 来自 Agent 自己的 computeAnalystBudget，宿主也不传 compactionConfig。\n- 行为保持：needsSummary 在旧 src 中从未被读取，强制摘要仍由 #finalize 按阶段声明与抑制清单决定，forced-summary 测试通过。maxSessionInputTokens 的数值与屏蔽包装不变。MODEL_CONTEXT_WINDOWS 的 41 行表项逐字节相同。\n- 测试与守护：16 处 L4 夹具已全部迁移，test 下没有残留。新测试在父提交上 25/27 失败，是真 RED；另有 AST 与编译器探针作为防回退守护。新快照中 tsc 通过，39 个相关测试文件全部通过。新增 src 代码没有违反仓库编码规则。\n\n**主要问题（medium）：SafetyPolicy 放行范围超出规划**\n- 删除 DANGEROUS_COMMANDS 后，SafetyPolicy 放行的不只是 chmod 777 和 /dev/ 重定向。用不在 EXEC_WRAPPERS 里的 wrapper（caffeinate、arch、flock、strace、chroot、doas、pkexec 等）包住路径写法或反斜杠转义的危险程序，例如 'caffeinate /usr/bin/sudo -i'、'arch -arm64 /bin/dd if=/dev/zero of=/dev/disk2'，这类命令以前被策略层拦截，现在放行。'sudo-rs whoami'、'sudo.ws whoami' 不加 wrapper 也一样。\n- 规划、提交说明和复查结论都断言“只有 chmod 777 与 /dev/ 由旧表独家提供”，这个前提不成立。\n- 生产中没有构造 SafetyPolicy 的地方，所以实际暴露为零。但这超出了用户决定所覆盖的可见变化，而且是没有日志的静默放宽。\n\n**次要问题（low）**\n- 对 maxSessionTokens 的编译期告警，把“改用阶段 maxSessionInputTokens”当作替代方案，但阶段级 maxSessionInputTokens 只触发压缩，不能替代被删除的停止上限。\n\n**附带发现（范围外）**\n- terminal.exec 生产路径本身也存在同样的 wrapper 加路径或转义绕过，父提交上已存在。修复点在 terminalSafety.ts，不在 W2a-07 文件清单内，需要总控另行立项。\n\n**措辞类观察（不影响正确性）**\n- exit-controller-runtime-timeout.test.ts 文件头的旧描述未更新。\n- 提交说明中“只 chmod 777 与 /dev/”的说法不准确，已在 leadsTriage 中标为 accepted-tradeoff（提交说明）。",
+   "tested": "git -C AlembicAgent show d8025c9 --stat / 各文件 diff；git grep 新旧提交中的 needsSummary、maxSessionTokens 等全部被删符号（src/scripts/bin/config/docs/test）；在工作区根对 Alembic/{lib,bin,test,scripts}、AlembicPlugin、AlembicDashboard、AlembicCore 做 rg -n -w 四处扫描（含 scripts），并对 Alembic 全仓（含 config/templates/skills/vendor）做补充 rg；git archive d8025c9 与 d8025c9^ 到 AlembicAgent/tmp/audit-w2a07-{new,old}，node_modules 软链（用后已删除）；npx vitest run <20 个包相关测试> --maxWorkers=1，新快照 20 个文件 703 条全部通过；npx vitest run <另 19 个相关测试> --maxWorkers=1，958 条全部通过；把新测试 agent-policy-budget-exit-narrowing.test.ts 放到父快照运行，27 条中 25 条失败，确认是真 RED；npx tsc --noEmit -p tsconfig.json（新快照）通过；自写 SafetyPolicy 探针（约 100 条手写命令、2062 条拼写 fuzz、300 条 wrapper × 目标组合）对比新旧 checkCommand 与 checkTerminalCommandSafety；MODEL_CONTEXT_WINDOWS 表用 awk 提取后 diff 与 shasum 比对；用 node 统计签名快照计数（15/427）。未运行 npm run build/check/smoke 与性能测试。",
+   "crossRepoImpacts": [
+    "Alembic（宿主）：代码无需改动。四处扫描（含 lib/bin/test/scripts/config/templates/skills/vendor，排除 node_modules 和 dist）对全部 10 个被删符号均为 0 处引用。按规划第 1 节第 7 条，宿主须在 Agent 重建 dist 后跑 tsc，以及 AgentProfileCompiler、computeAnalystBudget、GenerateDimensionRuntimeBuilder、AgentPublicSurfaceSmoke 单测，这一验收尚未完成。宿主 ExitController.test 的 policyTokenStop 夹具不带 code，仍走兼容回退，归类不变；该夹具的迁移随派发行 D1（W2b）进行。",
+    "AlembicDashboard 中 SafetyPolicy 只出现在 i18n 文案（zh.ts:1028、en.ts:1031）；AlembicCore dimensionCompletion.ts:9 的“QualityGatePolicy 500/3/3”是过时注释。两处都不导入 @alembic/agent，无功能影响。"
+   ],
+   "leadsTriage": [
+    {
+     "lead": "nonBlocking#1：warnPolicySessionFields 对 maxSessionTokens 的告警建议改用阶段 maxSessionInputTokens，这一建议有误导性",
+     "disposition": "defect-claimed",
+     "note": "已核实。阶段级 maxSessionInputTokens 只触发压缩，不终止运行（BudgetController.ts:5,20）。这是运行时诊断文案，会影响调用方判断运行是否仍受上限约束，按 low 报入 issues。"
+    },
+    {
+     "lead": "nonBlocking#2：BudgetPolicy 与 ContextWindow 构造器直接收到 maxSessionTokens / enableL4LLM 时静默忽略，不打日志",
+     "disposition": "accepted-tradeoff",
+     "note": "规划 RED 明确要求 new BudgetPolicy({maxSessionTokens:1000} as never) 在累计 1400 时仍返回 ok，只要求声明式编译期告警。src 和宿主都没有这类直接调用方，生产中唯一的 ContextWindow 构造点（SystemRunContextFactory.ts:35）不传 compactionConfig。ContextWindow 在实际调用 compactL4 时，仍会以 warn 日志写明“L4 switch is off ... set only by syncL4CompactionSwitch”。"
+    },
+    {
+     "lead": "nonBlocking#3：StepState 仍带 totalTokens，内置策略已不读",
+     "disposition": "not-real",
+     "note": "这是自定义策略的输入契约，规划没有要求删除，没有缺陷。"
+    },
+    {
+     "lead": "nonBlocking#4 / implementNotes 范围外观察：exit-controller-runtime-timeout.test.ts:6 文件头仍写“policy_stop + needsSummary”",
+     "disposition": "accepted-tradeoff",
+     "note": "这是测试文件头，以历史口吻描述旧行为，内容属实，不影响正确性判断。该文件在包文件清单内但未改动，属措辞层面，写入 summary。"
+    },
+    {
+     "lead": "nonBlocking#5 / 提交拆分：整包一个提交",
+     "disposition": "accepted-tradeoff",
+     "note": "规划第 6 节只要求第 3 步（L5-P08）不拆开，整包一个提交满足这一点；第 1 节第 1 条的按步骤提交不是强制要求。"
+    },
+    {
+     "lead": "nonBlocking#6：MODEL_CONTEXT_WINDOWS 表 sha256 不一致（9e898f4f… 对 99716cbd…）",
+     "disposition": "not-real",
+     "note": "我复现了两个值，差异只来自提取方式：旧静态块去掉两格缩进后与新常量体逐行比对完全一致，41 行，sha 99716cbd；把新表项再去掉两格缩进后 sha 为 9e898f4f，与提交说明一致。表内容与顺序没有变化。"
+    },
+    {
+     "lead": "implementNotes 范围外观察：PolicyFactoryConfig 的 minEvidenceLength/minFileRefs/minToolCalls 是死参数",
+     "disposition": "out-of-scope-real",
+     "note": "规划第 5.3 节已登记为观察项，答复未授权处理，不在本包范围。"
+    },
+    {
+     "lead": "reviewSummaries / 提交说明 / 规划 2.4：“只有 chmod 777 与重定向 /dev/ 不再拦截（terminal DENIED_BINS 覆盖其余）”",
+     "disposition": "accepted-tradeoff",
+     "note": "提交说明与实测不符。复查者只核对了 DENIED_BINS 在命令位置上的覆盖，漏掉了未知 wrapper 加路径或转义写法，以及 sudo-rs/sudo.ws。由此造成的行为回退已作为 medium 报入 issues；这里只记录提交说明和复查结论的不准确。"
+    },
+    {
+     "lead": "提交说明：四处扫描计数、15/427 签名计数、RED 25/27 失败",
+     "disposition": "not-real",
+     "note": "逐项复现均一致。父提交快照的 Agent src/test 计数与提交说明相同（如 maxSessionTokens 30/18、needsSummary 14/21）；宿主与三仓均为 0（我另外扫了 Alembic/scripts、config、templates、skills、vendor）；快照为 15 个子路径、427 个绑定，提交未改 config 与 contract-surface；新测试在父提交上 25 条失败、2 条通过（通过的是保留项守护）。"
+    },
+    {
+     "lead": "审计新发现：terminal handler（生产路径）本身也放行未知 wrapper 加路径或转义的 DENIED_BINS（如 'caffeinate /usr/bin/sudo -i'），以及 sudo-rs/sudo.ws",
+     "disposition": "out-of-scope-real",
+     "note": "这个缺口在父提交上已存在（两个版本 checkTerminalCommandSafety 都判 safe），与 terminalSafety.ts:14 头注释“字面出现的 DENIED_BINS 由 (a) 兜底”的说法矛盾。修复点在 src/tools/runtime/handlers/terminalSafety.ts（DENIED_NAME_PATTERN 前导字符集和 normalizeBinName），不在 W2a-07 文件清单内，应由总控另行立项给 AlembicAgent 窗口。"
+    }
+   ],
+   "claims": [
+    {
+     "commit": "d8025c9",
+     "key": "W2a-07",
+     "severity": "medium",
+     "file": "src/agent/policies/SafetyPolicy.ts",
+     "claim": "删除 DANGEROUS_COMMANDS 后，SafetyPolicy 放行的命令不只 chmod 777 和重定向到 /dev/ 两类。有一类真正执行 sudo/dd/shutdown/reboot/halt/passwd/killall/mkfs 的命令，原先被策略层拦截，现在也放行了：外面套一层不在 EXEC_WRAPPERS 里的 wrapper，里面的危险程序写成路径（/usr/bin/sudo）或反斜杠转义（\\sudo）。现行 terminal 同源规则拦不住这类命令。规划 2.4 节与提交说明都断言只有 chmod 777 和 /dev/ 重定向两类由旧表独家提供，这个前提不成立。",
+     "evidence": "复现方法：git archive d8025c9^ 与 d8025c9 到 tmp 下两个快照，各放一个 vitest 探针，对同一批命令调用 new SafetyPolicy().checkCommand() 与 checkTerminalCommandSafety()（--maxWorkers=1）。结果如下。\n1）30 种 wrapper × 10 个目标，父提交拦截、本提交放行的命令有 180 条，例如 'caffeinate /usr/bin/sudo -i'、'caffeinate \\\\sudo -i'、'arch -arm64 /usr/bin/sudo -i'、'flock /tmp/l /bin/dd if=/dev/zero of=/dev/disk2'、'caffeinate /sbin/shutdown -h now'、'strace /sbin/reboot'、'doas /usr/bin/passwd'、'unshare /sbin/mkfs.ext4 /dev/sda1'、'caffeinate /usr/bin/killall Finder'。父提交拦截它们的是旧正则 \\bsudo\\b、\\bdd\\s+if=、\\b(shutdown|reboot|halt)\\b 等。两个版本上 terminal 判定都是 safe。\n2）不加 wrapper 时，'sudo-rs whoami'、'sudo.ws whoami'（真实存在的提权程序名）同样由拦截变为放行。\n原因：terminalSafety.ts:2260 的 normalizeBinName 只规整 basename、mkfs.* 和 GNU 前缀别名；terminalSafety.ts:1059 的注释写明 '/sudo' 这类写法不算 (a) 兜底命中；terminalSafety.ts:14 说明不在 EXEC_WRAPPERS 里的 wrapper 是 (b) 的已知盲区。本提交 SafetyPolicy.ts:60 改为只合并自定义黑名单，构造时既不打日志也不出诊断。新测试 agent-policy-budget-exit-narrowing.test.ts:172 只断言裸写的 'sudo whoami'，覆盖不到这些形态。\n影响面：四处扫描显示 src preset、profile、宿主与三仓都没有构造 SafetyPolicy，生产暴露为零。但这是公开类，还能经声明式 {type:'safety'} 构造（AgentProfileCompiler.ts:311），可见变化超出了规划写明的范围。",
+     "status": "refuted",
+     "votes": [
+      {
+       "refuted": true,
+       "reasoning": "结论：判定推翻（refuted=true）。主张的事实复现是准确的，但它说的行为是用户决定和包说明直接要求的删除带来的必然结果。真实调用路径上暴露为零。这个盲区归 terminalSafety，不能记到 d8025c9 头上。\n\n一、事实部分属实，我已复核\n我把 d8025c9 用 git archive 导出到 tmp 下的临时目录，用 vitest --maxWorkers=1 跑了一次探针，跑完已删除该目录。以下命令在 checkTerminalCommandSafety、SafetyPolicy.checkCommand、PolicyEngine.validateToolCall('terminal') 三处都判为放行：\n- 'caffeinate /usr/bin/sudo -i'\n- 'caffeinate \\sudo -i'\n- 'arch -arm64 /usr/bin/sudo -i'\n- 'flock /tmp/l /bin/dd if=/dev/zero of=/dev/disk2'\n- 'strace /sbin/reboot'\n- 'doas /usr/bin/passwd'\n- 'unshare /sbin/mkfs.ext4 /dev/sda1'\n- 'sudo-rs whoami'、'sudo.ws whoami'\n\n父提交上，旧正则 \\bsudo\\b、\\bdd\\s+if=、\\bmkfs\\b 等能命中这些写法，所以会拦截。对照组 '/usr/bin/sudo -i'、'caffeinate sudo -i'、'nice /usr/bin/sudo -i'、'sudo whoami' 在本提交上仍被拦截。\n\n二、这一行为是被明确要求的\n1. 用户决定：decisions.md:192 中 L5-P45 的推荐是“直接删除两个静态属性，不设废弃期”。用户 2026-10-20 的答复是“全部按推荐”。\n2. 包说明：run21-args.json 中 W2a-07 的 note 与规划 2.4 节第 2 步写的是“删除 DANGEROUS_COMMANDS 与构造器 104 行的合并语句……不设废弃期，不加 @deprecated”。\n3. 删掉合并语句，就会丢掉所有只由这组正则提供的覆盖，包括路径写法和未知 wrapper 写法。实施者只有两种办法保住这些拦截：\n   - 把正则表留成私有常量，这违反“删除合并语句”。\n   - 在 terminalSafety 里新增路径或未知 wrapper 规则。但 terminalSafety 不在 W2a-07 的文件清单里，而且第 7 节总控裁定要求“取不扩大范围的做法”，所以这样做属于越界。\n\n   规划还规定 RED 必须断言 'rg -n sudo src' 判为 safe，按位置无关正则保留 sudo 拦截与此直接冲突。\n\n三、按调用链追踪，真实路径不受影响\n1. 生产路径没有构造 SafetyPolicy：\n   - src 的 preset 和 profile 里没有 {type:'safety'} 声明。AgentProfileCompiler.ts:311 只是声明式构造的入口。\n   - 我在宿主 lib/bin/test/scripts、Plugin、Dashboard、Core 里搜索 new SafetyPolicy 与 type:'safety'，结果都是 0。\n2. 因此 runtimeBridge.ts:204 的 policies.get(SafetyPolicy) 在生产中为 null。GenerateAnalyze、ScanAnalyze 的 terminal.exec 是否放行，只取决于 terminal.ts:140 的 checkTerminalCommandSafety。这一判定在提交前后完全相同，上述写法在生产中提交前就已放行，本提交没有改变任何真实运行路径的结论。\n3. 盲区的归属：\n   - terminalSafety.ts 文件头第 14 行把“不在 EXEC_WRAPPERS 里的 wrapper”写明为 (b) 的已知盲区。\n   - 第 1059 行注释写明 '/sudo' 一类写法不算 (a) 兜底命中。\n   - normalizeBinName 只在识别出的命令位置上规整 basename。\n\n   所以这是 terminal 同源规则（L4-P08 一线）预先存在、生产可达的盲区，应当记到 terminalSafety 的负责人名下，而不是归为本提交的缺陷。\n\n四、关于“前提不成立”\n- 代码注释说“其中 chmod 777 与重定向到 /dev/ 两条只由它提供”，指的是 10 条正则条目里只有这两条在 terminal 规则中没有对应项。其余 8 条（rm、curl|sh、sudo、mkfs、dd、shutdown/reboot/halt、passwd、killall）在 terminal 侧都有对应规则，按条目口径这句话是成立的。不过对应规则只在识别出的命令位置生效，覆盖面不完全等价，所以这句话至多是措辞不够完整。\n- 提交说明“可见行为变化”一节逐字采用了包说明“提交说明须写明”的规定文本，生产无构造方这一点也如实写明。\n- 审阅摘要也写明，复核的是 DENIED_BINS 在命令位置上的覆盖。\n\n所以，就算文档说得不完整，也只是描述层面的问题，不构成调用链上的行为缺陷。\n\n建议：这组命令可以作为观察项转交 terminalSafety 的负责人（未知 wrapper 加路径或反斜杠形式的 DENIED_BINS 绕过），不需要回退或返工 d8025c9。\n\n相关文件：\n- <workspace>/AlembicAgent/src/agent/policies/SafetyPolicy.ts\n- <workspace>/AlembicAgent/src/tools/runtime/handlers/terminalSafety.ts\n- <workspace>/wakeflow-ledger/AlembicAgent/module-review-2026-10-01/decisions.md\n- <workspace>/wakeflow-ledger/AlembicAgent/module-review-2026-10-01/w1-w2-plan-2026-10-21.md"
+      },
+      {
+       "refuted": true,
+       "reasoning": "我判 refuted=true。主张描述的行为能复现，但它是包说明明确要求的删除的必然结果，不是本提交的实现缺陷。提交里真正不准确的只有说明性文字。\n\n一、复现结果：事实部分成立\n- 在 tmp 下用 git archive 建了 d8025c9 和 d8025c9^ 两个快照，node_modules 与 AlembicCore 都软链到工作区。两边各放一个 vitest 探针，用 --maxWorkers=1 运行。\n- 下面这些命令在父提交被 SafetyPolicy 拦截，在本提交放行：\n  - 'caffeinate /usr/bin/sudo -i'\n  - 'caffeinate \\sudo -i'\n  - 'arch -arm64 /usr/bin/sudo -i'\n  - 'flock /tmp/l /bin/dd if=/dev/zero of=/dev/disk2'\n  - 'caffeinate /sbin/shutdown -h now'\n  - 'strace /sbin/reboot'\n  - 'doas /usr/bin/passwd'\n  - 'unshare /sbin/mkfs.ext4 /dev/sda1'\n  - 'caffeinate /usr/bin/killall Finder'\n  - 'sudo-rs whoami'\n  - 'sudo.ws whoami'\n- 上面每一条在两个版本上的 checkTerminalCommandSafety 判定都是 SAFE。\n- 对照组：'sudo whoami'、'/usr/bin/sudo whoami'、'\\sudo whoami'、'caffeinate sudo -i'、'env /usr/bin/sudo -i'、'nohup /usr/bin/sudo -i'、'caffeinate /bin/rm -rf /' 在两版都拦截。'caffeinate /usr/bin/su' 在两版都放行，这是旧表本来就有的缺口。\n- 所以说\"旧表独家提供的不只 chmod 777 和 /dev/ 两类\"是对的。本提交 SafetyPolicy.ts 的类注释\"其中 chmod 777 与重定向到 /dev/ 两条只由它提供\"，以及实施记录里的\"Only chmod 777 and redirection into /dev/ stop being blocked\"，在事实上都不完整。\n\n二、为什么这不算本提交的缺陷\n1. 删除本身是包说明明确要求的。包说明原文要求\"删 DANGEROUS_COMMANDS 与构造器 104 行合并语句及相关注释（不设废弃期）\"。用户决定 L5-P45 写的是\"直接删除两个静态属性，不设废弃期；规则复用……现在做\"。删掉合并语句后，凡是只靠旧正则拦截的命令都必然放行，实施者没有既照做又保留这些拦截的余地。主张描述的放行，正是这条明确指令的确定性结果。\n2. 放行后的形态符合 L5-P45 的设计目标。目标是\"规则复用\"，即策略层结论等于 terminal 同源规则加自定义黑名单，两份规则不再各自漂移。删除后 SafetyPolicy 与 terminal handler 的判定完全一致，这就是该设计的预期结果。\n3. 缺口来自 terminalSafety，不在本包范围。不在 EXEC_WRAPPERS 里的 wrapper 加路径或反斜杠写法，是 terminalSafety.ts 第 14-15 行和第 1059 行注释里已登记的盲区，本提交没有改 terminalSafety.ts（两快照文件相同）。要补这个盲区，就得改 terminalSafety，或在策略层新加私有规则表。前者不在 W2a-07 的文件清单里，后者与\"删合并语句\"的指令冲突，而且第 7 节总控裁定要求\"一律取不扩大范围的做法\"。\n4. 生产上没有实际损失。我在宿主 lib/bin/test/scripts、Plugin 和 Core 里扫描 SafetyPolicy 与 {type:'safety'}，都是 0 处；Dashboard 只有 i18n 文案。src 里只在 AgentProfileCompiler.ts:311 的声明式分支构造它，没有任何 preset 或 profile 使用。真正执行命令时把关的是 terminal handler，而它对这些命令在提交前后都判 SAFE，所以生产行为没有任何变化。\n5. 提交说明里的可见变化条目，是规划\"提交说明须写明\"一节规定的原文，而且用的是\"……一类命令\"，没有声称只有这两类。\n\n三、残留问题（记为文档层观察，不是行为缺陷）\n- SafetyPolicy.ts 类注释\"两条只由它提供\"，以及规划 2.4 节\"只由它提供\"的前提，都把实际损失的覆盖面写窄了。准确的说法应补上：\"不在 EXEC_WRAPPERS 里的 wrapper 加路径或反斜杠写法的 DENIED_BINS 程序，以及 sudo-rs、sudo.ws 等带连字符或点的变体，也不再在策略层拦截，因为 terminal 同源规则对它们本来就是已知盲区。\"\n- 建议总控把这条记为文档更正。terminalSafety 的 wrapper 加路径盲区如需处理，应另行裁定，不归入本包。\n\n临时快照已删除，没有改动任何受跟踪的文件。"
+      }
+     ]
+    },
+    {
+     "commit": "d8025c9",
+     "key": "W2a-07",
+     "severity": "low",
+     "file": "src/agent/profiles/AgentProfileCompiler.ts",
+     "claim": "对已删除的 maxSessionTokens，编译期告警是唯一的运行时诊断，但它给出的替代建议不对：建议改为声明阶段预算 maxSessionInputTokens。阶段级 maxSessionInputTokens 只触发压缩，从不终止运行，替代不了被删除的“按累计停止”上限。按告警改配置的调用方会误以为运行仍有上限。",
+     "evidence": "告警文案见 d8025c9:src/agent/profiles/AgentProfileCompiler.ts:339-342：'... BudgetPolicy no longer stops the run on cumulative total tokens; declare a stage budget maxSessionInputTokens (executed in-stage by BudgetController) instead'。同一提交的 src/agent/runtime/BudgetController.ts:5 写着“只触发压缩与 L4 挂起，不做终止”，:20 写着“终止决策：会话预算只触发压缩”。要按 token 停止，必须同时声明策略层 maxSessionInputTokens 和阶段级 maxSessionInputTokens，否则会被 createStageOwnedBypassValidate 屏蔽。告警没有写明这一点。复查者已在 nonBlocking 中指出，提交未修改。",
+     "status": "refuted",
+     "votes": [
+      {
+       "refuted": true,
+       "reasoning": "结论：判定推翻。主张的事实内核成立：只声明阶段级 maxSessionInputTokens 时，运行不会按 token 停止。但它要证明的是\"告警给出的替代建议错误、会误导调用方\"，这一点在真实调用链上不成立，而且该行为来自用户已批准的决定。\n\n一、用户决定与包说明要求的就是这一行为。\n- 用户 2026-10-20\"全部按推荐\"答复了 L5-P08，原文见 layers/L5-agent-execution-decisions.json:58-59：会话 token 预算只由 BudgetController 执行，maxSessionTokens 随②删除，删除前由编译器告警。\n- 规划 2.4 节 W2a-07 第 3 步与包说明 note 要求两点：warnPolicySessionFields 改为\"已删除、被忽略\"；提交说明写明\"策略层 maxSessionTokens 不再按累计停止运行\"。\n- 所以\"删除后不再有按累计停止的总量上限、会话预算只归 BudgetController\"本身就是批准的设计，不存在需要补上的停止型替代。\n- 告警把调用方引向\"由 BudgetController 在阶段内执行的阶段预算\"，正是决定指定的唯一执行者。\n\n二、告警文案没有声称替代项会停止运行。文案先明确写出 \"has been removed and is ignored: BudgetPolicy no longer stops the run on cumulative total tokens\"，再写 \"executed in-stage by BudgetController\"，并没有说它会终止运行。\"会误以为仍有上限\"是推测。\n\n三、调用链实测：在 git archive d8025c9 快照里写了一次性 vitest，真实走 AgentRuntime.reactLoop，mock provider 每轮 input 600、output 600，maxIterations=12。结果如下：\n- A：无 budgetOverride 的单循环，只声明策略层 BudgetPolicy({maxSessionInputTokens:1000})。第 3 次调用就以 token_budget_exhausted 停止。\n  - 原因：无 budgetOverride 时，AgentRuntime.ts:836-837 以 policies.getBudget() 作本 loop 预算，PolicyEngine.ts:73 会投影 maxSessionInputTokens。\n  - 这样 createExitController 认为阶段已声明，不走 createStageOwnedBypassValidate。\n  - 声明式 profile 的 runtimeOverrides 不进入 budgetOverride（AgentRuntimeBuilder:94）。\n  - 因此单策略声明式 profile 只需在原 budget 声明里改成 maxSessionInputTokens，就同时得到 BudgetController 压缩和按累计 input 停止。\n  - 主张称\"必须同时声明策略层和阶段级\"，对这条主路径不准确。\n- B：有 budgetOverride 但不含 maxSessionInputTokens，被屏蔽，跑满 13 次，并写出 policy_session_limit_bypassed 诊断。\n- C：传入已删除的 maxSessionTokens，被忽略，13 次。这是决定要求的行为。\n- D：只有阶段级 maxSessionInputTokens，13 次，只压缩不停止。这是主张成立的那部分事实。\n\n四、\"必须两者都声明\"这一条件，告警体系其实写了。调用方按建议把字段写进 budget 声明后，同一函数的第二条告警（AgentProfileCompiler.ts:345-351）会写明：它按整次运行累计判定，并且在\"stage budget declares no maxSessionInputTokens\"的循环里被屏蔽（policy_session_limit_bypassed）。运行时屏蔽时也写同名诊断（B 中实测）。另外，开启 L4 时，阶段预算在 L4 失败且压力失控时会 hardStop（BudgetController.ts:433-445，AgentRuntime.ts:1321），所以\"从不终止\"也不绝对。\n\n五、性质：这是诊断文案措辞，不改变任何运行行为。复查者给出\"Approved, no blocking issues\"，并把它列为 nonBlocking。最多算措辞可以更直白（例如补一句\"没有总量上限的替代\"），构不成被审提交的缺陷。\n\n快照位于 <workspace>/AlembicAgent/tmp/skeptic-w2a07-cc，用后已删除，没有改动任何受 git 跟踪的文件。"
+      },
+      {
+       "refuted": true,
+       "reasoning": "判定：推翻（refuted=true）。主张描述的机制属实，但它不构成被审提交的缺陷：提交里没有能触发的错误程序行为，\"没有按 token 停止的替代上限\"正是用户决定和包说明要求的结果。\n\n一、主张中属实的部分（已按 d8025c9 源码核对）\n- BudgetController.checkBeforeLLMCall 在阶段级 maxSessionInputTokens 超阈值时只返回 action 'normal' 或 'compress'，模块头写明\"不做终止\"。唯一的例外是 L4 开启（默认关闭）且 L4 失败时的 hardStop。\n- 策略层 BudgetPolicy 的 maxSessionInputTokens 没有默认值。createExitController 只在阶段声明了 maxSessionInputTokens 时才不屏蔽 budget_session_input_tokens。所以要按 token 停止，策略层和阶段级两个字段必须同时声明。\n- 另外，阶段级 maxSessionInputTokens 只会在 PipelineStrategy.#getRetryBudgetSuppression 中压制 analysis_retry，不终止正在运行的循环。\n\n二、推翻理由\n1. \"运行不再有按累计 token 停止的上限\"是用户决定的行为，不是缺陷。\n   - L5-P08 的决定原文（layers/L5-agent-execution-decisions.json decisions/3，用户 2026-10-20\"全部按推荐\"）：\"会话 token 预算只由 BudgetController 执行，maxSessionTokens 随②删除（删除前由编译器告警）\"。也就是说，用户批准会话预算的唯一执行者是 BudgetController，而它按设计只做压缩，不终止运行。\n   - 规划第 2.4 节 W2a-07 和包说明都要求提交说明写明\"策略层配置的 maxSessionTokens 不再按累计停止运行（编译期告警）\"。决定和规划都没有要求、也没有授权设一个可替代的停止上限。\n   - 主张的核心不满是\"替代不了被删除的停止上限\"，这正是已批准的结果。\n2. 告警文案逐句为真，没有承诺存在上限。\n   - 第一句明确写了 \"BudgetPolicy no longer stops the run on cumulative total tokens\"。\n   - 后半句 \"declare a stage budget maxSessionInputTokens (executed in-stage by BudgetController) instead\" 把读者指向用户批准的唯一会话预算执行者。它没有说该字段会终止运行。\n   - 包说明对告警只要求写明\"已删除、被忽略\"，提交做到了，测试 agent-profile-compiler-session-fields 和 agent-policy-budget-exit-narrowing 也已锁定。\n   - \"调用方会误以为仍有上限\"是对读者理解的推测，不是可以复现的程序行为。\n3. 从复现视角看，触发面在生产中为零。\n   - 我在工作区根按规划第 1 节第 2 条重扫了 maxSessionTokens：宿主 lib/bin/test、Plugin、Dashboard、Core 都是 0 处。src 中只剩注释和告警用的字符串常量，没有 preset 声明策略层 maxSessionTokens。\n   - 告警只会被假想的外部声明式调用方触发。触发后，运行时行为（只压缩、不终止）与告警字面描述和 BudgetController 文档一致，不存在\"代码做了与说明不同的事\"。\n4. 复查记录：run21-partial3-result.json 中 W2a-07 的 blockingIssuesByRound 为空，复查结论为 Approved。这条措辞意见只是 nonBlocking 中的\"可改得更清楚\"的建议（\"can mislead\"），复查者没有把它判为缺陷。\n\n三、保留说明\n后半句的 \"instead\" 确实可能被读成\"功能替代\"，告警也没有提到\"要停止须同时声明策略层与阶段级 maxSessionInputTokens\"。这是一处可选的文案改进，不是提交引入的错误行为。\n\n有关文件：\n- <workspace>/AlembicAgent/src/agent/profiles/AgentProfileCompiler.ts（d8025c9:339-342）\n- src/agent/runtime/BudgetController.ts（d8025c9:5、20、242-334）\n- src/agent/runtime/ExitController.ts（d8025c9:626-638、689-760）\n- <workspace>/wakeflow-ledger/AlembicAgent/module-review-2026-10-01/layers/L5-agent-execution-decisions.json\n- <workspace>/wakeflow-ledger/AlembicAgent/module-review-2026-10-01/w1-w2-plan-2026-10-21.md（第 2.4 节 W2a-07 第 3 步，第 7 节）"
+      }
+     ]
+    }
+   ],
+   "lowNotes": []
+  },
+  {
+   "key": "W2a-08",
+   "commit": "94a6d15",
+   "verdict": "sound",
+   "summary": "结论：没有找到能举证的行为缺陷，判为 sound。\n\n**三项删除都按包说明做到了**\n- **C49**：resolveEvolutionRecipes、别名诊断常量与日志、类型字段 decayedRecipes、原 397 行的注释都已删除，期望集合改为 existingRecipes ?? []。语义与原来的 `!= null` 优先规则等价。\n- **C50**：submitToolNames 选项、`?? ['knowledge']` 读取、countSubmissions 的 names 参数都已删除，stageBuilders 的覆盖包装也去掉了，scan 的 rejection_gate 直接引用 producerRejectionGateEvaluator。在默认 ['knowledge'] 下，新旧计数逻辑恒等。scan 管线原本就强制 ['knowledge']，所以运行行为完全不变；insight 预设在宿主不传该键时也不变。\n- **C51**：opts 改为必填，assertScanPipelineOpts 的运行期校验保留。JS 调用方不传 opts 时仍抛带字段名的 Error，这是明确报错，不是静默降级。\n\n**引用与签名**\n- 宿主与三仓（含 scripts/、bin/）对这 4 个符号都是零代码引用，宿主也没有在传入现在被忽略的参数。\n- 签名快照在父提交和本提交之间没有变化，仍是 15 个子路径、427 个绑定，deprecatedPendingNarrowing 无相关登记，与提交说明一致。\n\n**测试**\n- 新测试在改前代码上 9 条中 7 条失败，在改后代码上通过；agent-surface-floor 和规划列出的回归文件也都通过。\n- 全量回归里只有 2 条失败，两条在父提交快照上同样失败，属环境问题（快照缺 dist、包根位于 tmp 下）。\n- 防回退守护有两层：AST 断言锁定 src 中不再出现被删字段与回退函数的标识符，编译器探针锁定 opts 必填和 decayedRecipes 作为多余属性被拒绝。\n\n**仓库规则**\n- 没有新增 catch、as any 或非 Error 的 throw，花括号齐全，注释是简体中文。\n\n**已知取舍（不算缺陷）**\n- 仍传 decayedRecipes 的 JS 调用方会得到空期望集合，门直接 pass，而且没有任何诊断。这是规划 RED 明确要求的“不打别名日志”，加上决定③，宿主也确实没有写入方，所以按取舍接受。\n- submitToolNames 因为 GateStrategyContext 保留了索引签名，TS 调用方传入时也不会编译报错，只会被忽略。这个索引签名是透传整个 strategyContext 所需，宿主也不传该键，按取舍接受。\n\n**只记入 summary 的小问题**\n- 新注释 gateEvaluators.ts:361 说“唯一写入方是 runEvolutionAudit”，但宿主 DimensionRuntimeBuilder.ts:252 也会给 generate-dimension 管线写 existingRecipes，该管线会复用 evolution_gate。表述不准，但不影响删除 decayedRecipes 的正确性判断。\n- 提交说明的四处扫描计数是改前的值，没有标注；扫描范围也没有单列 Alembic/scripts（实测为 0）。\n- 新测试里“无别名日志”的断言在改后代码上平凡成立，靠 AST 守护补足。\n\n**跨仓**\n- 宿主链接的 Agent dist 仍是旧构建，需要 Agent 重建 dist 后由宿主窗口跑构建和单测才算验收。\n\n审计期间没有改动任何受 git 跟踪的文件，临时快照目录已删除。",
+   "tested": "git show 94a6d15 --stat / 各文件 diff；git show 94a6d15:test/gate-evaluators-scan-stage-narrowing.test.ts；\ngit grep -n -w <decayedRecipes|submitToolNames|producerRejectionGateEvaluator|buildScanPipelineStages|resolveEvolutionRecipes|DECAYED_RECIPES_ALIAS_LOG_MESSAGE> 94a6d15；\n工作区根执行：rg -n -w <符号> --glob '!**/node_modules/**' --glob '!**/dist/**' --glob '!**/vendor/**' --glob '!**/coverage/**' Alembic AlembicPlugin AlembicDashboard AlembicCore AlembicAgent/scripts AlembicAgent/bin AlembicAgent/config AlembicAgent/docs（含各仓 scripts/、bin/；只有 CHANGELOG 有文字提及）；\nrg -l -w decayedRecipes|submitToolNames Alembic/node_modules/@alembic/agent/dist（确认宿主链接的 dist 是旧构建）；\ngit archive 94a6d15 和 94a6d15^ 分别解到 AlembicAgent/tmp/audit-w2a08-{post,pre}，node_modules 软链，用后已删除；\npost：tsc -p tsconfig.json --noEmit（exit 0）；biome check 两个 src 文件和两个测试文件（通过）；lint-agent-public-api-boundary、lint-implicit-keys、lint-layer-contract、lint-doctrine 均 OK；\npost：vitest run --maxWorkers=1 test/gate-evaluators-scan-stage-narrowing.test.ts test/agent-surface-floor.test.ts → 234/234 通过；\npost：vitest run --maxWorkers=1 agent-lifecycle、analysis-quality-gates、contract-surface、forced-summary、generate-evolution-handoff、insight-gate-analyze-retry-prompt、pipeline-preset-fast-retry-prompt、pipeline-strategy-analysis-gate-handoff → 8 个文件，365/365 通过；\npost：vitest 全量（排除 redaction-floor-performance、redaction-source-policy-performance、redaction-floor-fuzz）→ 189 个文件中 187 个通过，7776 条用例通过、2 条失败（conversation-soul-resolution、entrypoint-effects）；这 2 条在 pre 快照上同样失败，原因是快照缺 dist、包根位于 tmp 下，属环境问题，与本提交无关；\nRED：把新测试复制到 pre 快照后跑 vitest → 9 条中 7 条失败（别名 retry、submitToolNames 双向、包装引用不同一、AST 命中 11 处、countSubmissions 参数 ['toolCalls','names']、编译器探针无诊断），2 条“保留项”用例改前即通过；\n按提交前后对 4 个符号做 rg -w 计数；读取父提交与被审提交的签名快照，均为 15 个子路径、427 个条目，deprecatedPendingNarrowing 无相关登记；\nverify-agent-validation-floor 在快照上只因缺 dist 导致 packEntryCount 失败（环境原因），其余检查通过。",
+   "crossRepoImpacts": [
+    "Alembic（宿主）通过 node_modules/@alembic/agent 链接到 ../../../AlembicAgent 读取 Agent 的 dist。目前 dist 仍是旧构建：rg -l -w -e decayedRecipes -e submitToolNames Alembic/node_modules/@alembic/agent/dist 命中 dist/agent/evaluation/gateEvaluators.js、stageBuilders.js 和 gateEvaluators.d.ts，所以本提交的行为在宿主侧还没有生效。宿主源码（lib/bin/test/scripts）对 decayedRecipes、submitToolNames、producerRejectionGateEvaluator、buildScanPipelineStages 都是零引用；Alembic/CHANGELOG.md:278 只是文字提及。预期宿主不用改代码，但按规划第 1 节第 7 条，要等 Agent 重建 dist 后由宿主窗口跑构建和单测才算验收。另外，宿主 DimensionRuntimeBuilder.ts:252 会把 existingRecipes 写进 generate-dimension 的 strategyContext，这条链不受影响。"
+   ],
+   "leadsTriage": [
+    {
+     "lead": "implementNotes：四处零引用复核结果与规划一致（decayedRecipes src11/test9，submitToolNames src4/test2，producerRejectionGateEvaluator src11/test14，buildScanPipelineStages src9/test31；宿主与三仓为 0）",
+     "disposition": "not-real",
+     "note": "我在被审提交前后各做了快照，用 rg -w 复核：提交前 src/test 计数逐项与提交说明一致，提交后是 1/14、3/11、10/19、9/42。工作区根下整个 Alembic（含 scripts、bin）以及 AlembicPlugin、AlembicDashboard、AlembicCore 和 AlembicAgent/scripts、config、docs 都没有代码命中，只有 Plugin 和宿主各自的 CHANGELOG 有文字提及。没有发现宿主仍在传入现在会被静默忽略的参数。"
+    },
+    {
+     "lead": "nonBlocking：工作树扫描与实施者计数不同（Agent 仓 producerRejectionGateEvaluator test 19、buildScanPipelineStages test 42），提交说明应写明计数是改前还是改后",
+     "disposition": "accepted-tradeoff",
+     "note": "属于提交说明问题。提交说明里的计数是改动前的值（已用父提交快照复核一致），但没有标明是“改前”；改后多出来的是新测试文件的命中。宿主与三仓为 0 的结论不变。"
+    },
+    {
+     "lead": "implementNotes：规划行号漂移（legacy 用例实际 693-712、not.toHaveProperty 在 1360、无参调用约 1505）",
+     "disposition": "not-real",
+     "note": "规划基线是 f91fc86，行号漂移属正常。被审提交里 agent-surface-floor.test.ts:1360 的 not.toHaveProperty('decayedRecipes') 保留了，1506 行改为经 cast 无参调用，仍抛 /opts\\.task/。"
+    },
+    {
+     "lead": "nonBlocking：agent-surface-floor 的 legacy 别名用例只删了 decayedRecipes 断言，source=null 的两条断言改名保留，提交说明应说明",
+     "disposition": "not-real",
+     "note": "提交说明的“测试”段已写明这一点（保留在改名后的用例 'treats a missing source as no decisions against the current recipe set' 里）。保留的两条断言与别名无关，不削弱删除意图。"
+    },
+    {
+     "lead": "nonBlocking：countSubmissions 的 tool === 'knowledge' 与 isKnowledgeSubmit 重复判断，可简化为 filter(isKnowledgeSubmit)",
+     "disposition": "not-real",
+     "note": "toolOutcomes.ts:62-65 的 isKnowledgeSubmit 本身已经检查 tool==='knowledge'，所以这里只是多读一次观察，行为等价。新旧逻辑在默认 ['knowledge'] 下也完全等价：names.includes(tool) && (tool!=='knowledge'||isKnowledgeSubmit) 恒等于 tool==='knowledge'&&isKnowledgeSubmit。不是缺陷。"
+    },
+    {
+     "lead": "nonBlocking：删除别名日志后“无别名日志”断言在改后代码上平凡成立",
+     "disposition": "accepted-tradeoff",
+     "note": "我把新测试放到父提交快照上实测：9 条用例中 7 条失败，其中“ignores a JS caller…”那条在改前得到 retry、totalRecipes=2。删除本身另有 AST 守护锁定（DECAYED_RECIPES_ALIAS_LOG_MESSAGE/resolveEvolutionRecipes 标识符为 0）。不打别名日志是规划 RED 的明确要求。"
+    },
+    {
+     "lead": "nonBlocking / implementNotes：未跟踪目录 alembic-agent-architecture-atlas/ 的 readings.json 与快照仍引用已删除的 gate-evaluators-decayed-recipes-alias-diagnostic.test.ts",
+     "disposition": "out-of-scope-real",
+     "note": "情况属实：rg 命中 evidence/readings.json 和 5 个 snapshot.json。但该目录未跟踪、未被忽略，归属他人，不在本包范围内，也不影响本提交的正确性。"
+    },
+    {
+     "lead": "implementNotes：主检出 test/agent-runtime-internal-cleanup.test.ts 是别人的在途改动（biome 格式错误、1 条失败）",
+     "disposition": "out-of-scope-real",
+     "note": "当前工作树里这个文件已经没有差异，它的改动已随父提交 78c3e89 落地。我在被审提交快照上跑全量（排除性能/fuzz）时，这个文件没有出现在失败列表里。与本包无关。"
+    },
+    {
+     "lead": "implementNotes：两个脱敏性能门在高负载下纯 HEAD 也失败",
+     "disposition": "out-of-scope-real",
+     "note": "按本轮要求没有跑性能测试。这些门属于脱敏线，与本提交的 5 个文件无关。"
+    },
+    {
+     "lead": "reviewSummaries：signatureHash 只由导出名与运行时种类计算，快照 15/427 不变，contract-surface 无需改",
+     "disposition": "not-real",
+     "note": "已复核：父提交和被审提交的 config/agent-public-api-signatures.json 内容相同，stableExportSignatures 都是 15 个子路径、427 个条目；deprecatedPendingNarrowing 里没有这三项。本提交没有改 prompts/index.ts，contract-surface.test.ts 在快照上通过。与规划第 3 节的终值 15/415 不冲突（本包本来就不删绑定）。smoke:public-signatures 需要构建，按要求没有跑。"
+    },
+    {
+     "lead": "implementNotes：下游宿主零改动，Agent 重建 dist 后由宿主窗口验收",
+     "disposition": "cross-repo",
+     "note": "宿主链接的 Agent dist 仍含旧字段，需要重建后由宿主验收，已写入 crossRepoImpacts。宿主源码零引用。"
+    },
+    {
+     "lead": "提交说明：“期望集合只来自 strategyContext.existingRecipes（唯一写入方是 runEvolutionAudit）”（同一表述也在 gateEvaluators.ts:361 的新注释中）",
+     "disposition": "accepted-tradeoff",
+     "note": "这是我自查发现的提交说明/注释与实测不符。宿主 Alembic/lib/recipe-pipeline/generate/execution/DimensionRuntimeBuilder.ts:252 也会把 existingRecipes 写进 generate-dimension 的 strategyContext，该管线在 hasExistingRecipes&&!prescreenDone 时复用 evolution_gate（AgentStageFactoryRegistry.ts:261-283），所以“唯一写入方”的说法不准。不影响删除 decayedRecipes 的正确性：decayedRecipes 的写入方确实为 0。"
+    }
+   ],
+   "claims": [],
+   "lowNotes": []
+  },
+  {
+   "key": "W2a-09",
+   "commit": "33331c8",
+   "verdict": "sound",
+   "summary": "结论：sound。我没有找到能举证的行为缺陷，也没有发现越出范围或自证式的测试。\n\n实现与规划的对照：规划第 2.4 节 W2a-09 的六个步骤都已落地。\n- 被删的 8 个运行时绑定、类型 DimensionFlushManifest，以及 ConversationStore 的 list/delete/cleanup/estimateTokens/summarize、两个 getQualityMetrics、BudgetInput.signalBus 都已删除。\n- 摘要辅助项（SUMMARY_*、summaryLine、#selectSummaryWindow、私有 AiProvider 接口）一并删除。\n- 保留项都还在：#deleteConversationFile、isSummaryMessage、hasSummary 推断、load 的旧摘要保留逻辑、isSearchAction、DistilledContext、EVOLVER_TOOLS、v1 buildProducerPrompt，以及 createGenerateStrategy 的函数本体。\n- context/index.ts 的显式名单与父提交 `export *` 的名集逐一核对过：7 个值 + 9 个类型，只少了 createGenerateStrategy。\n\n签名计数：快照里 '.' 146、./context 19、./memory 13、./prompts 28，15 个出口合计 419（父提交 427），与规划第 3 节和提交说明一致。contract-surface 直接从 src 导入模块，按 smoke 口径重算 4 个子路径的名集、种类与 sha256，结果与快照一致；其他子路径都不转出 context、memory、prompts。\n\n零引用与“静默忽略”：\n- 被删名字在宿主（含 scripts、bin、config、docs）和三个仓库都是 0 处。\n- 宿主对 ConversationStore 只做 new/create/append/load，从未调用 summarize，也没有对话列表路由。\n- 宿主和 Agent 内部的 resolve、createSystemContext 都不传 signalBus。\n- 旧形状的输入有两种结果：\n  - 访问被删的导出：ESM 链接时报 SyntaxError；\n  - 调用被删的方法：报 TypeError（不是函数）；\n  - 在对象字面量里带 signalBus：编译期报多余属性，探针锁定了这一点；\n  - 只有经变量传入的 signalBus 会在运行时被静默忽略，没有日志。目前没有任何调用方这样传，而且这里是功能删除，不是新的降级分支，所以不算缺陷。\n\n摘要删除后的替代路径：长对话的压缩只剩 load 的读取期预算裁剪（保留首条旧摘要和最新消息，插入截断标记，记 info）。宿主正是走这条路径（默认 12000 token）。磁盘上单个 JSONL 仍会无限增长、容量只靠 LRU 的 100 个对话封顶，这一点早于本包：summarize 本来就没有生产调用方。MemoryCoordinator 的 conversationLog 端口与 ConversationStore 结构上不再匹配，D5 已登记由 W2b 处理，运行时失败也会记 warn。\n\n测试质量：\n- 新测试在父提交的源码上 12 个用例失败，是真 RED。\n- 成员探针在父提交上 4 行都报错，不是空转；ConstructorParameters[1] 是必填参数。\n- signalBus 的 spy 用例在旧实现下会触发 send。\n- legacy-summary 和迁移后的索引、LRU、路径穿越用例在父提交上就能通过。它们的作用是锁定“无运行时行为变化”，断言看的是 load 输出和 index.json，不是照抄实现。\n- 删除项的防回退由 contract-surface（模块键、快照、原型断言、编译器探针、登记一致性）和 doc-drift 守住。\n\n仓库规则：本包没有新增 catch、as any 或 throw；注释为简体中文；biome、tsc 和全部非构建类 lint 都通过。\n\n只记录、不报为问题的注释措辞：\n- src/agent/prompts/index.ts:2 仍写“30 名集”，实际是 28；\n- config 中 deprecatedPendingNarrowing.description 开头仍写“②未答复、快照保持不变”；\n- ExplorationTracker 第 62-64 行注释称“退出原因由 ExitController 的 tracker_exit 结果携带”，但 detail 只带 phase/iter/submits，没有区分 scan_terminal、grace_exhausted、hard_limit 这三种子原因。被删的信号从未接线，所以实际可观测性没有损失。\n\n提交说明的小出入（signalBus 计数 6 对 7，扫描范围缺 scripts/，没写出扫描命令）已按本轮口径写进 leadsTriage。我补扫后结论不变。\n\n环境说明：entrypoint-effects 的 dist 用例和 validation-floor 的 packEntryCount 失败，都是因为快照里没有 dist、又禁止构建，与本提交无关。宿主还需要在 Agent 重建 dist 后做验收，这是计划内的下游步骤。",
+   "tested": "git show 33331c8 --stat；git show 33331c8 -- src docs config test（逐个文件看 diff）\ngit archive 33331c8 → AlembicAgent/tmp/audit-w2a09-33331c8（node_modules 软链；tmp/AlembicCore 软链已存在）\ngit archive 33331c8^ → AlembicAgent/tmp/audit-w2a09-parent，再放入本提交的 5 个测试文件和签名配置，并删去 summarize-budget 测试（做 RED 复核）\n在工作区根执行：rg -n -w '<SEARCH_TOOLS|createGenerateStrategy|extractHighPriorityFindings|DimensionFlushManifest|ANALYST_TOOLS|PRODUCER_TOOLS|getQualityMetrics>' --glob '!**/node_modules/**' --glob '!**/dist/**' --glob '!**/vendor/**' --glob '!**/coverage/**' Alembic/lib Alembic/bin Alembic/test Alembic/scripts AlembicPlugin AlembicDashboard AlembicCore AlembicAgent/scripts AlembicAgent/bin → 全部为 0；对整个 Alembic 仓库（含 config/docs）重扫同样为 0\nrg ConversationStore / '.summarize(' / 'conversations' 路由 / signalBus 与 budget、tracker 的共现 / '@alembic/agent(/context|/memory|/prompts)' 导入（宿主与三仓）\ngit grep -n -w <各符号> 33331c8^ -- src test scripts bin（核对提交说明中的计数）\nnpx tsc -p tsconfig.json --noEmit（快照）→ 通过\nnpx biome check src/agent/context src/agent/memory src/agent/prompts 与 5 个测试文件 → 通过\nnode scripts/{lint-agent-public-api-boundary,lint-agent-import-boundary,check-agent-space-edges,lint-layer-contract,lint-doctrine,lint-naming,lint-implicit-keys,lint-provider-neutral-kernel}.mjs → 全部 OK\nnode ../AlembicCore/scripts/lint-consumer-core-imports.mjs . --config config/core-import-boundary.json → OK；node ../AlembicCore/scripts/lint-retired-symbols.mjs . --dirs=src,test → OK\nnode scripts/verify-agent-validation-floor.mjs → 只有 packEntryCount 3 低于下限 432 一项失败，原因是快照里没有 dist 且禁止构建，属于环境原因；其余检查（测试文件数、用例数、出口数、必需套件）均通过\nnpx vitest run --maxWorkers=1 test/contract-surface.test.ts test/memory-context.test.ts test/conversation-store-legacy-summary.test.ts test/ExplorationStrategies.test.ts test/agent-context-memory-doc-drift.test.ts test/entrypoint-effects.test.ts → 401 通过、1 失败；失败的是 entrypoint-effects 中要求 dist 的用例（报 dist/ missing），属于环境原因\nnpx vitest run --maxWorkers=1，16 个涉及公开面与预算的文件（pipeline-stage-session-budget、ai-provider、budget-controller-l4-switch、agent-runtime-grounding-block-limit、agent-policy-budget-exit-narrowing、llm-input-correctness、runtime-degrade-diagnostics、insight-gate-analyze-retry-prompt、BudgetController、ContextWindow、tool-system、agent-dcr-retirements、ActiveContext、insight-analyst-budget-baseline、agent-surface-floor、agent-lifecycle）→ 844/844 通过\nRED 复核（父提交源码 + 本提交测试与配置）：npx vitest run --maxWorkers=1，5 个文件 → 12 失败 / 385 通过\n在父提交快照中临时写入 test/__members.probe.ts，执行 npx tsc --noEmit --strict --module NodeNext ... → 4 行全部报 TS2322，证明成员探针不是空转；探针用后即删\n未运行：npm run build/check/smoke、全量 vitest、性能测试（依任务约束）\n收尾：rm -rf 两个临时快照；git status 与开始时一致",
+   "crossRepoImpacts": [
+    "Alembic（宿主，早于本包、与本包无关）：test/unit/AgentPublicSurfaceSmoke.test.ts:82-85 调用 ExplorationTracker.resolve({ logger }, { reset: true })。logger 不是 ResolveOptions 的字段，reset 也不是 BudgetInput 的字段；source 默认为 'user'，resolve 返回 null，所以 expect(tracker).toBeDefined() 实际上什么都没验证。它与 signalBus 无关，删除 signalBus 也没有改变 BudgetInput 是“全部字段可选”的类型，因此本包没有让这个测试变得更坏。修不修由宿主窗口决定。",
+    "Alembic（宿主，计划内的下游动作）：按规划第 1 节第 7 条，宿主要在 Agent 重建 dist 后跑构建与单测，才算验收。我扫描了宿主 lib/bin/test/scripts/config 和三个仓库（含各自的 scripts/），被删除的名字命中 0 处。宿主只对 ConversationStore 调用 new/create/append/load（Alembic/lib/http/routes/ai.ts:517-555），预期宿主零改动。test/integration/MemoryCoordinator.test.ts 里的 conversationLog: null 按 D5 在 W2b 处理。"
+   ],
+   "leadsTriage": [
+    {
+     "lead": "implementNotes：任务规则 4 中“15 个出口 / 451 个绑定”是通用模板文字，本包按包说明执行 427→419",
+     "disposition": "not-real",
+     "note": "451 是规划第 3 节表格里的基线。前序 W2a 包已降到 427，本包降到 419，W2a-11 再降到 415，与第 3 节一致。我在提交快照上加总 config 中 15 个出口的 exportCount，结果是 419；父提交是 427。"
+    },
+    {
+     "lead": "implementNotes 范围外 1 / nonBlocking 3：在包文件清单之外改了 docs/memory-runtime.md 一句",
+     "disposition": "accepted-tradeoff",
+     "note": "原句“摘要生成期间的对话变更会使旧结果失效”在删除 summarize 后不再成立，新句子与代码相符。只改了一行，W2a-10 改的是第 25、27 行，两者不冲突。"
+    },
+    {
+     "lead": "implementNotes 范围外 2 / nonBlocking 3：删除 conversation-store-summarize-budget.test.ts，新增 conversation-store-legacy-summary.test.ts",
+     "disposition": "accepted-tradeoff",
+     "note": "旧文件的 4 个用例全部针对 summarize（第 54-209 行）。规划要求“首条为 [对话摘要] 的历史文件在 load 超预算时仍保留摘要、hasSummary 为 true”的回归，这条回归落在新文件里，是用可观察行为做断言，不是照抄实现。"
+    },
+    {
+     "lead": "implementNotes 范围外 3 / nonBlocking 5：MemoryCoordinator 的 ConversationStoreLike 端口仍要求 summarize，真实的 ConversationStore 在结构类型上已不满足它",
+     "disposition": "accepted-tradeoff",
+     "note": "规划第 2.4 节第 4 步明确规定不得把端口删除提前，第 4 节 D5 行已经登记“删除 conversationLog 端口”。src 和宿主都没有注入过真实的 ConversationStore（宿主传 null），tsc 能通过。即使有 JS 调用方注入，onConversationUpdated 也会在 catch 里记 warn（MemoryCoordinator.ts:736-741），不会静默失败。"
+    },
+    {
+     "lead": "implementNotes 范围外 4 / nonBlocking 8：docs/side-effect-doctrine-census.md:50 引用的 ConversationStore.ts:25,68 已过时",
+     "disposition": "out-of-scope-real",
+     "note": "父提交里 pathGuard 已经在第 38、116 行，不是 25、68，说明过时早于本包；本包把它们移到第 36、104 行。这是真实存在的文档漂移，但不是本包引入的，也不影响行为。"
+    },
+    {
+     "lead": "implementNotes 范围外 5：宿主 AgentPublicSurfaceSmoke 向 resolve 传入 { reset: true }",
+     "disposition": "cross-repo",
+     "note": "已核实宿主测试第 82-85 行。resolve 默认 source='user'，返回 null，toBeDefined 等于没断言；问题早于本包，与 signalBus 无关。已写进 crossRepoImpacts。"
+    },
+    {
+     "lead": "implementNotes 范围外 6：MemoryFlushContract 头注释已不再提 completeDimension，W2a-10 的注释项可能已无事可做",
+     "disposition": "not-real",
+     "note": "被删的 DimensionFlushManifest 正是“completeDimension 的数据保全清单”，因此改写头注释属于本包第 2 步的范围。之后的 W2a-10（3726766）又补写了这个头注释，两包不冲突，也没有遗漏。"
+    },
+    {
+     "lead": "nonBlocking 1：src/agent/prompts/index.ts:2 仍写“@alembic/agent/prompts 的 30 名集”",
+     "disposition": "accepted-tradeoff",
+     "note": "确实过时，现在快照是 28。但这只是注释措辞，权威计数由签名快照和 contract-surface 锁定，不影响正确性判断，已写进 summary。"
+    },
+    {
+     "lead": "nonBlocking 2：deprecatedPendingNarrowing.description 开头仍写“②未答复前只加废弃标注、stableExportSignatures 保持不变”",
+     "disposition": "accepted-tradeoff",
+     "note": "确实已过时，但它只是配置描述文字，测试只要求其中包含 ②。按规划第 3 节，W2b 收尾时会清空或改写这份登记。已写进 summary。"
+    },
+    {
+     "lead": "nonBlocking 4：迁移后的 memory-context 用例和新的 legacy-summary 用例在提交前的源码上就能通过，不是 RED",
+     "disposition": "not-real",
+     "note": "我做了实测：父提交的源码配本提交的测试与配置，12 个用例失败、385 个通过（编译器探针、原型断言、模块键与哈希、signalBus spy、doc-drift）。legacy-summary 用于锁定“无运行时行为变化”，规划把它列为“新增回归”而非 RED。我还单独在父提交上跑了成员探针，4 行都报 TS2322，说明探针不是空转。"
+    },
+    {
+     "lead": "nonBlocking 6：经手改索引里的 '.'、'..' 走 LRU 淘汰时，删除路径没有直接测试",
+     "disposition": "not-real",
+     "note": "#loadIndex 的过滤确实放行 '.' 和 '..'（只拒绝 / \\\\ \\0 与空串）。但 #deleteConversationFile 先调用 #conversationPath，后者对 '.'、'..' 抛 Invalid conversation id，异常被 catch 后记 warn，不会越出目录。旧的 delete 测试也只覆盖了含 '/' 的 id。"
+    },
+    {
+     "lead": "nonBlocking 7：规划要求逐步分提交，实际六步合成一个提交",
+     "disposition": "accepted-tradeoff",
+     "note": "第 7 节已把执行方式改为在 main 上并行实施；第 1 节规定“包是提交单元”，第 2.4 节只要求每步与它的登记移除、快照更新落在同一提交，合成一个提交满足这些要求。"
+    },
+    {
+     "lead": "提交说明：四处扫描范围没有列出 Alembic/scripts、AlembicAgent/scripts，也没写出实际执行的 rg 命令（规划第 1 节第 2 条要求“扫描命令与各处计数写进提交说明”）",
+     "disposition": "accepted-tradeoff",
+     "note": "提交说明与要求不完全一致。我补扫了 Alembic/scripts、Alembic/bin、AlembicAgent/scripts、AlembicAgent/bin，以及整个 Alembic 仓库（含 config 和 docs）、AlembicPlugin、AlembicDashboard、AlembicCore，7 个被删名字全部为 0，结论不受影响。"
+    },
+    {
+     "lead": "提交说明：“signalBus：Agent 中只有 ExplorationTracker 6 处”和“getQualityMetrics：test 2 处断言”的计数",
+     "disposition": "accepted-tradeoff",
+     "note": "提交说明与实测有小出入。在父提交上执行 git grep -w：signalBus 在 src 有 7 行（ExplorationTracker 第 69、84、178、298、299、877、880 行）；getQualityMetrics 在 test 有 5 行（ExplorationStrategies 中 2 行断言，doc-drift 中 3 行，提交也改了其中的断言）。范围与结论不变。"
+    },
+    {
+     "lead": "reviewSummaries：构造函数第二参数是必填，所以编译器探针不是空转",
+     "disposition": "not-real",
+     "note": "已核实：ExplorationTracker.ts:149 的签名是 constructor(strategy, budget: BudgetInput)，没有默认值，ConstructorParameters[1] 就是 BudgetInput。审阅者的这个说法成立，不构成缺陷。"
+    }
+   ],
+   "claims": [],
+   "lowNotes": []
+  },
+  {
+   "key": "W2a-10",
+   "commit": "3726766",
+   "verdict": "sound",
+   "summary": "结论：没找到可举证的行为缺陷，判定 sound。\n\n**删除面与签名计数**\n- 包说明与规划第 2.4 节列出的删除项全部落地：ActiveContext 9 个方法、静态 fromJSON 与 lightweight 选项，MemoryCoordinator 6 个方法、dispose 与 DimensionScopeConfig.lightweight，SessionStore 6 个方法，以及两个 migrateFromLegacy 和 #mapLegacyType。\n- dispose 的删除有第 7 节第 5 项总控裁定和包说明 note 授权，宿主零引用。\n- 删除后，所有删除名在宿主 lib/bin/test/scripts 与 Plugin/Dashboard/Core 的引用都是 0。Plugin 的 saveCheckpoint 是其自有实现，Plugin/Dashboard 没有代码导入 @alembic/agent。Agent src 只剩注释。\n- stableExportSignatures 前后逐项相等，15/419 不变，与第 3 节“只删成员、快照不变”和随后 W2a-11 的 419→415 衔接一致。deprecatedPendingNarrowing.members 37→10。contract-surface 双向一致校验和全部快速 lint 都通过。\n\n**运行时语义**\n- lightweight 的 5 处死分支删除后，recordToolCall 与 buildContext 的逻辑与原 lightweight=false 路径逐行等价。\n- `#updatePlan` 改为接收当前计划，语义不变。\n\n**旧形状输入与磁盘旧数据**\n- 调用已删方法：TypeScript 编译报错，JS 调用时抛 TypeError。\n- 传 `{lightweight: true}`：类型层报多余属性错误；运行时 JS 调用方会被静默忽略，没有诊断。但宿主与三仓没有任何调用方会传它，与 W2a-08 对退役选项的处理先例一致，因此不报缺陷。\n- 磁盘旧数据：\n  - `.asd/bootstrap-checkpoint/session-store.json`、`episodic-memory.json`、`.asd/memory.jsonl` 在提交前就没有生产读取方（loadCheckpoint 和 migrateFromLegacy 从未被调用），提交后同样不读、不改、不删。\n  - SessionStore 快照经 fromJSON/validateSessionStoreShape 的校验逻辑未改，旧快照中不带 reportDimId 的独立证据仍保留。\n  - 所以本提交没有引入新的静默丢数据路径。代价是旧 memory.jsonl 从此没有任何迁移入口，这是决定②批准的取舍。\n\n**测试与防回退**\n- RED 成立：父提交源码配新测试，12 例失败。memory-retired-members 用真实编译器探针、原型断言、源码正则和登记断言锁定每个删除项。\n- 我对 seedPlan 做了 130 次逐次对照，结果与旧种法等价。对 clear() 授权泄漏和轮次关闭两处改写做了变异测试，改写后的断言都能杀死变异。\n- 唯一的弱测试是 'never writes persistent memory…'，它在父提交源码上也通过，不影响判断。\n- 代码规则：没有新增 catch、as any 或非 Error 的 throw，新注释为简体中文，biome 通过。\n\n**提交说明与文档措辞**\n已按口径写进 leadsTriage，标为 accepted-tradeoff：\n- “宿主只 dispose SessionStore”：宿主目前什么都不 dispose，D15 未落地。\n- “宿主断点续跑用 toJSON/fromJSON”：宿主生产的 restoredEpisodic 恒为 null，实际续跑走 Core 的维度检查点。\n- docs/memory-runtime.md:27 有同样表述，不影响删除的正确性，D15 验收时应一并订正。\n\n**范围外遗留**\n都已被实施者记录，标为 out-of-scope-real：\n- getDiagnostics 恒为空、append 端口无人调用。\n- clear() 已没有生产调用方。\n- side-effect-doctrine 配置与 census 文档过时。\n\n**环境说明**\n全量回归中 entrypoint-effects 与 conversation-soul-resolution 两例失败，在父提交快照上同样失败，原因是快照缺 dist，属环境问题，与本提交无关。",
+   "tested": "git -C AlembicAgent show 3726766 --stat 与各文件 diff；git archive 3726766 与 3726766^ 分别解到 AlembicAgent/tmp/audit-w2a10-post 与 tmp/audit-w2a10-pre（node_modules 软链；../AlembicCore 经已有的 tmp/AlembicCore 软链），另建 tmp/audit-w2a10-red（父提交源码加提交后测试）和 tmp/audit-w2a10-mut（变异副本），用后全部删除，未改动任何受跟踪文件。\n1) 四处扫描（含 scripts/）：bash 脚本，按 `rg -n -w <sym> --glob '!**/node_modules/**' --glob '!**/dist/**' --glob '!**/vendor/**' --glob '!**/coverage/**'` 依次扫 post/src、post/test、post/scripts、Alembic/lib、Alembic/bin、Alembic/test、Alembic/scripts、AlembicPlugin、AlembicDashboard、AlembicCore，覆盖 21 个删除名和 6 个通用词；并在父提交快照上复数 Agent src/test。\n2) 在 post 快照运行 `npx tsc -p tsconfig.json --noEmit`：通过，确认检查了 290 个 src 文件。\n3) 在 post 快照运行 `npx biome check <提交涉及的 18 个 ts/json 文件>`：通过。\n4) 在 post 快照运行 `npm run -s lint:public-api-boundary / lint:agent-import-boundary / lint:core-import-boundary / lint:doctrine / lint:implicit-keys / lint:layer-contract / lint:retired-symbols`：全部 OK。`verify:validation-floor` 报 packEntryCount 3 < 432，父提交快照同样报错，原因是快照没有 dist，属环境问题。\n5) 在 post 快照运行 `npx vitest run --maxWorkers=1`，覆盖 11 个相关文件（memory-retired-members、ActiveContext、ExplorationStrategies、agent-lifecycle、memory-context、doc-drift、generate-analyze-budget、lazy-cleanup、strict-production-chain-closure、tool-pipeline-dead-links、contract-surface）：642/642 通过。\n6) 在 post 快照跑全量 vitest，排除 redaction-floor-performance、redaction-source-policy-performance、redaction-floor-fuzz：190 个文件中 188 个通过，7785 个用例通过。失败的 2 个是 entrypoint-effects（“dist/ missing”）和 conversation-soul-resolution，二者在父提交快照上同样失败，属环境问题。\n7) RED：在 red 快照跑被改的 10 个测试文件，4 个文件共 12 例失败（memory-retired-members 9、doc-drift 1、lazy-cleanup 1、strict-production-chain-closure 1），其余 579 例通过。\n8) seedPlan 等价性插桩：在 red 快照把两份 seedPlan 改成同时用旧 setPlan/updatePlan 种一份对照，再跑 ActiveContext 与 ExplorationStrategies（246 例通过）。130 次调用中 steps、迭代号与 planHistory 全部一致，只有 3 次标记夹具的 plan.text 不同。\n9) 变异：在 mut 快照注释 ActiveContext.clear() 的 `#planAuthorization = null`，'does not leak a pending authorization across clear()' 失败；注释 AgentRuntime.ts:697 的 `ctx.trace?.endRound?.()`，agent-lifecycle 'Runtime operation boundary' 中 9 例失败，其中包括改写成 toJSON().rounds/expectNoOpenRound 的各用例。\n10) 宿主与数据路径核查：rg 查 restoredEpisodic、session-store.json、episodic-memory.json、memory.jsonl、getDiagnostics、createDimensionScope、new MemoryCoordinator，并阅读 RuntimeInitializer.ts、DimensionRestoreState.ts、ProjectContextWorkflowFacts.ts、Core 的 WorkspaceResolver.ts:265。",
+   "crossRepoImpacts": [
+    "宿主 Alembic 需在重建 Agent dist 后跑构建与单测验收（计划第 1 节第 7 条），预期零改动。依据：宿主 lib/bin/test/scripts 中所有已删成员名的引用数都是 0；宿主生产只调用 DimensionRuntimeBuilder.ts:213 的 createDimensionScope(analystScopeId)（不传 config）；RuntimeInitializer.ts:100 构造 MemoryCoordinator 只传 persistentMemory/sessionStore/mode；integration/MemoryCoordinator.test.ts:68-73 的 mockPersistent 仍带 append，与保留的 PersistentMemoryLike 端口兼容。",
+    "派发行 D15（宿主在 generate 结束后 dispose SessionStore）尚未落地：宿主 lib/bin 里 rg -w dispose 只命中 timerRegistry 和 CacheCoordinator。docs/memory-runtime.md:27 与本提交说明写的“会话结束时只 dispose SessionStore”描述的是 D15 落地后的状态，验收 D15 时应同步核对这句文档。本提交本身不依赖 D15：MemoryCoordinator.dispose 在宿主中从未被调用。"
+   ],
+   "leadsTriage": [
+    {
+     "lead": "MemoryCoordinator.dispose 被删除，而包 dependsOn 写的是“不在本包（D15）”；第 4 节也把 D15 的 Agent 动作放在“Agent 随后”栏",
+     "disposition": "not-real",
+     "note": "包说明 note 原文带有【总控裁定（第 7 节第 5 项）】“四处零引用时随本包删除”，第 7 节第 5 项是更晚、更具体的裁定。D15 的 Agent 栏本身就写了“W2a 删除 MemoryCoordinator.dispose、改写 Agent 测试”。复扫结果：宿主 lib/bin/test/scripts 与 Plugin/Dashboard/Core 的引用为 0，Agent src 为 0，Agent 测试 19 处（D15 估 13 处）都已改写，与本包其它成员（如 setPlan 的 63 处测试引用）处理口径一致。宿主从未调用 MemoryCoordinator.dispose，删除不受宿主 D15 是否落地影响。"
+    },
+    {
+     "lead": "改动了包文件集之外的 4 个已有测试文件（strict-production-chain-closure、generate-analyze-budget、memory-session-store-lazy-cleanup、tool-pipeline-dead-links），并新增 memory-retired-members",
+     "disposition": "accepted-tradeoff",
+     "note": "逐个 diff 核对过：只删去对 dispose 的调用、删去 try/finally 包裹，或替换 ActiveContext.fromJSON 用例，没有夹带无关改动。提交 stat 中没有脱敏线的在途文件。"
+    },
+    {
+     "lead": "删除了只服务已删方法的用例：fromJSON 所有权、saveCheckpoint 原子写 3 例、dispose 清理告警、loadCheckpoint 读失败降级",
+     "disposition": "accepted-tradeoff",
+     "note": "计划第 2.4 节步骤 5 明文规定“原子写只服务 saveCheckpoint，随之删除”。L6-P08 的拒绝与补默认值覆盖已迁到 fromJSON 和 validateSessionStoreShape，其中“dimId 与键不一致时拒绝”在 memory-context 新用例中断言为 'dimension report key a does not match dimId b'。"
+    },
+    {
+     "lead": "MemoryCoordinator.getDiagnostics()、#writeFailures、MemoryWriteFailureDiagnostic 与 PersistentMemoryLike.append 已没有写入者或调用者，getDiagnostics 恒为空",
+     "disposition": "out-of-scope-real",
+     "note": "属实：src 中写入 #writeFailures 的只剩已删的 #recordMemoryWriteFailure。宿主与 Agent src 都没有 getDiagnostics/writeFailures 的消费者，提交前也从未有生产写入，所以没有行为变化。它们不在批准清单内，代码注释已说明，留给 W2b 收尾裁定。"
+    },
+    {
+     "lead": "ActiveContext.clear() 失去全部生产调用方",
+     "disposition": "out-of-scope-real",
+     "note": "属实，原调用方 completeDimension 与 dispose 在生产中本来就没人调用，不影响行为。不在批准清单，作为观察项记录。"
+    },
+    {
+     "lead": "config/side-effect-doctrine.json 的 timerRegistry agentUsage，以及 docs/side-effect-doctrine-census.md 第 16、53、88 行，仍描述 SessionStore 清理定时器与检查点恢复",
+     "disposition": "out-of-scope-real",
+     "note": "已在快照中核实：side-effect-doctrine.json:74 仍写“SessionStore owns its cleanup interval… checkpoint restoration reuses the receiving instance”，自 W1-04 起已过时。两份文件都不在本包，应编入后续文档修正。"
+    },
+    {
+     "lead": "deprecatedPendingNarrowing.description 开头仍写“待决事项②未答复前只加废弃标注”",
+     "disposition": "accepted-tradeoff",
+     "note": "本提交只在该字段末尾追加 W2a-10 的说明，没有改开头。这是措辞问题，lint 与 contract-surface 的双向一致校验都通过，留给 W2b 收尾时改写这个登记。"
+    },
+    {
+     "lead": "计划要求在 ActiveContext.test:930 用 recordToolCall 构造无回执动作，实际做不到，覆盖改到 ExplorationStrategies 的端口级用例；clear() 授权泄漏用例改用单步无标记探针",
+     "disposition": "not-real",
+     "note": "端口级新用例 'treats an action without a receipt as successful on the trace port' 直接覆盖 ok 缺席的情况。变异验证：在被审提交的副本中注释掉 clear() 里的 `this.#planAuthorization = null`，改写后的 'does not leak a pending authorization across clear()' 失败，说明改写后仍能抓到泄漏。"
+    },
+    {
+     "lead": "seedPlan（expectPlan+extractAndSetPlan）与旧 setPlan/updatePlan 语义不同（会消费授权；带标记文本的计划正文不同）",
+     "disposition": "not-real",
+     "note": "在父提交源码上给两个测试文件的 seedPlan 插桩，每次调用都与旧 setPlan/updatePlan 对照：130 次调用（65 处调用点，含参数化展开）的 steps、status、createdAt/lastUpdated 迭代号与 planHistory 增量全部一致，只有 3 次带“我的探索计划：”标记的夹具 plan.text 不同，与 helper 注释一致。没有测试断言 plan.text。"
+    },
+    {
+     "lead": "计划步骤 2 要求的“新旧种法 getPlan() 深相等”RED 没有随提交保留",
+     "disposition": "accepted-tradeoff",
+     "note": "旧方法删除后这条 RED 本来就无法保留。上面的插桩对照已独立复现等价性，结论与 helper 注释一致。"
+    },
+    {
+     "lead": "新用例 'never writes persistent memory from the coordinator once extractFromConversation is gone' 是弱断言",
+     "disposition": "accepted-tradeoff",
+     "note": "属实：把提交后的测试放到父提交源码上跑，该用例照样通过，属于自证式断言。真正锁定删除的是 memory-retired-members：在父提交源码上 9 个用例全部失败，带编译器探针、原型断言、源码与登记断言。这条弱用例不影响正确性判断。"
+    },
+    {
+     "lead": "SessionStore.fromJSON(store.toJSON()) 在类型层不能直接通过，宿主 RuntimeInitializer.ts:153 用 as 强转",
+     "disposition": "out-of-scope-real",
+     "note": "既有问题，本提交没有改动 fromJSON 的签名，也没有改 SessionStoreSchema 的逻辑（只改了注释）。保留面探针用 `const persisted: Record<string, unknown> = JSON.parse(...)` 绕过了它。"
+    },
+    {
+     "lead": "提交说明“运行时行为不变：宿主只 dispose SessionStore”",
+     "disposition": "accepted-tradeoff",
+     "note": "提交说明：与实测不符。宿主当前完全不 dispose SessionStore（Alembic/lib、bin 中 rg -w dispose 只命中 CacheCoordinator.ts:65、daemon-server.ts:186、api-server.ts:103 的 timerRegistry），这句描述的是 D15 落地后的目标状态。“运行时行为不变”的结论仍然成立，因为宿主也从未调用 MemoryCoordinator.dispose。docs/memory-runtime.md:27 有同样的表述。"
+    },
+    {
+     "lead": "提交说明“宿主断点续跑用 SessionStore 的 toJSON/fromJSON，不走检查点链”",
+     "disposition": "accepted-tradeoff",
+     "note": "提交说明：只有一半准确。“不走检查点链”属实；但宿主生产中 restoredEpisodic 恒为 null（ProjectContextWorkflowFacts.ts:832、854、865），RuntimeInitializer.ts:129-153 的 fromJSON 分支在生产中走不到。宿主续跑实际经 Core 的 loadDimensionCheckpoints（DimensionRestoreState.ts:3）读取各维度检查点，再调用 addDimensionDigest。这不影响删除的安全性。"
+    },
+    {
+     "lead": "提交说明中的四处扫描计数与签名计数",
+     "disposition": "not-real",
+     "note": "用 rg -n -w 在父提交快照上复数 Agent src/test，所列 21 个符号的计数与提交说明逐项一致（如 setPlan 6/63、loadCheckpoint 7/6、lightweight 18/9）。提交后快照中，所有删除名在宿主 lib/bin/test/scripts 与 Plugin/Dashboard/Core（含 scripts/）都是 0，唯一例外是 Plugin 的 saveCheckpoint 28 处，属于其自有实现，而 Plugin/Dashboard 没有代码导入 @alembic/agent。stableExportSignatures 前后逐项相等，15 个出口/419 个绑定不变；deprecatedPendingNarrowing.members 37→10。"
+    }
+   ],
+   "claims": [],
+   "lowNotes": []
+  },
+  {
+   "key": "W2a-11",
+   "commit": "1d03823",
+   "verdict": "sound",
+   "summary": "结论：没有找到可归到 1d03823 头上、能举证的行为缺陷，判为 sound。不过有两项已经实测成立的“方案级”问题，需要总控裁定。\n\n一、包说明与规划的落实情况\n1. 提交文件与包文件集 35 个逐一相等，没有越出范围。\n2. 七个步骤都按规划落地：\n- probe 返回 false 时进入已配置的 fallback 链，记 primary_probe_unavailable 和 fallback_selected 诊断。\n- 基类 chatWithTools 先记 warn，再抛 Error('<name> must override chatWithTools')，不再调用 chat()。\n- 删除 supportsNativeToolCalling、summarize、summarizeMaxTokens、_detectLanguageProfile 及三个类型。\n- 删除 Gateway 的 probe、resolveWithFallback、getModelDef，以及共享单例；blessedSingletons、census、docs 第 36、42、132 行同步更新。\n- 删除 _fallbackFrom（连同 implicit-keys 登记行）、ManagedAiProvider.apiKey 和 embedding 兼容槽，_bindDiSync 收为单参数。\n- 删除 Transport 级的 chat 和 chatStructured。\n3. 规划列出的保留项都还在：isMock、DeepSeek supportsEmbedding、ModelRegistry 查询 API、ParameterGuard、AiProvider.probe、Gateway.chatStructured、chatWithStructuredOutput。\n\n二、签名计数\n- '.' 144、'./ai' 26，总计 415，出口 15，与规划第 3 节逐行一致。\n- 两个子路径的 signatureHash 按 smoke 口径重算无误，contract-surface 也按源码导出比对通过。\n- deprecatedPendingNarrowing 里没有相关条目，不需要改。\n\n三、引用扫描与旧形状输入\n- 被删符号在宿主 lib/bin/test/scripts、Plugin、Dashboard、Core 中均为 0；Core 和 Dashboard 的同名命中都是各仓自有符号。宿主没有 AiProvider 子类，_bindDiSync 回调本就只用一个参数。\n- 旧形状输入的表现：\n  - 被删的方法或入口：调用时立即抛 TypeError，或在模块链接时报错，都是显式失败。\n  - 未覆写 chatWithTools：抛 Error，并带 warn 诊断。\n  - 被删字段（embedProvider、_fallbackFrom、supportsNativeToolCalling）：JS 读取得到 undefined，TS 编译直接报错；四处扫描没有任何读取方。\n\n四、测试\n1. RED 是真实的：在 3726766 加新测试的快照上，有 21 个用例失败，失败点都是批准的行为变化点。\n2. 回归覆盖：防回退守护包括原型与出口断言，以及编译器探针（有正、负对照）；协议、代理、取消、超时、错误投影、Retry-After 的断言都保留了。\n3. 全部 provider 的 mock 测试在没有任何 API key 的环境下通过：15 个相关文件、522 个用例。全量跑了 190 个文件，188 个通过，2 个环境性失败在提交前快照上同样复现。\n\n五、代码规则\ncatch 都写成 unknown；没有 as any；throw 都是 Error 实例；分支都有花括号；新增注释是中文；新增的分叉路径都有诊断。\n\n六、需要总控裁定的事项\n1. 只实现 chat() 的子类，被 AgentRuntime 当作普通 AI 错误：等 2 秒重试一次，用户看到的提示是“暂时不可用，请稍后重试”。“不可重试”这一点不成立。修复需要改 AgentRuntime.ts，它在包外。\n2. 我用 mock 复现了 probe=false 的误判：thinking 模型（默认 google 模型 gemini-3-flash-preview）在 16 token 的探针预算下，只返回已计费的推理 token、没有可见文本。结果本提交选中 openai，提交前保留 google。也就是说，一个健康的主 provider 会被切走。目前没有生产调用方；行为本身来自规划批准的语义，修复需要改 probe 的预算或空文本口径。\n\n七、提交说明\n正文没有按规划第 1 节第 6 条写四处扫描结果。已按本轮口径记入 leadsTriage，不计为缺陷。",
+   "tested": "只读材料：git show 1d03823 --stat 及各文件 diff；git log -1 --format=%B 1d03823 | grep 扫描；从 tmp/ctl/run21-args.json、run21-partial3-result.json 抽取 key=W2a-11；阅读规划第 1、2.4（W2a-11）、3、6、7 节，decisions.md 第 4、5 节，layers/L2-ai.md 的 L2-I31。\n快照：git archive 1d03823 解到 tmp/audit-w2a11-1d03823（node_modules 软链到工作区；../AlembicCore 用已有的 tmp/AlembicCore 软链）。RED 快照：git archive 3726766，再覆盖 1d03823 的 12 个测试文件，放在 tmp/audit-w2a11-red。两个目录用完都已 rm -rf，工作树没有受跟踪文件的改动。\n四处扫描（含各仓 scripts/、bin/，以及 Agent 快照的 scripts、docs、config）：rg -n -w '<符号>' --glob '!**/node_modules/**' --glob '!**/dist/**' --glob '!**/vendor/**' --glob '!**/coverage/**'，符号依次为 getLLMGateway、resetLLMGateway、FileContentEntry、LanguageProfile、ApiResponse、supportsNativeToolCalling、summarizeMaxTokens、_detectLanguageProfile、_fallbackFrom、resolveWithFallback、getModelDef、rawEmbedProvider、setEmbedProvider、embedProvider、chatWithTools_text_degrade；外加 rg 'extends AiProvider|new AiProvider\\(|_bindDiSync|ManagedAiProvider|getProviderWithFallback|\\.summarize\\(|chatStructured|allowedAccessRefs'。\n签名：node 按 smoke 口径（Object.keys().sort() 后做 sha256(JSON.stringify(entries))）重算 3726766 与 1d03823 各子路径的 hash，两者都一致；python 统计 exportCount：'.' 144、'./ai' 26，总计 415，出口 15，与规划第 3 节逐行相符。\n快照内：npx tsc --noEmit -p tsconfig.json 通过；npm run -s 依次跑 lint:agent-import-boundary、lint:public-api-boundary、lint:core-import-boundary、lint:space-edges、lint:layer-contract、lint:doctrine、lint:naming、lint:implicit-keys、lint:provider-neutral-kernel、lint:retired-symbols，全部通过；verify:validation-floor 只在 packEntryCount 上失败（缺 dist）；npx biome check src scripts test 得 17 条既有 warning，都不在改动文件里。\n不带 API key 的环境：npx vitest run --maxWorkers=1，跑 AiFactory、LLMGateway、agent-dcr-retirements、ai-configuration、ai-provider-manager、contract-surface、native-provider-sdk、openai-sdk、provider-facades、structured-output-validation、transport-protocols、transport-proxy、hook-system、hook-system-run-diagnostics、agent-runtime-internal-cleanup，15 个文件、522 个用例全部通过。\nRED 快照跑同 12 个测试文件：21 failed、446 passed，失败点正是被批准的变化点。\n全量：npx vitest run --maxWorkers=1，排除 redaction-floor-fuzz、redaction-floor-performance、redaction-source-policy-performance，结果 188/190 个文件通过；2 个环境性失败已在 RED 快照上复现。\n自写临时探针 test/zz-audit-probe.test.ts（只放在 tmp 快照里，已删除）：Gemini 只有 thoughts、MAX_TOKENS 的应答，在 1d03823 上选中 openai，在 3726766 上选中 google；只实现 chat() 的子类 probe() 为 true，chatWithTools 以 Error('<name> must override chatWithTools') 拒绝。另读了 AgentRuntime.ts:1380-1425、1705-1785，forcedSummary.ts:285-330，ContextWindow.ts:700-745。",
+   "crossRepoImpacts": [
+    "宿主验收仍未完成：规划第 1 节第 7 条要求 Agent 重建 dist 后，由宿主窗口跑构建，以及 AiModule、EmbeddingIsolation、AgentPublicSurfaceSmoke、LlmRegistryAndGuard 单测；本轮禁止构建，所以没跑。我只读核对了宿主源码，判断兼容：Alembic/lib/injection/modules/AiModule.ts:114 的 _bindDiSync 回调只用一个参数；EmbeddingIsolation.test.ts:206 用函数返回值给 ManagedAiProvider 赋值，不是对象字面量，不触发多余属性检查，也不读 apiKey；FullPipeline.test.ts:179 的 reloadAiProvider 字面量不带 apiKey；宿主 lib/bin/test/scripts 对全部被删符号零引用，也没有 AiProvider 子类。",
+    "宿主侧观察，不是本提交引入的：Alembic/lib/http/routes/ai.ts:321 的 POST /api/v1/ai/probe 执行 `await provider.probe()` 时忽略返回的布尔值。probe 解析为 false 时，接口仍回报 status:'connected'。本提交在 AiProvider.probe 的 JSDoc 和 docs/llm-adapters.md:99 中把 false 定义为“不可用，改用 fallback”，宿主这个接口与新口径不一致。是否要改由宿主窗口决定。"
+   ],
+   "leadsTriage": [
+    {
+     "lead": "第 2 步要求确认 AgentRuntime 把 'must override chatWithTools' 归为不可重试，实测不成立（实施者、两位复查者都报为待总控裁定）",
+     "disposition": "out-of-scope-real",
+     "note": "已在 1d03823 的 src/agent/runtime/AgentRuntime.ts:1720-1767 读码确认。#handleAiError 对这个错误走 2-strike：第一次 consecutiveAiErrors=1，经 #waitForRetry 等 2000ms 后重试；第二次记 cancelReason=provider_error 后退出；非 system 会话的 lastReply 是“AI 服务暂时不可用……请稍后重试”，对一个永久性集成缺陷来说有误导。不计熔断、网关不重试这两点成立：错误在任何 Gateway 之前抛出。新错误不带 code，Runtime 只能靠消息文本归类。修复需要改 AgentRuntime.ts，它不在本包文件集；实施者上报而不越界，做法正确。需总控二选一：接受这一次有界、无网络请求的重试；或另开包，参照 #handleLlmInputAssemblyFailure 归为 runtime_defect、一次即终止。"
+    },
+    {
+     "lead": "probe()=false 视为不可用后，thinking 类模型可能把 16 token 的探针预算全部用于推理，返回空文本而被误判（复查者记为观察项）",
+     "disposition": "out-of-scope-real",
+     "note": "这条已不只是推测，我用 mock 复现了。在 git archive 的快照里写了一个临时用例：Gemini 应答只有 thoughts 计费（promptTokenCount=2、thoughtsTokenCount=16），没有可见候选（finishReason=MAX_TOKENS）。src/ai/transport/sdkProtocol.ts:271 的注释本身就把这种应答形态记录为真实情形。默认 google 模型是 gemini-3-flash-preview（ProviderConfig.ts:14），属于 thinking 模型；探针发出的 maxOutputTokens=16。结果：1d03823 上 getProviderWithFallback 记 primary_probe_unavailable，再记 fallback_selected provider=openai reason=probe_unavailable，选中 openai；同一用例在 3726766 上选中 google。也就是说，一个连通、鉴权通过、已计费的主 provider 会被切走。影响面：getProviderWithFallback 在 Agent src、宿主和三仓的生产调用方都是 0，只影响仓外公开 API 使用者。行为本身来自规划第 1 步，属于已批准语义；修复需要改 AiProvider.probe 的预算或空文本口径，超出本包批准范围，交总控裁定。"
+    },
+    {
+     "lead": "AgentRuntimeResponsibility.apiResponseBoundary.allowedAccessRefs 的值也改了，不只是改说明",
+     "disposition": "accepted-tradeoff",
+     "note": "规划第 3 步要求同步 contract-surface.test.ts:203 的期望，原期望里就含 allowedAccessRefs。旧引用 src/ai/AiProvider.ts 已经过时。清单字段结构没变；在 Agent src/test/scripts、宿主和三仓扫描 allowedAccessRefs/apiResponseBoundary，只有 contract-surface 一处消费方。"
+    },
+    {
+     "lead": "AiProvider.probe 保留 probe_path=subclass_chat 路径，JSDoc 仍描述只实现 chat() 的子类",
+     "disposition": "accepted-tradeoff",
+     "note": "这条路径不在批准删除清单里，保留属于保守做法。复现：只实现 chat() 的子类，probe() 返回 true，而 chatWithTools 以 must override 拒绝，两者口径不一致。但 AiFactory 只构造 5 个内置 provider，宿主 /ai/probe 也走 createProvider，实际不可达。"
+    },
+    {
+     "lead": "新测试直接写退役标识符字面量，与 agent-dcr-retirements.test.ts 文件头“Identifiers are split”的约定冲突",
+     "disposition": "accepted-tradeoff",
+     "note": "确认属实：agent-dcr-retirements.test.ts:118-182 有 getLLMGateway、supportsNativeToolCalling、setEmbedProvider 等字面量。以后按规划模板对 AlembicAgent/test 做四处扫描会命中这些位置，需要人工解释。contract-surface 编译器探针里的字面量是探针本身需要的。不影响行为，lint:retired-symbols 通过。"
+    },
+    {
+     "lead": "scripts/lint-doctrine.mjs 头注释仍说 LLMGateway 使用 null-slot 懒单例写法",
+     "disposition": "out-of-scope-real",
+     "note": "第 7-8 行注释已经过时：LLMGateway 类还在，但模块级单例已删除。只是注释，不改变 lint 行为（lint:doctrine 通过），而且该文件不在本包文件集。按规划要求同扫了各仓 scripts/，没有对被删符号的代码引用。"
+    },
+    {
+     "lead": "CHANGELOG 没有本次收窄的条目",
+     "disposition": "not-real",
+     "note": "仓库里根本没有 CHANGELOG 文件：在快照里用 find -iname 'CHANGELOG*' 查找，docs/ 下也没有，不存在可更新的对象。"
+    },
+    {
+     "lead": "未跟踪的脱敏夹具 test/fixtures/redaction-provenance-rerun/real-source-a.txt 仍含被删名字",
+     "disposition": "not-real",
+     "note": "当前工作树里这个目录已经不存在。它从来不是 1d03823 的一部分，属于脱敏线的在途文件，不算在被审提交头上。"
+    },
+    {
+     "lead": "getProviderWithFallback 在 probe=false 或 provider 限制之后，如果所有 fallback 都构造失败，静默回到主 provider，没有汇总诊断",
+     "disposition": "accepted-tradeoff",
+     "note": "这条回落路径是既有行为（AiFactory.ts:174-190），本提交只给它加了 probe=false 这个新触发来源。前面已有 primary_probe_unavailable 的 warn，每个候选失败也有 warn。availableFallbacks（configuration.ts:372-379）只列出已配置 key 的 provider，createProvider 失败基本只在配置损坏时出现。最终“保留主 provider”缺一条单独日志，属于轻微的日志规则缺口，不是可举证的行为缺陷。"
+    },
+    {
+     "lead": "宿主验收（重建 dist 后跑 4 个宿主单测）未执行",
+     "disposition": "cross-repo",
+     "note": "本轮禁止构建。宿主源码只读核对为兼容，详见 crossRepoImpacts 第 1 条。"
+    },
+    {
+     "lead": "编译期互锁：第 6、7 步必须各自是一个完整提交，不能拆开；本提交合并了全部 7 步",
+     "disposition": "accepted-tradeoff",
+     "note": "提交说明：已如实写明本提交是 7 步的合并结果。整包一个提交满足规划第 6 节“不可拆开”的要求；L2-P22 排在 L2-P21 之后的顺序要求，在同一提交内不再有意义。"
+    },
+    {
+     "lead": "提交说明没有写四处扫描结果和计数",
+     "disposition": "accepted-tradeoff",
+     "note": "提交说明：规划第 1 节第 6 条和包说明都要求正文写明四处扫描结果，`git log -1 --format=%B 1d03823 | grep 扫描` 无输出，说明没有写。我自己重做的扫描（rg -w，范围含各仓 scripts/）结论与说明一致：宿主 lib/bin/test/scripts、Plugin、Dashboard、Core 对被删符号均为 0；Core 的 setEmbedProvider（SyncCoordinator/VectorService）和 Dashboard 的 setEmbedProvider/embedProvider（React state）是各仓自有的同名符号；LanguageProfile 在 Core 是自有类型。"
+    },
+    {
+     "lead": "quick 快照里 entrypoint-effects 因为没有 dist 而失败",
+     "disposition": "not-real",
+     "note": "环境原因。我的 full 运行里同样报 'dist/ missing'，与本包无关。"
+    },
+    {
+     "lead": "复查者没有重跑 full 门禁（lint:retired-symbols、smoke、validation-floor、全量 vitest）",
+     "disposition": "not-real",
+     "note": "我在快照里补跑了：tsc --noEmit、biome、11 个 lint 全部通过；verify:validation-floor 只在 packEntryCount 3<432 上失败，原因是 npm pack 依赖 dist，属环境问题；全量 vitest（排除 3 个性能/fuzz 文件）190 个文件中 188 个通过，7786 passed、7 expected fail。两个失败是 entrypoint-effects（缺 dist）和 conversation-soul-resolution，后者在 3726766 快照上同样失败，原因是快照嵌在 AlembicAgent/tmp 下，向上能找到真实包根。smoke 属于构建类命令，本轮禁止；改用 contract-surface 按源码导出重算 '.'/'./ai' 的 signatureHash，并与快照比对一致。"
+    },
+    {
+     "lead": "上一轮提交门里 redaction-detectors 计时用例失败",
+     "disposition": "not-real",
+     "note": "这条用例与本包源码无关。本包 35 个文件里没有脱敏或证据文件，包文件集与提交文件集逐一相等。"
+    }
+   ],
+   "claims": [],
+   "lowNotes": []
+  }
+ ]
+}

@@ -1,0 +1,525 @@
+{
+  "unitId": "U12",
+  "moduleSummary": "L4-tools-runtime 的路由/选择/适配/缓存层：ToolRouter 负责内置工具调用的静态准入（action 存在、Ajv 参数、capability/stage allowlist、宿主可用性与分支参数约束）、single/exclusive 并发调度、排队后实时重检、handler 分发与字符串输出截断；selection.ts 负责把宿主可用性快照读成经校验的冻结视图，并生成按授权缩窄的不可变 registry 视图；RuntimeCapabilityCatalog 用同一视图同时产出模型 schema 与有效动作集合；ToolRouterAdapter 把 ToolRouter 适配为 kernel 的 ToolRouterContract（请求→ToolResultEnvelope，含取消/父调用/显示归一）；DeltaCache/SearchCache 是宿主按 run/view 持有的读取指纹/增量与搜索结果 LRU。准入、取消、排队撤权与显示归一的主链路已在上一轮 R04/R14 修过且测试充分（3 个目标测试文件 195 条通过）。本轮剩余问题集中在：DeltaCache 的逐位置 diff 在插入/删除行时膨胀为全文两倍并触发截断；DeltaCache 对不可见条目保留整文件内容的内存浪费；SearchCache 不感知 terminal.exec 的写盘副作用导致陈旧搜索；Router 对字符串结果的截断不产生 degraded/warning 诊断；Adapter 的 trust 元数据把文件/终端输出标为 internal 且不含不可信文本；以及若干死代码与可观测性小缺口。",
+  "files": [
+    {
+      "path": "src/tools/runtime/router.ts",
+      "lines": 456,
+      "readCompletely": true,
+      "responsibility": "内置工具调用的唯一执行入口：拥有静态准入（explain）、参数解析（parseToolCall）、single/exclusive 并发调度与取消出队、获得 slot 后按实时宿主可用性重检、构造 handler 只读 registry 视图、调用 handler 并按 action.maxOutputTokens 截断字符串输出。不拥有宿主权限/业务校验、handler 内部超时、对象型结果的预算（由 handler 自限）以及 envelope 投影（由 ToolRouterAdapter 负责）。",
+      "interface": [
+        {
+          "name": "RouterConfig",
+          "kind": "interface",
+          "contract": "{ capability?: CapabilityDef }；capability.allowedTools 作为完整 allowlist 与 stage allowlist 求交，commandAllowlist 注入 handlerCtx。"
+        },
+        {
+          "name": "ToolRouter",
+          "kind": "class",
+          "contract": "构造 new ToolRouter(config?)；实例持有调度队列状态（非线程共享但跨调用共享）。"
+        },
+        {
+          "name": "ToolRouter.describeAvailability",
+          "kind": "static method",
+          "contract": "(ToolAvailabilityContext) → ToolAvailabilitySnapshot；转发 describeToolAvailability，纯函数无副作用。宿主 ToolContextFactory.getAvailability 使用。"
+        },
+        {
+          "name": "ToolRouter.explain",
+          "kind": "method",
+          "contract": "(ParsedToolCall, {runtime?, toolAvailability?}) → ToolDecision；不调用 handler。discover=未知 action/参数非法；approve=capability 或 stage allowlist 拒绝（resultStatus blocked）；execute=宿主不可用或分支参数不在枚举中（blocked）。不抛错。"
+        },
+        {
+          "name": "ToolRouter.execute",
+          "kind": "method",
+          "contract": "(ParsedToolCall, ToolContext, {getAvailability?}) → Promise<ToolResult>；入场 structuredClone params 固定调用声明；准入失败返回 toolAdmissionFailure；取消（调度前/排队中/handler 前）返回无 _meta 的 fail；handler 异常被捕获为 fail('Tool execution error ...')；ok 且 data 为 string 时按 maxOutputTokens 头 80%/尾 15% 截断。永不 reject。"
+        },
+        {
+          "name": "ToolRouter.executeParallel",
+          "kind": "method",
+          "contract": "(calls, ctx) → Promise<ToolResult[]>；tokenBudget 均分（下限 1000），逐个调用 execute，但不传 getAvailability。当前无生产/测试调用者。"
+        },
+        {
+          "name": "ToolRouter.parseToolCall",
+          "kind": "method",
+          "contract": "(name, rawArguments string|object) → ParsedToolCall | {error}；JSON 解析、要求 object、要求非空 action、校验工具与 action 存在；params 缺省为 {}，形状交给 explain 的 Ajv 校验。不抛错。"
+        },
+        {
+          "name": "ToolRouter.getSchemas",
+          "kind": "method",
+          "contract": "({runtime?, toolAvailability?}) → 轻量 schema 列表；allowlist 非法时抛 Error('Invalid tool action allowlist')。仅测试使用。"
+        },
+        {
+          "name": "ToolRouter.getToolSpec",
+          "kind": "method",
+          "contract": "(name) → ToolSpec | undefined；按 hasOwn 读取 TOOL_REGISTRY。"
+        }
+      ],
+      "consumers": [
+        "src/tools/runtime/adapter/ToolRouterAdapter.ts（构造 ToolRouter，调用 parseToolCall/explain/execute/getToolSpec）",
+        "src/tools/runtime/index.ts（公开再导出 ToolRouter、RouterConfig，子路径 @alembic/agent/tools/runtime）",
+        "../Alembic/lib/tools/ToolContextFactory.ts:132（ToolRouter.describeAvailability 生成宿主可用性快照）",
+        "src/agent/runtime/AgentRuntimeResponsibility.ts:127（sourceRefs 文档引用）"
+      ],
+      "dependencies": [
+        "#tools/kernel/availability.js、decision.js、registry.js（estimateTokens/fail）、toolSchema.js、toolSelection.js",
+        "./admission.js（toolAdmissionFailure）",
+        "./availability.js（describeToolAvailability）",
+        "./parameters.js（validateToolParameters，Ajv）",
+        "./registry.js（TOOL_REGISTRY、generateLightweightSchemas）",
+        "./selection.js（readToolAvailability、createToolRegistryView）"
+      ],
+      "failureHandling": "所有路径返回 ToolResult 不抛出：准入拒绝带结构化 code/writeState=not-started；取消在三个检查点返回 fail（无 resultStatus，由 Adapter 结合 abortSignal 归为 aborted）；handler 异常被 catch(err: unknown) 转为 fail，release 在 finally 中归还 slot；排队中取消通过 abort 监听出队并 drain。无 router 级超时（由 handler/沙箱负责）。字符串截断只改 data 与 tokensEstimate，不设置 degraded/resultStatus/diagnosticWarnings。",
+      "testCoverage": "test/tool-runtime-contract.test.ts（'ToolRouter scheduling and cancellation'：嵌套参数拒绝、排队后撤权、params 快照、取消后不执行排队写入、single 串行锁；'routes tool calls through generic router and adapter contracts'）；test/tool-availability.test.ts（describeAvailability、分支参数约束、排队后可用性重读）；test/runtime-terminal-safety.test.ts。缺口：exclusive 屏障（code.write 与并发读、屏障后到达的读不能越过）无测试；enforceOutputLimit 对 terminal/outline/structure 字符串截断的诊断无测试；executeParallel 无任何测试。",
+      "layerFit": "合适：位于 tools/runtime，只依赖 tools/kernel 与同层模块，不触碰 agent/ai。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/tools/runtime/selection.ts",
+      "lines": 228,
+      "readCompletely": true,
+      "responsibility": "把宿主提供的 ToolAvailabilitySnapshot 一次性读取并校验成冻结快照（动作 allowlist + 三层参数字符串枚举，unavailable 仅作诊断 getter 惰性读取），以及基于完整授权集与稀疏宿主约束生成不可变 registry 视图（保留真实 handler 引用，按宿主分支缩窄参数枚举、默认值不可用时改为必填）。不拥有授权决策本身（由 router.explain 使用）与 schema 投影格式（由 registry.projectRegistrySchemas 负责）。",
+      "interface": [
+        {
+          "name": "readToolAvailability",
+          "kind": "function",
+          "contract": "(snapshot | undefined) → 冻结快照 | 拒绝原因字符串 | undefined；undefined 表示无宿主约束；actions 非法或参数叶子不是字符串数组时返回字符串原因；不抛错。unavailable 通过 getter 直通宿主原值，不校验。"
+        },
+        {
+          "name": "createToolRegistryView",
+          "kind": "function",
+          "contract": "(registry, selection?, availability?) → 冻结 ToolRegistry；availability 非法时抛 Error(原因)；被限制的工具重写 description；分支枚举交集为空的 action 被移除。每次调用对每个 action 做 JSON 深拷贝并冻结 schema。"
+        }
+      ],
+      "consumers": [
+        "src/tools/runtime/router.ts:114,235（准入读取宿主快照；handlerCtx.toolRegistry 视图）",
+        "src/tools/runtime/adapter/RuntimeCapabilityCatalog.ts:42,46（querySchemas 同一快照产出 schema 与动作集）",
+        "src/tools/runtime/registry.ts:22,905（generateLightweightSchemas）"
+      ],
+      "dependencies": [
+        "#tools/kernel/availability.js、registry.js、toolSchema.js",
+        "#tools/kernel/toolSelection.js（isToolActionAllowed、isToolStringList、normalizeToolActions、snapshotToolActionAllowlist）"
+      ],
+      "failureHandling": "非法宿主声明以字符串原因返回（readToolAvailability）或抛 Error 实例（createToolRegistryView），调用方 router 将其转为 blocked 决策；不吞错。",
+      "testCoverage": "test/tool-schema-projection.test.ts（createToolRegistryView 投影、默认分支不可用时改必填）；test/tool-availability.test.ts（非法快照、继承/隐藏键、参数枚举）。覆盖较充分。",
+      "layerFit": "合适：tools/runtime 内部模块，未经 index 公开。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/tools/runtime/adapter/RuntimeCapabilityCatalog.ts",
+      "lines": 137,
+      "readCompletely": true,
+      "responsibility": "内置 TOOL_REGISTRY 的 ToolSchemaQueryPort 实现：querySchemas 用同一份宿主可用性快照同时产出模型 schema、有效动作集合与按选择过滤的不可用原因；旧 toToolSchemas*/toMixedSchemas* 方法只是包装。不拥有 per-model 描述覆盖或 lazy 展开语义（参数中的 model/mode/firstRound 被忽略），也不考虑 ToolRouter 的 CapabilityDef。",
+      "interface": [
+        {
+          "name": "RuntimeCapabilityCatalog",
+          "kind": "class",
+          "contract": "new RuntimeCapabilityCatalog({ availability?: (runtime?) => snapshot | undefined })；宿主以单例持有。"
+        },
+        {
+          "name": "querySchemas",
+          "kind": "method",
+          "contract": "(ToolSchemaQuery) → { schemas, allowedTools, unavailable? }；宿主快照非法时抛 Error；宿主回调抛错原样传播。"
+        },
+        {
+          "name": "toToolSchemas / toToolSchemasForModel / toMixedSchemas / toToolSchemasForActions / toMixedSchemasForActions",
+          "kind": "method",
+          "contract": "兼容包装，均返回 querySchemas(...).schemas；model/firstRound 对本实现无效。"
+        },
+        {
+          "name": "getManifest",
+          "kind": "method",
+          "contract": "恒返回 null。"
+        },
+        {
+          "name": "expandedCount / markExpanded",
+          "kind": "getter / method",
+          "contract": "记录已展开工具名的进程级 Set；本实现自身从不读取。"
+        },
+        {
+          "name": "has",
+          "kind": "method",
+          "contract": "(id) → 是否为注册表内置工具（不考虑可用性）。"
+        },
+        {
+          "name": "ToolActionAllowlist",
+          "kind": "type re-export",
+          "contract": "再导出 kernel/toolSchema 的 ToolActionAllowlist。"
+        }
+      ],
+      "consumers": [
+        "../Alembic/lib/injection/modules/AgentModule.ts:36（capabilityCatalog 单例，availability 绑定 ToolContextFactory.getAvailability）",
+        "src/agent/runtime/AgentRuntime.ts:2214-2250（经容器 'capabilityCatalog' 调 queryToolSchemas；读 expandedCount、调 markExpanded）",
+        "../Alembic/lib/http/routes/ai.ts:724-729（querySchemas({runtime:{}}) 列出工具，旧路径回落 toToolSchemas）",
+        "src/tools/catalog/schemaQuery.ts（旧方法派发）"
+      ],
+      "dependencies": [
+        "#tools/kernel/availability.js、context.js、toolSchema.js、toolSelection.js",
+        "../registry.js（projectRegistrySchemas、TOOL_REGISTRY）",
+        "../selection.js"
+      ],
+      "failureHandling": "非法快照抛 Error 实例；宿主回调异常向上传播；unavailable 非数组时 .filter 会抛 TypeError（宿主 describeToolAvailability 总是数组，当前不可达）。",
+      "testCoverage": "test/tool-availability.test.ts、test/agent-lifecycle.test.ts、test/tool-resource-scope.test.ts 等通过 AgentRuntime 间接覆盖；querySchemas 的 schema/动作集一致性在 tool-availability 中有用例。expandedCount/markExpanded 对本实现无测试（tool-system.test.ts 测的是 UnifiedToolCatalog）。",
+      "layerFit": "合适：属于 runtime 适配层。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/tools/runtime/adapter/ToolRouterAdapter.ts",
+      "lines": 307,
+      "readCompletely": true,
+      "responsibility": "把 ToolRouter 适配到 kernel 的 ToolRouterContract：解析请求、调用宿主无副作用的可用性快照、预检准入、向宿主 ContextFactory 申请 ToolContext、执行并把 ToolResult 投影为 ToolResultEnvelope（状态、cache、diagnostics、trust、显示归一化），处理取消与父调用关联，并转发 releaseScope。不拥有宿主服务、会话/缓存生命周期（由宿主 ToolScopeResources 负责）或循环级诊断（由 DiagnosticsCollector 负责）。",
+      "interface": [
+        {
+          "name": "ToolContextFactoryContract",
+          "kind": "interface",
+          "contract": "create(request) → ToolContext（可抛错）；getAvailability?(runtime) → 无副作用快照；releaseScope?(scope) → void|Promise。"
+        },
+        {
+          "name": "ToolContextProviderContract",
+          "kind": "type alias",
+          "contract": "ToolContextFactoryContract 的兼容别名。"
+        },
+        {
+          "name": "ToolRouterAdapter",
+          "kind": "class",
+          "contract": "new ToolRouterAdapter({ capability?, contextFactory, router? })；同时传 router 与 capability 时 capability 被忽略。"
+        },
+        {
+          "name": "execute",
+          "kind": "method",
+          "contract": "(ToolCallRequest) → Promise<ToolResultEnvelope>；永不 reject；执行前/可用性查询中取消 → status aborted；解析错误/准入拒绝/异常 → ok:false；router 返回无 resultStatus 的失败且信号已取消时改为 aborted；保留 parentCallId。"
+        },
+        {
+          "name": "executeChildCall",
+          "kind": "method",
+          "contract": "execute 的别名，要求 parentCallId。"
+        },
+        {
+          "name": "explain",
+          "kind": "method",
+          "contract": "(ToolCallRequest) → Promise<ToolDecision>；取消返回 resultStatus aborted；宿主回调异常归为 discover 拒绝。"
+        },
+        {
+          "name": "releaseScope",
+          "kind": "method",
+          "contract": "转发到 contextFactory.releaseScope，宿主抛错向上传播。"
+        },
+        {
+          "name": "router",
+          "kind": "readonly field",
+          "contract": "暴露内部 ToolRouter 实例。"
+        }
+      ],
+      "consumers": [
+        "../Alembic/lib/injection/modules/AgentModule.ts:65（toolRouter 单例）",
+        "../Alembic/lib/http/routes/ai.ts:623-696（HTTP 直调 toolRouter.execute）",
+        "src/agent/runtime/toolPipeline/runtimeBridge.ts:162（消费 envelope，cache.hit→metadata.cacheHit）",
+        "../Alembic/lib/tools/ToolContextFactory.ts（实现 ToolContextFactoryContract）"
+      ],
+      "dependencies": [
+        "node:crypto randomUUID",
+        "#tools/kernel/index.js、registry.js、result.js（projectToolResultOrdinaryOutput）",
+        "../admission.js、../router.js"
+      ],
+      "failureHandling": "外层 try/catch(err: unknown) 把宿主 create/getAvailability 异常转为 error envelope（diagnostics 为空、无 warning code）；显示投影与执行真值分离，显示归一化产生 result-display 警告并标 degraded；取消状态在三处判定。",
+      "testCoverage": "test/tool-runtime-contract.test.ts（'Tool adapter receipt ownership'、超时回执优先于取消、执行前取消状态、干净诊断）；test/tool-resource-scope.test.ts（scope 释放、截断标记）；test/tool-availability.test.ts（explain/execute 一致性）。缺口：trust 字段、cache.hit 从未为 true 的情况均无断言；宿主 create 抛错路径的诊断无断言。",
+      "layerFit": "合适：runtime 适配层，宿主具体实现留在 Main。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/tools/runtime/adapter/index.ts",
+      "lines": 6,
+      "readCompletely": true,
+      "responsibility": "adapter 目录的 barrel，再导出 RuntimeCapabilityCatalog、ToolRouterAdapter 及工厂契约类型。",
+      "interface": [
+        {
+          "name": "RuntimeCapabilityCatalog / ToolRouterAdapter / ToolContextFactoryContract / ToolContextProviderContract",
+          "kind": "re-export",
+          "contract": "原样再导出。"
+        }
+      ],
+      "consumers": [
+        "src/tools/runtime/index.ts:40（export *）",
+        "../Alembic/lib/injection/modules/AgentModule.ts:18（经 @alembic/agent/tools/runtime）"
+      ],
+      "dependencies": [
+        "./RuntimeCapabilityCatalog.js",
+        "./ToolRouterAdapter.js"
+      ],
+      "failureHandling": "无运行逻辑。",
+      "testCoverage": "经公开面签名检查与导入这些符号的测试间接覆盖。",
+      "layerFit": "合适。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/tools/runtime/cache/DeltaCache.ts",
+      "lines": 168,
+      "readCompletely": true,
+      "responsibility": "按文件路径保存读取版本指纹与内容的有界 LRU：区分“仅指纹”(visible=false，供写前新鲜度门)与“模型已完整看过”(visible=true，可作为 unchanged/delta 基线)；check() 决定返回全文、unchanged 占位或逐行 diff。不拥有文件 IO、截断判定（由 code.read handler 调 forgetFullRead）或生命周期（由宿主 ToolScopeResources 按 view 创建/清理）。",
+      "interface": [
+        {
+          "name": "DeltaCacheEntry",
+          "kind": "interface",
+          "contract": "{ hash, content, lineCount, lastAccess, visible? }"
+        },
+        {
+          "name": "DeltaReadResult",
+          "kind": "interface",
+          "contract": "{ mode: 'unchanged'|'delta'|'full', content, lineCount }"
+        },
+        {
+          "name": "DeltaCache",
+          "kind": "class",
+          "contract": "new DeltaCache(maxEntries=200)；非负安全整数，否则抛 RangeError；0 表示禁用。"
+        },
+        {
+          "name": "get",
+          "kind": "method",
+          "contract": "(path) → 可变条目引用 | undefined，并刷新 lastAccess。"
+        },
+        {
+          "name": "set",
+          "kind": "method",
+          "contract": "(path, hash, content) → void；以调用方给定 hash 记录版本，visible=false，触发 LRU 驱逐。"
+        },
+        {
+          "name": "check",
+          "kind": "method",
+          "contract": "(path, currentContent) → DeltaReadResult；仅当已有 visible 条目时返回 unchanged/delta，否则记录为 visible 并返回 full。"
+        },
+        {
+          "name": "clear / size",
+          "kind": "method / getter",
+          "contract": "清空 / 条目数。"
+        }
+      ],
+      "consumers": [
+        "src/tools/runtime/handlers/code.ts:673-812,1167,1239-1250（读路径 check/set、forgetFullRead、写后刷新、写前新鲜度门，经 DeltaCacheLike）",
+        "../Alembic/lib/tools/ToolScopeResources.ts:54（每个 run/view 创建 new DeltaCache(200)，releaseView 时 clear）",
+        "src/tools/runtime/cache/index.ts（公开导出）"
+      ],
+      "dependencies": [
+        "node:crypto createHash('md5')"
+      ],
+      "failureHandling": "构造参数非法抛 RangeError；其余方法不抛错。无可观测事件（驱逐、delta 退化均静默）。",
+      "testCoverage": "test/tool-runtime-contract.test.ts:571-606（full/unchanged/delta 基本模式、非法容量、0 容量禁用）以及 B-1 写前新鲜度四态用例；test/llm-input-correctness.test.ts（截断后撤销可见）。缺口：插入/删除行导致 diff 膨胀、diff 超出动作上限的行为、LRU 驱逐顺序均无测试。",
+      "layerFit": "合适：runtime 内通用缓存原语，宿主持有实例。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/tools/runtime/cache/SearchCache.ts",
+      "lines": 61,
+      "readCompletely": true,
+      "responsibility": "按不透明字符串键缓存搜索结果的有界 LRU（Map 插入序实现）。不拥有键构造（code.search 自建含 projectRoot/generation/maxResults/contextLines 的 JSON 键）、失效策略（code.ts 的 WeakMap generation）或 TTL。",
+      "interface": [
+        {
+          "name": "SearchCacheEntry",
+          "kind": "interface",
+          "contract": "{ result: unknown, createdAt: number }；createdAt 从不被读取。"
+        },
+        {
+          "name": "SearchCache",
+          "kind": "class",
+          "contract": "new SearchCache(maxEntries=100)；非负安全整数，否则 RangeError；0 禁用。"
+        },
+        {
+          "name": "makeKey",
+          "kind": "static method",
+          "contract": "(pattern, glob?, regex?) → JSON 数组字符串键；生产代码不使用。"
+        },
+        {
+          "name": "get / set / has / clear / size",
+          "kind": "method / getter",
+          "contract": "get 命中时移到队尾；set 超容量时驱逐最旧；has 不刷新顺序。"
+        }
+      ],
+      "consumers": [
+        "src/tools/runtime/handlers/code.ts:96-142,1151-1156（code.search 读写，code.write 递增 generation 失效）",
+        "../Alembic/lib/tools/ToolScopeResources.ts:54（每个 view 创建 new SearchCache(100)）",
+        "src/tools/runtime/cache/index.ts（公开导出）"
+      ],
+      "dependencies": [],
+      "failureHandling": "构造参数非法抛 RangeError；其余不抛错。",
+      "testCoverage": "test/tool-runtime-contract.test.ts:571-620（基本读写、0 容量、makeKey 分隔符）、:1039（扩展请求不复用窄结果）；test/tool-resource-scope.test.ts（按 view 隔离）。缺口：terminal.exec 改盘后搜索陈旧无测试。",
+      "layerFit": "合适。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/tools/runtime/cache/index.ts",
+      "lines": 4,
+      "readCompletely": true,
+      "responsibility": "cache 目录 barrel，再导出 DeltaCache/SearchCache 及其条目类型。",
+      "interface": [
+        {
+          "name": "DeltaCache / SearchCache / DeltaCacheEntry / DeltaReadResult / SearchCacheEntry",
+          "kind": "re-export",
+          "contract": "原样再导出。"
+        }
+      ],
+      "consumers": [
+        "src/tools/runtime/index.ts:41（export *）",
+        "../Alembic/lib/tools/ToolScopeResources.ts:3（经 @alembic/agent/tools/runtime 导入 DeltaCache、SearchCache）"
+      ],
+      "dependencies": [
+        "./DeltaCache.js",
+        "./SearchCache.js"
+      ],
+      "failureHandling": "无运行逻辑。",
+      "testCoverage": "间接覆盖。",
+      "layerFit": "合适。",
+      "verdict": "healthy"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U12-F1",
+      "file": "src/tools/runtime/cache/DeltaCache.ts",
+      "line": 127,
+      "severity": "medium",
+      "category": "performance",
+      "title": "逐位置比较的 diff 在插入/删除一行时膨胀为全文两倍，delta 比全文更大并触发动作截断",
+      "evidence": "127-158: `const maxLen = Math.max(oldLines.length, newLines.length); for (let i = 0; i < maxLen; i++) { ... if (oldLine !== newLine) { ... hunkLines.push(`- ${oldLine}`); hunkLines.push(`+ ${newLine}`); ...`；78-86: `const diff = computeSimpleDiff(cached.content, currentContent); ... return { mode: 'delta', content: diff, lineCount };` 无任何“diff 不比全文小就回退 full”的判断。本地探针：400 行文件顶部插入一行，旧内容 20469 字符，delta 42592 字符（约 10648 tokens）。",
+      "failureScenario": "模型完整读过 a.ts（visible 基线）→ terminal.exec 跑格式化器/codegen 在文件头插入一个 import → 再次 code.read a.ts：check 走 delta 分支，每一行都被当作“- 旧/+ 新”输出，结果约为全文两倍，超过 code.read 的 maxOutputTokens=5000 → router 头尾截断、handler forgetFullRead；模型拿到的是被截断、无行号前缀（全文模式有 `N|` 前缀）的错位 diff，既浪费一次调用又无法据此定位行号，只能再读一次。EvidenceCollector 也不能把 delta 文本当证据。",
+      "suggestedFix": "在 check() 的 visible 分支里，当 diff 长度 >= currentContent 长度（或 hunk 覆盖行数超过一定比例）时，按 full 返回并刷新 visible 基线；或改用 LCS/Myers 计算真实增删。只改变 delta 模式的选择与文本内容，不改公开签名；宿主不可见（宿主不读 delta 内容）。补一条“首行插入后 re-read 返回 full 或紧凑 diff”的测试。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U12-F2",
+      "file": "src/tools/runtime/cache/SearchCache.ts",
+      "line": 7,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "搜索缓存只随 code.write 失效，terminal.exec 写盘后同一 view 内返回陈旧匹配",
+      "evidence": "SearchCache.ts:7-10 `export interface SearchCacheEntry { result: unknown; createdAt: number; }`（createdAt 从未读取，无 TTL）；失效唯一来源是 code.ts:1151-1156 模块私有 `searchCacheGenerations.set(ctx.searchCache, ... + 1)`，只在 handleWrite 中执行；terminal 处理器无法访问该 WeakMap。宿主 ../Alembic/lib/tools/ToolContextFactory.ts:50-55 的沙箱 profile 为 `filesystem: 'project-write'`，terminal 可改项目文件。",
+      "failureScenario": "同一 run/view 中：code.search 'foo' 缓存命中结果（文件 x.ts 第 40 行）→ terminal.exec 运行 `sed -i`/格式化器/codegen 修改 x.ts → 再次 code.search 'foo'：缓存键（projectRoot、generation、pattern…）不变，直接返回旧匹配与旧行号；模型据此引用的 file:line 证据与磁盘不符，knowledge.submit 的证据台账可能落入错误行号。",
+      "suggestedFix": "依赖 code.ts/terminal.ts 的修复（跨单元）：把 generation 提升为 SearchCache 自身的 `invalidate()`/`generation` 能力（新增方法，属于公开面增量），由 terminal.exec 在执行器被调用后（无论成功与否）调用，code.write 改用同一入口；或在 terminal.exec 后直接 ctx.searchCache.clear()（SearchCacheLike 需加可选 clear）。同时删除未使用的 createdAt 或真正实现 TTL。宿主可见行为：terminal 之后的搜索变为重新执行。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U12-F3",
+      "file": "src/tools/runtime/cache/DeltaCache.ts",
+      "line": 51,
+      "severity": "medium",
+      "category": "resource-lifecycle",
+      "title": "不可见（仅指纹）条目也保存整文件内容，范围读/大文件读按 200 条目累积大量内存",
+      "evidence": "51-59: `set(path: string, hash: string, content: string): void { this.#cache.set(path, { hash, content, lineCount: content.split('\\n').length, ..., visible: false }); ...}`；content 只在 check() 的 `if (cached?.visible)` 分支（78 行 computeSimpleDiff）被使用。code.ts:812 对范围读和 >500 行文件以整文件 `content` 调用 set；code.ts:1167 写后以完整写入内容调用 set；写前门 code.ts:1243-1250 只比较 `cached.hash`。",
+      "failureScenario": "挖掘/扫描 run 中模型对大量大文件（>500 行，outline 模式或 startLine/endLine 范围读）逐一读取：每个 view 最多保留 200 份整文件内容（如 50–100KB/文件即 10–20MB），宿主 ToolScopeResources 为每个 run×owner×view 以及最多 128 个 legacy session 各持一份，长时间运行的宿主进程内存随之线性增长，而这些内容永远不会被读取。",
+      "suggestedFix": "set() 只为 visible 条目保留 content，不可见条目存 ''（或只存 hash/lineCount）；check() 标记 visible 时再写入 content；forgetFullRead 继续用 set() 降级即可。公开签名不变，但 get() 对不可见条目返回的 content 从全文变为 ''——宿主不读该字段，Agent 内仅 forgetFullRead 读取，属于模块内语义变化；需同步 DeltaCacheEntry 注释。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U12-F4",
+      "file": "src/tools/runtime/router.ts",
+      "line": 254,
+      "severity": "medium",
+      "category": "observability",
+      "title": "Router 截断字符串结果时不设置 degraded/partial，也不写诊断警告",
+      "evidence": "254-256: `if (action.maxOutputTokens && result.ok) { enforceOutputLimit(result, action.maxOutputTokens); }`；438-456 enforceOutputLimit 只改写 `result.data` 与 `_meta.tokensEstimate`，不设置 `_meta.degraded`、`resultStatus` 或 `diagnosticWarnings`。只有 code.read 处理器自己预判并加 `code_read_partial_view`（code.ts:649-668）；terminal.exec（4000）、code.outline/code.structure（2000）没有。Adapter diagnosticsFromResult 只读取这些 _meta 字段（ToolRouterAdapter.ts:62-75）。",
+      "failureScenario": "terminal.exec 运行 `npm test`，压缩后输出约 30000 字符 > 16000：router 剪掉中间约一半（可能正好是失败断言），envelope 为 status=success、diagnostics.degraded=false、warnings=[]；DiagnosticsCollector/过程事件无法区分完整输出和被截断输出，排查“模型漏看失败用例”时只能翻原文本里的截断标记。这违反仓库“截断/降级必须有可定位诊断事件”的规则。",
+      "suggestedFix": "在 enforceOutputLimit 实际截断时设置 `_meta.degraded = true`、在 resultStatus 未设置时设为 'partial'（需确认 ToolResultMeta.resultStatus 枚举包含 partial，code.search 已在用），并追加 `{ code: 'tool_output_truncated', message: `${omitted} chars truncated to ${maxTokens} tokens`, stage: `${tool}.${action}`, tool }`；若 handler 已给出同类警告（code_read_partial_view）则不重复。宿主可见：envelope.diagnostics.degraded/warnings 会在截断时出现，status 可能由 success 变为 partial，需确认 runtimeBridge/证据收集对 partial 的处理。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U12-F5",
+      "file": "src/tools/runtime/adapter/ToolRouterAdapter.ts",
+      "line": 256,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "trust 元数据把文件内容、终端输出和知识库内容标为 internal、已清洗且不含不可信文本",
+      "evidence": "49-54: `const DEFAULT_TRUST: ToolResultTrust = { source: 'internal', sanitized: true, containsUntrustedText: false, containsSecrets: false };`；256: `trust: { ...DEFAULT_TRUST, containsUntrustedText: !result.ok },`。kernel/result.ts:35-40 的 ToolResultTrust.source 明确有 'terminal' 等取值。",
+      "failureScenario": "code.read 返回仓库里含提示注入文本的文件、terminal.exec 返回命令输出（可能含 .env 打印出的密钥），envelope 却声明 source=internal、containsUntrustedText=false、containsSecrets=false；只有失败结果被标为不可信——语义正好颠倒。当前 Agent/宿主仅在 presenter 做形状校验，尚无行为消费者，但下一个依据 trust 决定是否隔离/脱敏/提示注入防护的消费者会直接被误导。",
+      "suggestedFix": "按动作风险/来源派生 trust：terminal → source 'terminal'、containsUntrustedText true；code.read/search/outline、knowledge.* 等返回仓库或用户内容的动作 containsUntrustedText true；sanitized 仅在确有清洗时为 true；containsSecrets 无法判定时不要声明 false（或在 kernel 契约中注明“未检测”）。可在 ToolAction 上增加可选 trust 提示（registry 字段增量）。会改变 envelope 的 trust 字段值（宿主可见但目前无行为消费者），不改导出名。",
+      "confidence": "medium",
+      "scope": "public-api"
+    },
+    {
+      "id": "U12-F6",
+      "file": "src/tools/runtime/adapter/ToolRouterAdapter.ts",
+      "line": 252,
+      "severity": "low",
+      "category": "observability",
+      "title": "envelope.cache.hit 依赖 _meta.cached，但搜索缓存命中与 delta unchanged 从不设置它，效率统计恒为 0",
+      "evidence": "251-254: `cache: { hit: result._meta?.cached ?? false, policy: cachePolicy }`；code.ts:105-111 搜索缓存命中后只 `continue`，最终 `ok(data, {...})` 不含 cached；code.read unchanged 模式同样不设置；全仓库 handlers 中只有 `cached: false`。runtimeBridge.ts:162 `metadata.cacheHit = envelope.cache?.hit === true` → DiagnosticsCollector efficiency.cacheHits。",
+      "failureScenario": "一个 run 中模型重复搜索相同 pattern 十次，全部命中 SearchCache，诊断里 efficiency.cacheHits 仍为 0、process 事件 cacheHit=false；用诊断评估缓存收益或排查陈旧缓存（见 U12-F2）时没有任何信号。",
+      "suggestedFix": "在 code.search 所有 pattern 均命中时设 `_meta.cached = true`（部分命中可加 warning 或计数），code.read unchanged/delta 模式设 `cached: true`；Adapter 保持映射不变。修改位于 handlers/code.ts（跨单元），宿主可见的 envelope.cache.hit 会开始为 true。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U12-F7",
+      "file": "src/tools/runtime/router.ts",
+      "line": 262,
+      "severity": "low",
+      "category": "observability",
+      "title": "handler 抛错与宿主 create/getAvailability 抛错都被归为无诊断码的普通 error",
+      "evidence": "router.ts 262-266: `} catch (err: unknown) { return fail(`Tool execution error (${call.tool}.${call.action}): ...`); }`（fail 不带 _meta）；ToolRouterAdapter.ts 177-186: `} catch (err: unknown) { ... return this.#errorEnvelope(request.toolId, callId, startedAt, err instanceof Error ? err.message : String(err), durationMs); }`，#errorEnvelope 的 diagnostics 为 emptyDiagnostics()。",
+      "failureScenario": "宿主 ToolScopeResources.forRequest 因非法 resourceScope 抛 'Invalid tool resource scope'，或某 handler 内部 TypeError：envelope 均为 status=error、warnings=[]，与 handler 正常返回 fail（如文件不存在）无法区分；循环级诊断不会把“宿主接线错误/处理器崩溃”与“业务失败”分开计数，也没有日志，属于仓库规则要求的“错误归类需诊断”缺口。",
+      "suggestedFix": "router catch 返回带 `_meta: { cached:false, durationMs, tokensEstimate:0, diagnosticWarnings:[{ code:'tool_handler_threw', message, tool }] }` 的结果；adapter catch 在 diagnostics.warnings 中加入 `{ code:'tool_host_context_failed', stage:'context' }`（区分 create/getAvailability 阶段）。envelope 结构不变，仅 warnings 内容增加，宿主可见但向后兼容。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U12-F8",
+      "file": "src/tools/runtime/cache/DeltaCache.ts",
+      "line": 119,
+      "severity": "low",
+      "category": "duplication",
+      "title": "指纹算法在 DeltaCache 与 code.ts 各实现一份，set() 接受调用方 hash 而 check() 自算，靠注释手工同步",
+      "evidence": "DeltaCache.ts 119-121 `function md5(content: string): string { return createHash('md5').update(content).digest('hex'); }` 且 67 行 `const currentHash = md5(currentContent);`；而 51 行 `set(path, hash, content)` 由调用方传 hash。code.ts:1097-1102 注释：“DeltaCache 算法将来变更须同步本 helper”，`function freshnessFingerprint(content) { return createHash('md5')... }`。",
+      "failureScenario": "若有人把 DeltaCache 的指纹改为 sha256（例如安全扫描要求去掉 md5），code.ts 的 set() 仍写入 md5：check() 永远认为内容变化而返回 delta，写前新鲜度门在 check 后存入 sha256、写入路径存 md5，导致 'changed externally' 误拒或 unchanged 永不命中。当前两处一致，无现实故障。",
+      "suggestedFix": "DeltaCache 导出 `static fingerprint(content)`（公开面增量）或让 set() 的 hash 参数可省略由缓存自算；code.ts 改用同一函数并删除 freshnessFingerprint。不改变现有行为。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U12-F9",
+      "file": "src/tools/runtime/router.ts",
+      "line": 272,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "executeParallel/getSchemas 无生产调用者，且 executeParallel 绕过排队后的可用性重读",
+      "evidence": "272-283: `async executeParallel(calls, ctx) { ... const callCtx = { ...ctx, tokenBudget: Math.max(perCallBudget, 1000) }; return this.execute(call, callCtx); }` 不传 `options.getAvailability`；rg 在 src、../Alembic/lib、../Alembic/bin 与 test 中均无 executeParallel 调用；getSchemas 仅 test/tool-runtime-contract.test.ts:548 使用。",
+      "failureScenario": "下一个调用者用 executeParallel 批量执行含 single/exclusive 的调用时，排队后的重检只用入队时快照，宿主在等待期间撤销的能力不会生效（与 execute 经 Adapter 的行为不一致）；且 Math.max(…,1000) 让总预算可超过 ctx.tokenBudget。",
+      "suggestedFix": "依赖待用户决定的事项②（公开面收窄）：若收窄则删除 executeParallel（getSchemas 可保留给测试或改为内部函数）；若保留则补 options 透传 getAvailability 并按总预算封顶，并加测试。删除属于 public-api 变更（ToolRouter 类型声明变化，不影响 451 个绑定名）。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U12-F10",
+      "file": "src/tools/runtime/cache/SearchCache.ts",
+      "line": 25,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "SearchCache.makeKey/has/createdAt 在生产中无人使用，makeKey 的键维度与真实 code.search 键不一致",
+      "evidence": "25-27 `static makeKey(pattern, glob?, regex?) { return JSON.stringify([pattern, glob ?? '', Boolean(regex)]); }`；code.ts:96-104 实际键为 `JSON.stringify([ctx.projectRoot, generation, pattern, glob ?? null, regex, maxResults, contextLines])`；makeKey 仅测试使用，has() 与 createdAt 无任何读取。",
+      "failureScenario": "宿主或新 handler 若按公开的 makeKey 构造键，maxResults=5 的窄搜索结果会被 maxResults=50 的请求复用（正是 test:1039 防止的问题），且跨 projectRoot、跨写入代际串用结果。",
+      "suggestedFix": "依赖决定②：收窄时删除 makeKey/has/createdAt；保留时把 code.ts 的键构造迁入 makeKey（参数改为对象，含 projectRoot/generation/maxResults/contextLines）作为单一来源。属于 public-api 变更。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U12-F11",
+      "file": "src/tools/runtime/router.ts",
+      "line": 388,
+      "severity": "low",
+      "category": "test-gap",
+      "title": "exclusive 屏障调度（code.write）缺少测试",
+      "evidence": "388-391: `// 已排队的独占调用形成屏障，后来的读不能越过它 ... if (entry.mode === 'exclusive' && this.#activeCount > 0) { return; }` 以及 406/418-420 的 #exclusive 置位与释放；test 目录中 rg 'exclusive' 无任何用例，现有调度测试只覆盖 single（tool-runtime-contract.test.ts:687）。",
+      "failureScenario": "日后重构 #drain（例如为解决 single 饥饿调整跳过逻辑）时，若屏障失效，code.write 会与并发 code.read/code.search 交错执行，读到写一半的文件或写前新鲜度门与读取竞态，而现有测试全部仍通过。",
+      "suggestedFix": "补测试：活跃读 R1 时入队 W(exclusive) 再入队 R2，断言执行顺序 R1→W→R2、W 执行期间无其他 handler 活跃、W 排队中取消后 R2 立即执行。不改生产代码。",
+      "confidence": "high",
+      "scope": "local"
+    }
+  ],
+  "crossFileNotes": [
+    "RuntimeCapabilityCatalog 的 #expandedTools/markExpanded/expandedCount 对本实现是死状态（querySchemas 忽略 mode/firstRound），且宿主以进程级单例持有：AgentRuntime.ts:2222 用 expandedCount===0 计算 firstRound，第一个 run 之后所有 run 都不再是“首轮”。对当前内置目录无行为影响，但若宿主换用尊重 firstRound 的目录（UnifiedToolCatalog），lazy 展开会跨 run 泄漏。上一轮台账明确保留为兼容面；去留依赖决定②，建议届时把 expanded 状态下沉到 run 级而非 catalog 单例。",
+    "准入在一次 Adapter.execute 中执行三次：Adapter 预检 explain（ToolRouterAdapter.ts:136）、Router.execute 入口 explain（router.ts:210）、获得 slot 后 explain（router.ts:229）；另外每次 execute 都通过 createToolRegistryView 对全部工具 action 的 schema 做 JSON 深拷贝并冻结（selection.ts:122,152），只为 handler 读取 maxOutputTokens 与 meta 工具视图。前两次 explain 的输入完全相同，可在 Router.execute 增加“已预检”选项或由 Adapter 不再预检；视图可按 (selection, availability) 快照做弱缓存。属于性能/重复，不影响正确性。",
+    "输出预算分散在三处：Router.enforceOutputLimit（仅字符串，无诊断，见 U12-F4）、各 handler 的自限（code.search projectSearchResults、code.read batch clamp、code.read 单文件 forgetFullRead 预判）、AgentRuntime 最终 limitToolResult。code.read 处理器通过 ctx.toolRegistry 读取 maxOutputTokens 预判 router 是否会截断，二者使用的估算口径（result.tokensEstimate vs estimateTokens(data)）目前一致但属于隐式耦合；建议 Router 截断时统一产出诊断，handler 只负责是否撤销可见基线。",
+    "DeltaCache/SearchCache 的失效与可见性语义实际由 handlers/code.ts（generation WeakMap、forgetFullRead、freshnessFingerprint）定义，缓存类本身只是容器；U12-F2/F3/F8 的修复都需要与 handlers/code.ts（以及 terminal.ts）所在单元协同，建议把 generation 与指纹函数收回缓存类，形成单一来源。",
+    "ToolRouterAdapter 构造同时接受 router 与 capability 时 capability 被静默忽略（ToolRouterAdapter.ts:87）；宿主当前只传 contextFactory，无影响，若后续收窄公开面可一并改为互斥参数或在冲突时抛错。",
+    "上一轮 R04-OUT-01（对象型结果绕过 maxOutputTokens）已由 code.search 处理器自限解决；本轮 U12-F4 是另一问题：字符串结果被截断但无诊断。"
+  ]
+}

@@ -1,0 +1,235 @@
+{
+  "task": "R02 independent Gateway, public DTO and native continuation review",
+  "date": "2026-09-21",
+  "baseAgentCommit": "0ed814946795e3084e71afad32aae7fd193be353",
+  "status": "read-only-review-complete-GCR-01-closed-no-open-P1-P2",
+  "scope": [
+    "src/ai/contracts.ts field reuse and TokenUsagePayload ownership",
+    "src/ai/management/contracts.ts compatibility type reexport",
+    "src/ai/transport/LLMTransport.ts public request/response shapes only",
+    "src/ai/transport/sdkContext.ts and all updated SDK identity imports",
+    "src/ai/transport/sdkContinuation.ts capture/replay and text coverage checks",
+    "src/ai/transport/sdkProtocol.ts message/response projection",
+    "src/ai/gateway/LLMGateway.ts guard output, bare model resolution and usage observation",
+    "test/LLMGateway.test.ts and test/native-provider-sdk.test.ts relevant changed cases"
+  ],
+  "excluded": [
+    "Already frozen Factory fixes were not re-reviewed or edited.",
+    "Proxy dispatcher lifecycle and root's concurrent explicit embedding batch-capacity repair were not independently audited in this task.",
+    "No product/test edits, package build, commit, real network/API request, adjacent repository edit or Wakeflow state mutation."
+  ],
+  "checks": [
+    {
+      "area": "public contract reuse",
+      "verdict": "pass",
+      "evidence": [
+        "src/ai/contracts.ts:81",
+        "src/ai/contracts.ts:137",
+        "src/ai/management/contracts.ts:2",
+        "src/ai/transport/LLMTransport.ts:205"
+      ],
+      "observation": "UnifiedMessage.toolCalls and TransportFunctionCall now use the same FunctionCallResult shape. TransportResponse extends the facade response while redeclaring usage as required TokenUsage|null; facade usage remains optional. No runtime behavior is introduced by the type reuse.",
+      "validation": "Final independent no-emit type probe confirms facade usage optional, Transport usage required, leaf/management/manager/facade TokenUsagePayload imports compatible, and legacy continuation without projectionHash still assignable.",
+      "artifact": "gateway-contract-types.ts"
+    },
+    {
+      "area": "usage event leaf ownership",
+      "verdict": "pass",
+      "evidence": [
+        "src/ai/contracts.ts:137",
+        "src/ai/management/contracts.ts:4",
+        "src/ai/AiProviderManager.ts:20",
+        "src/ai/AiProvider.ts:29"
+      ],
+      "observation": "The interface keeps its original required token totals and optional provider/model/source fields. Management imports/reexports the leaf type, Manager retains its public type reexport, and AiProvider's public contracts reexport exposes the same symbol. No facade -> management reverse dependency is added."
+    },
+    {
+      "area": "SDK identity leaf migration",
+      "verdict": "pass",
+      "evidence": [
+        "src/ai/transport/sdkContext.ts:6",
+        "src/ai/transport/sdkContext.ts:14",
+        "src/ai/transport/sdkContext.ts:21",
+        "src/ai/transport/sdkContinuation.ts:6",
+        "src/ai/transport/sdkProtocol.ts:12"
+      ],
+      "observation": "SdkCallContext and sdkConnection retain their original fields/connection digest. The leaf now also owns a pure projection digest over actual JSON-normalized visible text, canonical tool calls and native attachments, reusing shared stableStringify. It imports crypto, pure serialization and contract types, with no reverse dependency on protocol or replay implementation. The digest is not authorization.",
+      "validation": "Independent real Google SDK replay keeps metadata for the producing connection and drops original metadata when a different fixture credential changes the connection identity."
+    },
+    {
+      "area": "native replay order and visible text coverage",
+      "verdict": "pass-with-explicit-legacy-compatibility",
+      "evidence": [
+        "src/ai/contracts.ts:64",
+        "src/ai/transport/sdkContext.ts:21",
+        "src/ai/transport/sdkContinuation.ts:20",
+        "src/ai/transport/sdkContinuation.ts:108",
+        "src/ai/transport/sdkContinuation.ts:166",
+        "src/ai/transport/sdkContinuation.ts:238",
+        "src/ai/transport/sdkProtocol.ts:127"
+      ],
+      "observation": "Both new content replay and stored-reasoning receipts carry projectionHash. Capture uses the already parsed/validated text and tool-call projection; it does not parse tool args twice. Replay retains identity/range/completeness validation and then verifies the digest. Actual native SDK probes preserve unchanged order, reject equal-length text/same-id args/native metadata/hash changes without losing current visible content, and do not resend stale signatures or Responses item references.",
+      "limitation": "Root explicitly chose to retain old no-hash persisted history with legacy_projection_unverified diagnostics and existing identity/range checks. These receipts are not retroactively certified; no original text digest can be fabricated after the fact.",
+      "sdkBoundary": "On intentionally unsigned Gemini3 tool history, @ai-sdk/google may inject skip_thought_signature_validator. This is SDK-authored fallback metadata, not retention of an old signature; see node_modules/@ai-sdk/google/src/convert-to-google-messages.ts:29 and :655.",
+      "validation": "32 fixture HTTP calls, 0 real requests. Nested JSON key reorder preserves equivalence. Circular and BigInt historical args emit projection_binding_changed and reject with Error before a second HTTP call; bounded 5000ms child exits0. Original Responses receipts retain rs_closure, while modified tool calls or item IDs remove stale item references."
+    },
+    {
+      "area": "canonical ParameterGuard result",
+      "verdict": "pass",
+      "evidence": [
+        "src/ai/gateway/LLMGateway.ts:135",
+        "src/ai/gateway/LLMGateway.ts:159",
+        "src/ai/guard/ParameterGuard.ts:157"
+      ],
+      "observation": "filtered is used for diagnostics, not as a second decision engine that discards a replacement. Guarded temperature/maxTokens/toolChoice/reasoningEffort flow to Transport; explicit toolChoice=none still removes tools and preserves the disabled intent even when the vendor does not accept the option.",
+      "validation": "Independently rerun LLMGateway/native-provider SDK suites cover invalid effort replaced by the model default, token caps and actual native request projection."
+    },
+    {
+      "area": "registered bare model routing",
+      "verdict": "pass",
+      "evidence": [
+        "src/ai/gateway/LLMGateway.ts:316",
+        "src/ai/gateway/LLMGateway.ts:331"
+      ],
+      "observation": "Registry lookup by apiModelId precedes heuristic guessing for a bare model. Explicit provider:model remains authoritative.",
+      "validation": "Independent source probe resolves llama3 and qwen2 to ollama, and openai:llama3 to openai. The rerun suite additionally observes actual fixture URLs."
+    },
+    {
+      "area": "Gateway usage observer isolation",
+      "verdict": "pass",
+      "evidence": [
+        "src/ai/gateway/LLMGateway.ts:423",
+        "src/ai/gateway/LLMGateway.ts:370",
+        "test/LLMGateway.test.ts:17"
+      ],
+      "observation": "Usage observation is outside the reliability request closure. Shared observeSafely handles sync, Promise and custom thenable failure; diagnostics are also best effort. Failure does not replay HTTP or mutate the completed result/known usage.",
+      "validation": "Final independent 3-suite run includes sync/Promise/thenable observers through actual Gateway/native SDK/fixture fetch; one fetch and one callback remain enforced."
+    }
+  ],
+  "findings": [
+    {
+      "id": "GCR-01",
+      "severity": "P2",
+      "status": "fixed-and-independently-verified",
+      "path": "src/ai/transport/sdkContinuation.ts",
+      "line": 133,
+      "issue": "Full text-range coverage does not establish that the text still belongs to the stored native signature. An equal-length public assistant content edit is replayed with the original Google text signature.",
+      "reproduction": [
+        "Use real GoogleGeminiProvider/Gateway/@ai-sdk/google with fixture-only fetch and API key.",
+        "First response has text First with sig-text-first, reasoning, a signed function call and text Last with sig-text-last. The facade returns text First\\nLast and native continuation.",
+        "Second call reuses the continuation but changes only First -> Other, keeping all offsets and total length unchanged.",
+        "The actual outgoing wire includes {text:Other,thoughtSignature:sig-text-first}; no text_projection_changed rejection occurs."
+      ],
+      "observed": "gateway-independent-probe-final.log JSON key google-same-length-edit",
+      "expected": "Native signature reuse must be bound to the original signed text; changed text should be preserved as current visible content while stale native metadata is rejected.",
+      "minimalSuggestion": "Capture a content digest or equivalent non-duplicating original-text identity with native replay metadata and validate it before reusing signatures. Define the compatibility/degraded behavior for old persisted continuations without that identity. Adding only another length or range condition cannot distinguish this case.",
+      "scopeNote": "This reports observed stale metadata pairing, not a claim that the fixture contacted Google or that a particular remote HTTP status was observed. No product change was made by the reviewer.",
+      "closure": {
+        "implementation": [
+          "src/ai/contracts.ts:64 optional projectionHash on both continuation forms",
+          "src/ai/transport/sdkContext.ts:21 canonical JSON projection SHA256",
+          "src/ai/transport/sdkContinuation.ts:108 guarded digest verification and legacy diagnostics",
+          "src/ai/transport/sdkProtocol.ts:127 bind the already validated public projection"
+        ],
+        "tests": [
+          "same-length Google text",
+          "same-ID tool argument edit",
+          "native signature metadata edit",
+          "digest edit",
+          "nested JSON key reordering",
+          "legacy no-hash receipts",
+          "original Google/Anthropic/DeepSeek replay order",
+          "cycle and BigInt malformed history",
+          "Responses original/modified/legacy item references"
+        ],
+        "evidence": "gateway-independent-closure-extended.log",
+        "outcome": "All assertions pass; original signatures are absent on changed new receipts; current text and valid tool args remain; malformed history does not reach second HTTP; no unhandled rejection or unbounded loop occurred.",
+        "legacyDisposition": "retained-with-reason: original no-hash receipts cannot establish unchanged signed text; explicit legacy_projection_unverified diagnostics accompany their compatibility replay."
+      }
+    }
+  ],
+  "validation": [
+    {
+      "kind": "native-source-probe",
+      "command": "node22 tmp/agent-ai-review-2026-09-21/gateway-independent-probe.mjs",
+      "result": "exit0; 12 fixture fetches; zero real network; original order, append fallback, connection isolation and bare routing assertions pass; same-length stale-signature pairing recorded",
+      "log": "gateway-independent-probe-final.log"
+    },
+    {
+      "kind": "probe-correction",
+      "result": "Initial probe assumed a rejected Google replay had no thoughtSignature field at all. Real SDK inserts its documented skip-validator sentinel for unsigned Gemini3 tool calls. The probe was corrected to assert absence of original signatures, not absence of SDK sentinel metadata. This was a probe assumption, not an additional product defect.",
+      "log": "gateway-independent-probe.log"
+    },
+    {
+      "kind": "type-shape-probe",
+      "command": "TypeScript createProgram on gateway-contract-types.ts using repository NodeNext/strict options and noEmit:true",
+      "result": "exit0; zero diagnostics; no files emitted",
+      "log": "gateway-contract-types.log"
+    },
+    {
+      "kind": "independent-targeted-tests",
+      "command": "node22 node_modules/vitest/vitest.mjs run test/LLMGateway.test.ts test/native-provider-sdk.test.ts",
+      "result": "exit0; 2 suites / 75 tests passed",
+      "log": "gateway-independent-tests.log"
+    },
+    {
+      "kind": "projection-closure-probe",
+      "command": "node22 gateway-independent-probe.mjs in a spawnSync child with 5000ms timeout",
+      "result": "exit0; 32 fixture calls; 0 real network; all expanded closure assertions pass",
+      "log": "gateway-independent-closure-extended.log"
+    },
+    {
+      "kind": "projection-closure-first-probe",
+      "command": "node22 tmp/agent-ai-review-2026-09-21/gateway-independent-probe.mjs before adding JSON/cycle/Responses controls",
+      "result": "exit0; original prepared same-length/args/metadata/hash/legacy/native-order assertions pass",
+      "log": "gateway-independent-closure-probe.log"
+    },
+    {
+      "kind": "type-shape-closure",
+      "command": "TypeScript createProgram on gateway-contract-types.ts with repository strict NodeNext options and noEmit:true",
+      "result": "exit0; 0 diagnostics, no emitted files",
+      "log": "gateway-contract-types-closure.log"
+    },
+    {
+      "kind": "independent-final-targeted-tests",
+      "command": "node22 node_modules/vitest/vitest.mjs run test/LLMGateway.test.ts test/native-provider-sdk.test.ts test/openai-sdk.test.ts",
+      "result": "exit0; 3 suites / 96 tests pass",
+      "log": "gateway-independent-closure-tests.log"
+    }
+  ],
+  "previousReport": "provider-management-review.json remains unchanged by this independent review.",
+  "reviewedCurrentFileSha256": {
+    "src/ai/contracts.ts": "4ee74f029994066eb065bc548881414940c6ea54faa904b198925f00e91bacae",
+    "src/ai/management/contracts.ts": "b7cd4406418b39674299baab28c781bf1d9f580814d40da8cdbfbc56be669cd4",
+    "src/ai/gateway/LLMGateway.ts": "e91b0b19c38682e14c98afabc49bfa51960b6fd1a6f83382b7639640f8c524be",
+    "src/ai/transport/LLMTransport.ts": "6e1277a9b59e3313b9a5b7873e018b1dc5745e1650b4faade6d9e507b1b074ed",
+    "src/ai/transport/sdkContext.ts": "48232cc00698514d7a439085e711a80da7e54a0a89eb67580af9afafc6a4fdf0",
+    "src/ai/transport/sdkContinuation.ts": "d13ec78cba9c0045b37c21f8e82188b851fa7bc01acf694ea51dea7d4528241f",
+    "src/ai/transport/sdkProtocol.ts": "c3543b1bce8f810035b401401b62b09f158108593706a8b0bf55cf210b84bc98"
+  },
+  "evidenceSha256": {
+    "gateway-independent-probe-final.log": "f22fdbd900f66319b72d81f3fbd381cf330941d6929817a99043c465d376fb62",
+    "gateway-independent-probe.log": "61eac06e13bbdd4771d076cb891d8411ae92f252593fba89f32fa7feec5f9b0d",
+    "gateway-contract-types.log": "b493164e0b80be122cfbc247d3c244b416431c43613f9cfe8effc4020d797a49",
+    "gateway-independent-tests.log": "882d515b8e20772dde2ebd9ab6ef3d38598d46f2498cf9a7304891838288e5ff",
+    "gateway-independent-closure-extended.log": "920637a18e96d31929a9e2cffabd6a202dade492992b63319aabb00202e56db1",
+    "gateway-independent-closure-probe.log": "acd87aa0ca62aea2a8e66f4c83d7db560fb09c5d7f5d1c94429572145730fca9",
+    "gateway-contract-types-closure.log": "b493164e0b80be122cfbc247d3c244b416431c43613f9cfe8effc4020d797a49",
+    "gateway-independent-closure-tests.log": "e1005f7a23dea92c6ca3301928ad664a89e81d96929bda7e3c4571e2cbe5bdb3"
+  },
+  "preFixReviewedFileSha256": {
+    "src/ai/contracts.ts": "a3538964504d9e91deab420360c3c1feb604386a5ca3018a5ec135b5e3dc2ae0",
+    "src/ai/management/contracts.ts": "b7cd4406418b39674299baab28c781bf1d9f580814d40da8cdbfbc56be669cd4",
+    "src/ai/gateway/LLMGateway.ts": "e91b0b19c38682e14c98afabc49bfa51960b6fd1a6f83382b7639640f8c524be",
+    "src/ai/transport/LLMTransport.ts": "78bd5108dc3224043ef4a85a829afadd91a1d1b8d676126b47f22bbbf55230d7",
+    "src/ai/transport/sdkContext.ts": "aeaa41296b5f1403397f8eca3e984286c51c31a935ac506a313c92a777ea5adf",
+    "src/ai/transport/sdkContinuation.ts": "daf7426eba04fac85beff1d7e4c2e39d04e75a0d070ce05def5ef6f305601941",
+    "src/ai/transport/sdkProtocol.ts": "95cc7ddca8abd7e62f4a1621c8fa53c469869a99c4cc9bdddad2449fa279f625"
+  },
+  "reviewHeadAtClosure": "0ed814946795e3084e71afad32aae7fd193be353",
+  "closureProbeSourceSha256": {
+    "gateway-independent-probe.mjs": "a8dee49a009e3afe632f3d091df1da37b7f6e8eae4af80a7919be41adf098c4b",
+    "gateway-contract-types.ts": "51746bc16be016c57dc4e079444e4cb9a18b6a53fa9c2da918afa0d41d44fd19"
+  },
+  "remainingOpenFindings": []
+}

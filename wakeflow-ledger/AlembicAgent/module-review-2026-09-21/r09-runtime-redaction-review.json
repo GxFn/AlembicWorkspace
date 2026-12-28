@@ -1,0 +1,116 @@
+{
+  "schemaVersion": 1,
+  "baseline": "d0a6f8cb155d97b2e08c9c7ad47fc3bf40e4c03d",
+  "scope": {
+    "readOnly": true,
+    "syntheticValuesOnly": true,
+    "noRealProvider": true,
+    "noRealApiKeys": true,
+    "noBuild": true,
+    "noFullcheck": true,
+    "noNeighborWrites": true,
+    "noNewSecretCategories": true
+  },
+  "outcome": "needs-numeric-metric-fix",
+  "files": [
+    {
+      "path": "src/agent/utils/Redaction.ts",
+      "sha256": "a8b8a47c81d41f251c8c1444dc1d6b598c42c4f53d11528dbfdac23539bd5159",
+      "reviewDepth": "Redaction full file; Runtime developer-content and usage projection paths; HookSystem error diagnostic path; relevant tests"
+    },
+    {
+      "path": "src/agent/runtime/AgentRuntime.ts",
+      "sha256": "1f161df33075cf8104f2eb2ce429e5d951a5095d4a3e69498f1e2d094d757236",
+      "reviewDepth": "Redaction full file; Runtime developer-content and usage projection paths; HookSystem error diagnostic path; relevant tests"
+    },
+    {
+      "path": "src/agent/runtime/HookSystem.ts",
+      "sha256": "9f3201376ee749e6199577eaadc7987f55a62947f42b282fb708b56a65cab985",
+      "reviewDepth": "Redaction full file; Runtime developer-content and usage projection paths; HookSystem error diagnostic path; relevant tests"
+    },
+    {
+      "path": "test/Redaction.test.ts",
+      "sha256": "b1af03dd4d85ba38048770e764d19376e0e144f778129781cabc58f12c679d2c",
+      "reviewDepth": "Redaction full file; Runtime developer-content and usage projection paths; HookSystem error diagnostic path; relevant tests"
+    },
+    {
+      "path": "test/llm-input-layering.test.ts",
+      "sha256": "d66001e28029f5ad6c2d36a3a87931e0abc95a1ea32e188c860162d4fb1c56cf",
+      "reviewDepth": "Redaction full file; Runtime developer-content and usage projection paths; HookSystem error diagnostic path; relevant tests"
+    },
+    {
+      "path": "test/hook-system.test.ts",
+      "sha256": "927a2e262af61be3e7c0bd92d4b74705b49ed53b62205165e6248817b812a6a3",
+      "reviewDepth": "Redaction full file; Runtime developer-content and usage projection paths; HookSystem error diagnostic path; relevant tests"
+    }
+  ],
+  "confirmed": [
+    "Actual AgentRuntime.reactLoop tool_end.processEvent.content masks full quoted scalar values, numeric JSON scalar values, nested serialized JSON and JSON string arrays.",
+    "The same four forms are masked in actual llm.output process-event content; returned business reply is unchanged.",
+    "The same four forms are masked before HookSystem errors are attached to llm.input process-event metadata and emitted as diagnostics/warnings.",
+    "All twelve event assertions compare exact expected redacted text, including ordinary JSON normal=7/totalTokens=42, containers, escapes and line breaks.",
+    "ToolResultEnvelope/structuredContent passed to runtime remains unchanged; toolCalls business payload and one real mocked tool invocation retained.",
+    "Existing runtime input/output/reasoning/cacheHit accumulations and raw resultSize/visibleTextChars counters unchanged."
+  ],
+  "findings": [
+    {
+      "id": "R09-REDACTION-1",
+      "severity": "P2",
+      "file": "src/agent/runtime/AgentRuntime.ts",
+      "line": 3003,
+      "title": "Known numeric cacheWriteTokens usage field is mistakenly masked in developer metadata",
+      "trigger": "Mock provider returns ordinary usage {inputTokens:11,outputTokens:7,reasoningTokens:3,cacheHitTokens:2,cacheWriteTokens:5}; llm.output.metadata.usage replaces only cacheWriteTokens with [redacted].",
+      "cause": "isSecretLikeKey matches token substring, but isSafeNumericTokenMetric omits the existing LLMResult usage cacheWriteTokens field.",
+      "minimumFix": "Add that known numeric metric to existing safe metric allowlist; do not weaken scalar secret keys or add new secret categories.",
+      "probe": "runtime-redaction.probe.test.ts final case",
+      "formalOwner": "test/llm-input-layering.test.ts"
+    }
+  ],
+  "validation": [
+    {
+      "name": "corrected controlled runtime integration with precise text fidelity",
+      "files": 1,
+      "tests": 13,
+      "passed": 12,
+      "failed": 1,
+      "log": "runtime-redaction-fidelity-probe.log",
+      "config": "runtime-redaction.vitest.config.ts; base spread + replaced test.include"
+    },
+    {
+      "name": "existing owners first attempt",
+      "files": 3,
+      "passedTests": 27,
+      "failedSuites": 2,
+      "log": "runtime-redaction-owner.log",
+      "classification": "environment import failure, not assertion regression; Core logging/host-agent-workflows entry files temporarily unavailable"
+    },
+    {
+      "name": "existing owners after dependency entrypoint reappeared",
+      "files": 3,
+      "passed": 97,
+      "failed": 0,
+      "log": "runtime-redaction-owner-retry.log",
+      "durationSeconds": 21.18
+    }
+  ],
+  "logHashes": {
+    "runtime-redaction-probe.log": "a000180edac6e37dc3dde4b8ea65861c4a6ccdcf5ae975fccaa64a518db5f547",
+    "runtime-redaction-probe-corrected.log": "c9866d0e7cc8418dae89ee2b06b74b72dad273bfd2694fdd4aa96d6b4304b395",
+    "runtime-redaction-fidelity-probe.log": "e96fa1311ab7553542a8be0cc3123e4332fa17f670ebe7e93bcc05b9c388db0e",
+    "runtime-redaction-owner.log": "618f31d28a9e2e7433368b1479ecd4409cb68559aeea749390a3fd6ca105c0b2",
+    "runtime-redaction-owner-retry.log": "45783cae477d4964d67e6574e7458e29a315f95487ee77d71b8b0a5ffac3f7c8"
+  },
+  "harnessCorrection": "Initial probe incorrectly assumed LoopContext aggregates expose a cacheWrite count. That field is not in its current aggregate contract; removed only that unsupported assertion and retained direct provider usage metadata equality. The initial five failures are not claimed as five product defects.",
+  "environmentObservation": "node_modules/@alembic/core symlink still resolves to adjacent source repo. Missing dist/logging.js and dist/host-agent-workflows.js were observed present again with 15:05 mtime after initial import failures. One bounded retry passed; no Core/build/dependency mutation by this reviewer.",
+  "owners": {
+    "toolAndLlmIntegration": "test/llm-input-layering.test.ts: eight real Runtime projection cases plus numeric metric control",
+    "hookIntegration": "test/hook-system.test.ts: four actual hook error diagnostic projection cases",
+    "pureRules": "test/Redaction.test.ts already owns syntax/idempotence/nesting rules; no duplicate standalone formal file necessary"
+  },
+  "limits": [
+    "Proof covers developer-facing process-event content and the specified metadata/HookSystem diagnostic seams; raw business receipts intentionally remain unchanged.",
+    "No new scanner categories, Core authority behavior, provider network calls or real credential reads introduced.",
+    "Current source hashes are review observations; final repository acceptance/commit remains root-owned."
+  ],
+  "noCommitReason": "Delegated read-only independent integration assistance; ignored probes/report only"
+}

@@ -1,0 +1,136 @@
+{
+  "schemaVersion": 1,
+  "scope": "只读独立交叉复查 R04 parameters.ts / registry schema variant+maximum / router validation wiring / 相邻控制测试",
+  "sourceFiles": [
+    "src/tools/runtime/parameters.ts",
+    "src/tools/runtime/registry.ts",
+    "src/tools/runtime/router.ts"
+  ],
+  "testInputsRead": [
+    "test/tool-runtime-contract.test.ts (nested shapes, permitted extras, same-id+in-place mutation, queued request snapshot, ledger submit controls and scope follow-up)",
+    "test/tool-schema-projection.test.ts (immutable projections, action/host narrowing)",
+    "test/SubmissionSanitize.test.ts:96-120 (file-local preservation)"
+  ],
+  "mode": "No product/test edits, build, full tests or external services; source-only controlled probes write only this tmp directory.",
+  "findings": [
+    {
+      "id": "R04-PARAM-SCOPE",
+      "severity": "P2",
+      "status": "fixed-and-independently-verified",
+      "path": "src/tools/runtime/parameters.ts",
+      "originalLines": [
+        44,
+        48
+      ],
+      "issue": "模型canonical scope枚举被同时施加到execution，拒绝原Agent/Core明确支持的file-local/single-file/local-only输入。",
+      "proof": "真实ToolRouterAdapter+实际EvidenceLedgerStore+Core authoring gate+受控production：原narrow写1，三个alias路由写0且/scope enum拒绝；相同参数直接handler均通过Core门并写1。",
+      "priorContract": [
+        "test/SubmissionSanitize.test.ts:112/119 preserves file-local",
+        "Core recipe-authoring-spec/gateRules.ts:130 SCOPE_ESCAPE_RE and :884 guidance explicitly accept legacy aliases"
+      ],
+      "owner": "tool_flow",
+      "fix": "purpose=model才增加canonical scope enum；execution保留base字段约束，不复制Core alias词表。",
+      "red": "parameters-cross-probe.json",
+      "verified": "parameters-cross-verified.json",
+      "verifiedResult": "narrow与三个legacy aliases全部routedOk:true/routedWrites:1；direct control亦true/1；原RED文件未覆盖。"
+    }
+  ],
+  "checks": [
+    {
+      "area": "schema cache identity/content",
+      "result": "PASS",
+      "evidence": "每个schema对象以JSON内容快照作版本；原对象minLength从1变2后及时拒绝，再删除限制及时接收。"
+    },
+    {
+      "area": "Ajv $id isolation",
+      "result": "PASS",
+      "evidence": "每个编译variant单独Ajv实例；两个不同schema使用同$id，string/number规则未串用。"
+    },
+    {
+      "area": "bounded cache",
+      "result": "PASS",
+      "evidence": "源码LRU最多64个schema对象，每对象base/dimension-submit两个变体；受控70个新schema编译后原schema仍按当前内容重新工作。未直接暴露或读取私有Map。"
+    },
+    {
+      "area": "base vs dimension variant",
+      "result": "PASS",
+      "evidence": "相同schema先dimension refs-only通过，再base要求sources而拒绝，再dimension通过；输入与schema原始JSON不变。"
+    },
+    {
+      "area": "canonical model vs execution sources",
+      "result": "PASS after scope fix",
+      "evidence": "model仍required evidenceRefs；execution接受历史sources形式但由真实authoring台账推导/新鲜度/硬门判定；已读实际空refs/未命中sources零写控制。"
+    },
+    {
+      "area": "additional fields/input ownership",
+      "result": "PASS",
+      "evidence": "Ajv coerceTypes/useDefaults/removeAdditional全部false；additionalProperties:false拒绝extra但不删除输入；允许extra仍保留。router执行前structuredClone params防排队后目标/嵌套参数被改，ctx/capability维持live撤权。"
+    },
+    {
+      "area": "schema execution policy",
+      "result": "PASS",
+      "evidence": "$async schema返回明确unsupported，不调用异步validator；外部$ref无同步可用schema时明确Invalid，不配置loadSchema或执行网络请求。"
+    },
+    {
+      "area": "maximum",
+      "result": "PASS",
+      "evidence": "review-queue limit最大安全整数与现有handler正安全整数边界一致；不是新增Core业务阈值。"
+    },
+    {
+      "area": "public value exports",
+      "result": "PASS",
+      "evidence": "parameters.ts仅被registry/router内部消费；runtime/index.ts显式registry导出列表未加入新helper/常量；tools/index.ts也未导出parameters模块。没有新增公共值出口。"
+    },
+    {
+      "area": "cancellation diagnostic peer fix",
+      "result": "PASS",
+      "evidence": "重放tool_flow原abort事件片段，直接logger.warn返回拒绝Promise；新cross-abort-verified.json为status aborted且unhandled=[]，原cross-runtime-probe.json的RED保留。"
+    }
+  ],
+  "probes": [
+    "parameters-cross-probe.mjs / parameters-cross-probe.json",
+    "parameters-cross-verified.mjs / parameters-cross-verified.json",
+    "parameters-variant-probe.json",
+    "cross-abort-verified.mjs / cross-abort-verified.json"
+  ],
+  "limitations": [
+    "未运行全量、build或产生发布产物；最终公共签名和总门禁归root。",
+    "仅核对当前注册表及明确可变schema缓存合同；不把默认Ajv方言扩展为承诺支持任意外部schema方言。",
+    "私有cache的上限由源码检查与跨70个对象的行为probe联合核对，未新增测试出口。",
+    "本人之前知识区和8Parser实现继续冻结，本次没有修改它们。"
+  ],
+  "conclusion": "发现的唯一新P2已由tool_flow修复，并在同一个原始probe中独立确认；当前复查范围没有新增未闭合P1/P2。",
+  "recordedAt": "2026-09-21T13:41:52.681Z",
+  "sourceSnapshot": [
+    {
+      "path": "src/tools/runtime/parameters.ts",
+      "sha256": "3b03063503175f18883bd69daca3814476c623a373469ab99fa46f155b2f5236"
+    },
+    {
+      "path": "src/tools/runtime/registry.ts",
+      "sha256": "132a8c0de9c65d2d328ebbcb6e43405ef2991903298202cbc87473c1cd47aa94"
+    },
+    {
+      "path": "src/tools/runtime/router.ts",
+      "sha256": "172bc8e57ddf281e3e6ffb9d777b34099b750846e09e8f02b8fa6450db75f73a"
+    }
+  ],
+  "evidenceHashes": [
+    {
+      "path": "parameters-cross-probe.json",
+      "sha256": "60fe9dbed6788f77085d780f236169978c565a830e37b91e033e1fea6af47614"
+    },
+    {
+      "path": "parameters-cross-verified.json",
+      "sha256": "80780edb66c8c9143075544508fe04839001696ccf986c37b7ab4fa9de97227a"
+    },
+    {
+      "path": "parameters-variant-probe.json",
+      "sha256": "15935ebc222618f7487a3a51c5f3a2cec6af5ea4b21e968ea3f166f3a688f889"
+    },
+    {
+      "path": "cross-abort-verified.json",
+      "sha256": "dcbd4459d6c820543f29d16a6181a7b09314b0bd2ca1357911e747438d0486a5"
+    }
+  ]
+}

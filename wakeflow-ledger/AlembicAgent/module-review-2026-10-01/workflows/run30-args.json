@@ -1,0 +1,27 @@
+{
+  "packages": [
+    {
+      "key": "W-SEC1r1",
+      "layer": "L4-tools-runtime",
+      "id": "P08",
+      "issueIds": [],
+      "title": "终端安全名字族收窄：提权名字族只认已知提权程序，不再按任意后缀归族（npm run su-check 等误伤）",
+      "severity": "low",
+      "category": "security",
+      "behaviorChange": "visible",
+      "files": [
+        "src/tools/runtime/handlers/terminalSafety.ts",
+        "test/terminal-safety-path-escape-wrappers.test.ts",
+        "test/runtime-terminal-safety.test.ts"
+      ],
+      "deps": [],
+      "decision": {
+        "recommendation": "安全收紧类修复的精度调整。",
+        "agentSidePart": "总控判定（2026-10-26）：W-SEC1 fb8686c 的 privilegeFamilyRoot 把“su-<字母数字>”一类词都归入 su 族，导致 npm run su-check 这类普通脚本名被拦（此前放行）。提权名字族只应覆盖真实存在的提权程序，按显式清单识别，不按任意后缀泛化。",
+        "dependsOn": "fb8686c 已落地"
+      },
+      "note": "这是对 W-SEC1（fb8686c）的精度修正。先读 git show fb8686c，尤其 privilegeFamilyRoot 名字族规则（terminalSafety.ts 约 2598-2640 行）及其注释与测试。\n仓库规则照旧：catch (err: unknown) 加类型守卫，禁止 as any，只 throw Error，花括号，简体中文注释，每个拦截与放行分支都有诊断（不含命令原文）。先写 RED 再修，提交说明单独一段“可见行为变化”。不要改脱敏与证据模块。\n【要做的事】\n1. 名字族改为显式清单：su、sudo、sudoedit、sudo-rs、sudo.ws、doas、pkexec、run0，以及 fb8686c 注释中列出、确有其物的其它提权程序（逐个在注释里写明它是什么程序；查不到出处的不列）；DENIED_BINS 已有条目的大小写、路径、转义写法照旧识别。不再把“su-<任意字母数字>”“sudo<任意后缀>”泛化归族。\n2. RED：'npm run su-check'、'npm run sudo-lint'、'make su-test'、'pnpm su-x' 这类脚本名或目标名在 HEAD 上被拦、修后放行；审计列出的全部绕过写法（'caffeinate /usr/bin/sudo -i'、'caffeinate \\sudo -i'、'arch -arm64 /usr/bin/sudo -i'、'flock /tmp/l /bin/dd if=/dev/zero of=/dev/disk2'、'strace /sbin/reboot'、'doas /usr/bin/passwd'、'unshare /sbin/mkfs.ext4 /dev/sda1'、'sudo-rs whoami'、'sudo.ws whoami'、'doas whoami' 等）与 fb8686c 新增的测试全部仍然拦截。\n3. 不改其它口径：转义空白连起来的被禁名（'npm test -- my\\ su\\ test'、'git commit -m \"fix sudo\\; handling\"'）按 fb8686c 口径保持拦截（与此前 'git commit -m \"fix sudo handling\"' 本就被拦一致）；man 手册页查询保持放行。\n【可见行为变化】名字恰好以 su-/sudo 开头、但不是已知提权程序的词（脚本名、目标名等）不再被拦；真实提权程序及其各种写法照旧拦截。"
+    }
+  ],
+  "maxRunning": 1
+}

@@ -1,0 +1,11 @@
+{
+  "verdict": "confirmed",
+  "reasoning": "当前代码 ActiveContext.#extractPlanFromText 在收集列表行时遇到空行或非列表行即 break，且 planLines.length < 2 直接返回 null。PlanTracker 对 bootstrap 维度的首轮提示是“请先给出不超过 3 步的维度探索计划”，重规划提示是“请用 1-3 条更新计划”，两者都明确允许 1 步，提示词契约与解析器下限不一致。仓库测试（ActiveContext.test.ts、ExplorationStrategies.test.ts）多处直接 setPlan 单步计划并依赖其步骤追踪，说明 1 步计划在系统中是合法形态，没有注释、测试或台账表明“拒绝 1 步/松散列表”是有意设计。探针 tmp/review-probes/U37-F3/plan-extract.probe.test.ts 4 条全部通过，复现：①带“探索计划：”标记的 1 步计划返回 false、getPlan() 为 null；②项间有空行的 Markdown 松散列表返回 false；③紧凑 2 步列表被接受（基线）；④已有计划且 expectPlan 授权后，1 步更新被拒，旧 2 步计划保留，授权继续悬挂（与 U37-F2 叠加）。调用链可达：AgentRuntime 每轮有文本时调用 ctx.trace.extractAndSetPlan，返回值被忽略且无日志；宿主 ../Alembic BootstrapSystemRunContext 传入 pipelineType，bootstrap 是主路径。驳斥尝试中的保留点：首轮失败后若后续某轮回复里出现 ≥2 项列表（无需授权，因为 #plan 为空）仍可能建立计划，故“整个维度不再有重规划”略有夸大；且计划只影响重规划/偏差提示等引导性 nudge，不直接产生错误结果。综合：行为错误真实可达、静默无诊断，影响为引导能力退化，定为 medium。",
+  "reachable": "yes",
+  "realCallChain": "宿主 ../Alembic/lib/recipe-pipeline/generate/execution/BootstrapSystemRunContext.ts（pipelineType=bootstrap）→ AgentRuntime 循环（src/agent/runtime/AgentRuntime.ts:597 ctx.trace.extractAndSetPlan(llmResult.text, ctx.iteration)，返回值丢弃）→ ActiveContext.extractAndSetPlan（:515）→ #extractPlanFromText（1288-1298 空行 break、<2 行返回 null）；PlanTracker.checkPlanning 首轮 expectPlan + 紧凑提示（:374“不超过 3 步”），后续 trace.getPlan() 为 null 时直接 return null（无重规划/进度追踪）；重规划分支（:176-181“1-3 条”）调用 expectPlan 后 1 步回复被拒，授权悬挂。",
+  "probe": "tmp/review-probes/U37-F3/plan-extract.probe.test.ts：npx vitest run --config tmp/review-probes/vitest.probe.config.mts --maxWorkers=1 U37-F3 → 4 passed（1 步计划被拒、松散列表被拒、2 步紧凑列表接受、授权下 1 步重规划被拒且旧计划保留）。",
+  "adjustedSeverity": "medium",
+  "fixGuidance": "在 #extractPlanFromText 中：允许 1 条有效步骤（至少在命中计划标记或 #expectingPlan 授权时允许，避免把任意单条列表误当计划）；列表内部遇空行时向后看下一非空行，若仍是列表项则继续收集，否则结束；保留问句占比防御。提取失败（找到标记但步数不足/被问句防御拒绝）时发出可定位的诊断日志。配套测试：1 步计划、空行分隔列表、问句列表拒绝、无授权时已有计划不被单条列表覆盖。修复需与 U37-F2（授权过期）一起考虑。不改变公开面。",
+  "behaviorChange": "internal",
+  "contractRisk": "仅改变 ActiveContext 内部计划解析的接受范围，公开方法签名不变；风险是放宽后单条非计划列表（如反思回复）在 #plan 为空时被误捕获为计划，需以计划标记或 expectPlan 授权作为 1 步接受的前提来控制。"
+}

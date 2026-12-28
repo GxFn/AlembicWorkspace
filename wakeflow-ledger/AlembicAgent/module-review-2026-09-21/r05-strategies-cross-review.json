@@ -1,0 +1,138 @@
+{
+  "schemaVersion": 1,
+  "region": "R05",
+  "status": "passed-bounded-review",
+  "scope": "Independent readonly review of Coordinator/FanOut/Pipeline/QualityGate rework only",
+  "baselineCommit": "2ca6f0a0b177aa94b54f3fd2a7c4c287126a2d43",
+  "commit": null,
+  "noCommitReason": "Readonly reviewer; root owns product modifications and commits.",
+  "files": [
+    {
+      "path": "src/agent/coordination/AgentRunCoordinator.ts",
+      "reviewedSha256": "ca7f41adf57b9503c36da13511bf68d04c42322ae3fdedcc2387a43a038ccf4c",
+      "lines": 730,
+      "reviewedScope": "Original full-file review plus complete current rework diff/control-flow reads",
+      "validatedSha256": "ca7f41adf57b9503c36da13511bf68d04c42322ae3fdedcc2387a43a038ccf4c"
+    },
+    {
+      "path": "src/agent/strategies/FanOutStrategy.ts",
+      "reviewedSha256": "7f5fff327510b8513e072a43bbeccec00817ddf9a06be4225433399b78d2d285",
+      "lines": 230,
+      "reviewedScope": "Original full-file review plus complete current rework diff/control-flow reads",
+      "validatedSha256": "7f5fff327510b8513e072a43bbeccec00817ddf9a06be4225433399b78d2d285"
+    },
+    {
+      "path": "src/agent/strategies/PipelineStrategy.ts",
+      "reviewedSha256": "06bb84ef8790953cf3a5f3fe859696298b152ac521f03ed528d0639452ac8202",
+      "lines": 1612,
+      "reviewedScope": "Original full-file review plus complete current rework diff/control-flow reads",
+      "validatedSha256": "06bb84ef8790953cf3a5f3fe859696298b152ac521f03ed528d0639452ac8202"
+    },
+    {
+      "path": "src/agent/policies/QualityGatePolicy.ts",
+      "reviewedSha256": "4125f33d2e086ae5a033ddd2931b0033bd4eeb520bdb5939a755874e824c793a",
+      "lines": 81,
+      "reviewedScope": "Original full-file review plus complete current rework diff/control-flow reads",
+      "validatedSha256": "4125f33d2e086ae5a033ddd2931b0033bd4eeb520bdb5939a755874e824c793a"
+    }
+  ],
+  "verifiedBehaviors": [
+    "Coordinator validates merger before child dispatch.",
+    "Coordinator retains a/b confirmed receipts in Error.partialResult after a consumer rejection, waits until started b completes, does not dispatch c, and invokes each started consumer once.",
+    "Coordinator arrays are indexed by partition position rather than object identity; other reviewer/root probes cover repeated input objects.",
+    "Already-cancelled tier handling retains child aborted callbacks but no longer calls onTierComplete for never-started tiers.",
+    "FanOut checks top-level and nested SystemRunContext mutable resources and serializes a single shared window; independent probe observes same window identity with peak concurrency1.",
+    "FanOut restricted item runtime hides global counters/events while retaining onToolCall fallback; true Runtime→meta tool pipeline→nested Pipeline invokes the configured host tool hook exactly once.",
+    "FanOut child diagnostics are distinct from parent and each other. Parent warning remains once, two child warnings remain two, token usage3+2 per child aggregates to6+4 once.",
+    "QualityGatePolicy now checks empty reply length and preserves reasonless custom denial; toGateConfig translates ok to pass.",
+    "Normal default negative/unknown gate stops downstream and is no longer reported completed; strict branch remains independently owned.",
+    "Explicit skipOnFail=false keeps cleanup reachable for both retry-exhausted and reject gates; final outcome remains abandoned.",
+    "FanOut terminal stage timeout maps to failed item; the contrasting recovered timeout maps to completed item."
+  ],
+  "reworkDuringReview": [
+    {
+      "id": "R05-C01",
+      "status": "fixed-and-probed",
+      "file": "src/agent/strategies/FanOutStrategy.ts",
+      "issue": "Initial sharedResources check omitted opts.systemRunContext, although Pipeline consumes that formal route. Root patched before independent probe ran."
+    },
+    {
+      "id": "R05-C02",
+      "status": "fixed-and-probed",
+      "file": "src/agent/coordination/AgentRunCoordinator.ts",
+      "issue": "Initial rewritten loop called onTierComplete for pre-aborted unstarted tiers. Root restored tier precheck and aborted-child synthesis before independent probe ran."
+    },
+    {
+      "id": "R05-C03",
+      "status": "fixed-and-probed",
+      "file": "src/agent/strategies/FanOutStrategy.ts",
+      "issue": "Initial restricted wrapper removed runtime.onToolCall fallback used by runStageAttempt. Root retained the optional hook without exposing global counters/events; real Runtime probe passed."
+    }
+  ],
+  "openFindings": [],
+  "verification": [
+    {
+      "command": "Node22 vitest run tmp/agent-runtime-review-2026-09-21/r05-strategies-cross.probe.test.ts --config tmp/agent-runtime-review-2026-09-21/r05-strategies-cross.config.ts --reporter=verbose",
+      "log": "tmp/agent-runtime-review-2026-09-21/r05-strategies-cross-first.log",
+      "result": "5/5 passed, exit0 before adding final result-control edge matrix"
+    },
+    {
+      "command": "same explicit probe path and config after adding 4 edge cases",
+      "log": "tmp/agent-runtime-review-2026-09-21/r05-strategies-cross-edges.log",
+      "result": "7 passed / 2 failed, exit1; failures correspond exactly to R05-C04/C05"
+    },
+    {
+      "command": "Node22 vitest run tmp/agent-runtime-review-2026-09-21/r05-strategies-cross.probe.test.ts --config tmp/agent-runtime-review-2026-09-21/r05-strategies-cross.config.ts --reporter=verbose",
+      "log": "tmp/agent-runtime-review-2026-09-21/r05-strategies-cross-final.log",
+      "exitFile": "tmp/agent-runtime-review-2026-09-21/r05-strategies-cross-final.exit",
+      "result": "1 file / 9 passed / exit0; 73ms test execution",
+      "independent": true
+    }
+  ],
+  "testsRead": [
+    "test/agent-lifecycle.test.ts fanout option and accounting isolation",
+    "test/agent-surface-floor.test.ts pipeline quality decision adapters and coordination public contracts",
+    "tmp/agent-runtime-review-2026-09-21/r05-input-policy-cross.probe.test.ts"
+  ],
+  "limits": [
+    "No source/test/neighbor edits by reviewer; only ignored probes and report.",
+    "Root final formatting, full checks, test consolidation and commit verification still required.",
+    "Coordinator thrown partialResult is now inspectable but adjacent Main does not yet consume the new partial field; existing failure behavior remains throw and prevents finalization."
+  ],
+  "reviewedAt": "2026-09-22T05:37:04.848222+00:00",
+  "finalConclusion": "Original nine independent cross probes passed after the two final reworks. No unresolved P1/P2 remains in this reviewed fix boundary; this is not whole-repository acceptance.",
+  "resolvedFinalFindings": [
+    {
+      "id": "R05-C04",
+      "priority": "P2",
+      "file": "src/agent/strategies/PipelineStrategy.ts",
+      "title": "Negative gate outcome fix overrides explicit skipOnFail=false continuation",
+      "trigger": "Pipeline analyze→gate(action=reject,pass=false,skipOnFail=false)→cleanup",
+      "observed": "outcome=abandoned but only analyze runs; retry/maxRetries0 with the same override runs cleanup as before. New ctx.degraded=true causes the subsequent default skipOnDegrade branch to skip cleanup.",
+      "suggestion": "Separate outcome abandonment from stage-skip control; include recorded abandonInfo in final outcome while preserving the explicit continuation override. Default false/unknown gate should still stop as currently configured.",
+      "evidence": "tmp/agent-runtime-review-2026-09-21/r05-strategies-cross-edges.log",
+      "scopeBoundary": "Existing public Pipeline option; no current built-in skipOnFail=false consumer found, no Main integration change requested.",
+      "status": "fixed-and-independently-probed",
+      "finalEvidence": "tmp/agent-runtime-review-2026-09-21/r05-strategies-cross-final.log",
+      "fix": "Pipeline records abandonInfo independently of degraded; final outcome includes abandonInfo while skipOnFail=false continues into cleanup."
+    },
+    {
+      "id": "R05-C05",
+      "priority": "P2",
+      "file": "src/agent/strategies/FanOutStrategy.ts",
+      "title": "Terminal stage timeout is counted as completed fanout item",
+      "trigger": "FanOut(Pipeline analyze), stage host returns timedOut=true; no fast-retry budget.",
+      "observed": "Pipeline phases.analyze.timedOut=true and diagnostic stage_timeout, while pipeline outcome remains completed; FanOut sees only outcome and returns item status completed.",
+      "suggestion": "Classify current terminal timeout from final stage results, preserving the contrasting recovered-timeout case where the retry succeeds. Do not treat any historical timedOutStages entry as terminal failure.",
+      "evidence": "tmp/agent-runtime-review-2026-09-21/r05-strategies-cross-edges.log",
+      "scopeBoundary": "Public Runtime/FanOut/Pipeline path, no current Main FanOut preset asserted.",
+      "status": "fixed-and-independently-probed",
+      "finalEvidence": "tmp/agent-runtime-review-2026-09-21/r05-strategies-cross-final.log",
+      "fix": "Pipeline projects terminal timedOut/failed from each execution stage final receipt; a successful retry replaces the timed-out final receipt, leaving historical diagnostics intact and outcome completed."
+    }
+  ],
+  "rootEvidenceRead": {
+    "path": "tmp/agent-runtime-review-2026-09-21/strategy-final-rework-green.log",
+    "result": "3 files / 127 passed reported by root formal targeted suite; read only, not rerun by reviewer."
+  }
+}

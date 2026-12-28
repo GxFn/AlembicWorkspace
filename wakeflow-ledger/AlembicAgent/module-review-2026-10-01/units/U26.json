@@ -1,0 +1,154 @@
+{
+  "unitId": "U26",
+  "moduleSummary": "U26 只含 src/agent/runtime/MessageAdapter.ts（381 行）。它是 reactLoop 的消息存储桥：ContextWindowAdapter 把消息操作委托给 ContextWindow（系统/bootstrap 场景，带分级压缩、读视图版本、provider 输入预算），SimpleArrayAdapter 是裸数组实现（无 contextWindow 时的对话场景），createMessageAdapter 按是否有 contextWindow 二选一。生产主路径（宿主 DimensionRuntimeBuilder → SystemRunContextFactory.createContextWindow）始终走 ContextWindowAdapter，委托部分正确。主要问题集中在 SimpleArrayAdapter 与 ContextWindow 的语义漂移：provider 输入预算在 Simple 模式下被静默跳过且诊断记录 0 token；runtime nudge 不替换只累积；knowledge submit 参数不压缩。另有 formatToolResult/getToolResultQuota/compactIfNeeded/contextWindow getter 在 src 与宿主中无调用者，旧 duck-typed 窗口兼容分支无生产消费者。均不影响宿主当前主路径，严重度为 medium/low。",
+  "files": [
+    {
+      "path": "src/agent/runtime/MessageAdapter.ts",
+      "lines": 381,
+      "readCompletely": true,
+      "responsibility": "为 AgentRuntime.reactLoop 提供统一的消息追加/导出/重置/输入预算投影接口，并维护每个 loop 的读视图版本（readViewRevision），供工具资源作用域判定 delta 复用是否安全。它拥有 SimpleArrayAdapter 的裸数组存储；不拥有压缩算法、token 估算、工具结果配额分摊（分别属于 ContextWindow 与 BudgetController/projectToolReceipt）。",
+      "interface": [
+        {
+          "name": "ProviderInputBudgetProjection",
+          "kind": "interface",
+          "contract": "provider 输入预算投影结果：before/after 消息数与投影 token、level、reason、removed。仅类型导出（不在运行时绑定冻结表内）。"
+        },
+        {
+          "name": "MessageAdapter",
+          "kind": "class（伪抽象基类，公开运行时绑定）",
+          "contract": "readViewRevision getter 返回本地单调递增版本；invalidateReadView() 使其 +1；append*/toMessages/resetToPromptOnly/getToolResultQuota/compactIfNeeded 在基类上抛 Error('not implemented')；toProjectedMessages 默认等于 toMessages；compactForProviderInputBudget 默认不压缩并返回 token=0、level=0 的投影；formatToolResult(toolName, raw) 对 ToolResultEnvelope 取 .text 后调用 limitToolResult。无取消/超时语义，全部同步。"
+        },
+        {
+          "name": "ContextWindowAdapter",
+          "kind": "class（公开运行时绑定）",
+          "contract": "构造参数 ContextWindow；所有消息操作一对一委托；readViewRevision = 适配器本地版本 + ctxWin.readViewRevision（两者单调，和也单调）；若窗口没有合法 readViewRevision（旧 duck-typed 窗口），构造时 warn 一次，之后每次读取 getter 都自增版本以禁用 delta 复用；contextWindow getter 返回底层窗口；toMessages 返回窗口内部数组的活引用。"
+        },
+        {
+          "name": "SimpleArrayAdapter",
+          "kind": "class（公开运行时绑定）",
+          "contract": "裸数组存储；continuation 用 structuredClone 深拷贝；toolCalls 按引用存（调用方 AgentRuntime 已逐个浅拷贝）；toMessages 返回数组浅拷贝；resetToPromptOnly 只保留 messages[0] 并失效读视图；getToolResultQuota 固定 {8000,20}；compactIfNeeded 恒为 no-op；compactForProviderInputBudget 继承基类（不压缩、token 记 0）；appendUserNudge 直接追加 user 消息。"
+        },
+        {
+          "name": "createMessageAdapter",
+          "kind": "function（公开运行时绑定）",
+          "contract": "contextWindow 为真值返回 ContextWindowAdapter，否则返回 SimpleArrayAdapter；不抛错。"
+        }
+      ],
+      "consumers": [
+        "src/agent/runtime/AgentRuntime.ts:676（#initLoop 用 createMessageAdapter 创建 loop 消息存储；随后在 681/919/1452/1680/1690/1709/1781-1894 追加消息，1120 调 compactForProviderInputBudget，1128/841 读投影，893 把 toMessages 传给 Capability.onBeforeStep，1384 两次 AI 错误后 resetToPromptOnly，1616 工具结果被裁剪时 invalidateReadView）",
+        "src/agent/runtime/LoopContext.ts:26/70/104/111（messages 字段类型；resourceScope.revision 读取 readViewRevision）",
+        "src/agent/runtime/index.ts:105-109（公开再导出 ContextWindowAdapter/createMessageAdapter/MessageAdapter/SimpleArrayAdapter，冻结于 config/agent-public-api-signatures.json）",
+        "../Alembic/lib、../Alembic/bin：无直接 import；宿主经 DimensionRuntimeBuilder.ts:221 创建 ContextWindow 并通过 BootstrapSystemRunContext 传入，因此生产走 ContextWindowAdapter"
+      ],
+      "dependencies": [
+        "#ai/contracts.js（LlmContinuation 类型）",
+        "@alembic/core/logging（Logger，仅旧窗口兼容告警）",
+        "#tools/kernel/index.js（isToolResultEnvelope，仅 formatToolResult 使用）",
+        "../context/ContextWindow.js（ContextWindow 类型与 limitToolResult，后者仅 formatToolResult 使用）"
+      ],
+      "failureHandling": "全部同步无 I/O，无取消/超时语义。基类未实现方法在运行时抛 Error('not implemented')（子类漏实现只能运行时发现）。旧 duck-typed 窗口降级为“每次读取换视图”并在构造时 warn 一次。SimpleArrayAdapter 的 provider 输入预算跳过、压缩 no-op 均无日志或诊断事件。错误恢复 resetToPromptOnly 只保留 messages[0]。",
+      "testCoverage": "test/openai-sdk.test.ts:386（simple 与 contextWindow 两种模式下 continuation/item_reference 往返）；test/native-provider-sdk.test.ts:241（SimpleArrayAdapter 工具轮次往返）；test/tool-resource-scope.test.ts:799-855（窗口压缩推进读视图版本；旧窗口 Proxy 去掉 readViewRevision 后每次请求版本递增）；test/llm-input-layering.test.ts 与 evidence-recording-phase-chain、pcv-observe-only-baseline 通过 createMessageAdapter(null) 在 analyze/produce 阶段跑 reactLoop，并断言 inputProjection.level=0（实际固化了“Simple 模式不执行预算”的行为）。缺口：SimpleArrayAdapter.resetToPromptOnly 与 history 组合、appendUserNudge 与 ContextWindow 的语义一致性、基类 compactForProviderInputBudget 的 token 报告、formatToolResult（无测试也无调用者）均无覆盖。",
+      "layerFit": "位于 src/agent/runtime 合适：只依赖 #ai 合约类型、#tools/kernel 与 agent/context，符合 agent → ai/tools/shared 分层。但 SimpleArrayAdapter 重复实现了 ContextWindow 消息存储的一部分且未同步其后续修复（nudge 替换、knowledge submit 参数压缩、provider 输入预算），formatToolResult/getToolResultQuota 属于已迁移到 BudgetController/projectToolReceipt 的旧职责残留。",
+      "verdict": "minor-issues"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U26-F1",
+      "file": "src/agent/runtime/MessageAdapter.ts",
+      "line": 146,
+      "severity": "medium",
+      "category": "observability",
+      "title": "SimpleArrayAdapter 静默跳过阶段 provider 输入预算，并在 PCV 输入元数据中把投影 token 记为 0",
+      "evidence": "146-161: `compactForProviderInputBudget(_opts?...): ProviderInputBudgetProjection { return { afterMessageCount: this.toProjectedMessages().length, afterProjectedTokens: 0, ... beforeProjectedTokens: 0, level: 0, reason: null, removed: 0 }; }`，SimpleArrayAdapter（290-369）未覆写。调用方 AgentRuntime.ts:1118-1123 在 resolveProviderInputBudget 返回 record/produce/analyze/summarize 预算（llmInput.ts:53-64，如 12_000/16_000 token）时调用它，并把结果原样写入 buildLlmInputAssembly 的 metadata.inputProjection（LLMInputAssembly.ts:128）。",
+      "failureScenario": "PipelineStrategy 的 strategyContext 未提供 contextWindow（PipelineStrategy.ts:1061 ctxWin=null），或 SingleStrategy 运行时 tracker 进入 SUMMARIZE 阶段：stageProfile 解析为 produce/analyze/summarize，预算要求把投影压到 ≤12k/16k token，但 SimpleArrayAdapter 不压缩、不打日志，诊断里写 beforeProjectedTokens=0、afterProjectedTokens=0、level=0。排查“为什么这一阶段输入超大/超预算”时，PCV 元数据显示的是“测得 0 token、无需压缩”，与真实输入不符；test/llm-input-layering.test.ts:580/876 已经在无 contextWindow 的 analyze/produce 阶段断言 inputProjection.level=0，说明该路径可达。",
+      "suggestedFix": "在基类实现中如实测量：用 LLMInputMeasurement 的 estimatePromptTokens（或与 ContextWindow 一致的估算）计算 before/after token，或把 token 字段改为 null 并设 reason='adapter_without_compaction'；当传入 opts 带预算且实际超限时，通过 Logger.warn 输出 stageProfile、消息数与估算 token，说明该适配器不执行预算。返回结构字段名不变，不改公开签名；宿主可见变化仅为 inputProjection 诊断数值从 0 变为真实估算（或 null+reason）。若希望 Simple 模式也真正执行预算，需要先决定是否让无 contextWindow 的阶段一律创建 ContextWindow（属于运行时行为变更，需单独确认）。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U26-F2",
+      "file": "src/agent/runtime/MessageAdapter.ts",
+      "line": 345,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "SimpleArrayAdapter.appendUserNudge 只追加不替换，与 ContextWindow 的“只保留最新 runtime nudge”语义漂移",
+      "evidence": "345-347: `appendUserNudge(text: string) { this.#messages.push({ role: 'user', content: text }); }`；而 ContextWindow.appendUserNudge（ContextWindow.ts:293-309）会先过滤掉 index>0 且 `metadata?.kind === 'runtime_nudge'` 的旧 nudge，再 push `{ role: 'user', content, metadata: { kind: 'runtime_nudge' } }`。文件头 9-10 行声称“两个实现对外暴露完全相同的 API”。",
+      "failureScenario": "无 contextWindow 的对话 loop（SingleStrategy，createMessageAdapter(null)）中，AgentRuntime 在相邻轮次先后注入工具数量超限 nudge（AgentRuntime.ts:1690）、grounding gate nudge（1786）、digest/textResult nudge（1837/1866/1894）或阶段转换 nudge（1709）。在 ContextWindow 模式下模型只看到最新一条运行时指令；在 Simple 模式下所有旧 nudge 作为普通 user 消息永久留在历史中（且该适配器不压缩），模型同时看到已过期且可能互相矛盾的指令，并持续占用 token。同一 runtime 在两种模式下给模型的输入语义不同。",
+      "suggestedFix": "让 SimpleArrayAdapter 复用 ContextWindow 的 nudge 语义：push 时带 metadata.kind='runtime_nudge'，并先移除 index>0 的旧 runtime nudge（Simple 无 collapse 阈值，无需调整边界）；ChatMessage.metadata 类型补 kind 字段。或者把 nudge 去重逻辑抽成 context 层的纯函数供两者共用。不改公开签名；宿主可见行为仅限无 contextWindow 的对话模式 provider 输入减少旧 nudge。需补一条两种适配器连续两次 appendUserNudge 后 toProjectedMessages 等价的测试。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U26-F3",
+      "file": "src/agent/runtime/MessageAdapter.ts",
+      "line": 312,
+      "severity": "low",
+      "category": "duplication",
+      "title": "SimpleArrayAdapter 重复实现消息追加但未同步 ContextWindow 的 knowledge submit 参数压缩与 metadata 归一化",
+      "evidence": "312-328: `toolCalls: calls,` 原样保存；ContextWindow.appendAssistantWithToolCalls（ContextWindow.ts:317-334）使用 `toolCalls.map(compactToolCallForProviderHistory)`，对 knowledge submit 只保留 category/dimensionId/kind 等字段（ContextWindow.ts:1066-1095）。330-343: Simple 用 `metadata: { ...metadata }` 复制任意字段，ContextWindow（351-353）只接受 boolean 型 persistedSubmission。",
+      "failureScenario": "无 contextWindow 的非 produce 阶段（stageProfile 为 analyze/record/默认，projectMessagesForStage 不折叠 submit 轮次）中，模型调用 knowledge submit 携带大段候选内容：Simple 模式每轮都把完整 submit 参数重新发给 provider，ContextWindow 模式只发压缩后的标识字段，两种模式的 provider 历史体积和内容不同，Simple 模式更快触及 LLM_INPUT_TOO_LARGE。",
+      "suggestedFix": "把 compactToolCallForProviderHistory 从 ContextWindow.ts 导出为 context 层纯函数，SimpleArrayAdapter 追加时同样映射；appendToolResult 的 metadata 只保留 typeof persistedSubmission === 'boolean'。不改公开签名；仅改变无 contextWindow 模式下发给 provider 的历史内容。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U26-F4",
+      "file": "src/agent/runtime/MessageAdapter.ts",
+      "line": 167,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "formatToolResult、getToolResultQuota、compactIfNeeded 与 contextWindow getter 在 src 与宿主中均无调用者",
+      "evidence": "167-173 `formatToolResult(toolName, rawResult)`；134-136/262-264/362-364 getToolResultQuota；142-144/266-268/366-368 compactIfNeeded；203-205 `get contextWindow()`（注释写“供 forcedSummary 等外部逻辑使用”，但 forcedSummary 由 AgentRuntime.ts:2015 传 ctx.contextWindow）。rg 显示这些方法在 src、test、../Alembic/lib、../Alembic/bin 中都没有通过适配器调用；工具结果配额已由 AgentRuntime.ts:1608-1613 的 BudgetController + projectToolReceipt 处理，常规压缩由 BudgetController.ts:260 直接调用 ContextWindow。文件头 287-288 行“getToolResultQuota 返回固定 8000”描述的是无人使用的值。isToolResultEnvelope 与 limitToolResult 两个 import 也只为 formatToolResult 存在。",
+      "failureScenario": "后续维护者误以为 SimpleArrayAdapter 的固定 8000 字符配额或 formatToolResult 是生效的工具结果裁剪路径，在这里修改配额或格式化逻辑，结果对运行时完全无效（真实路径是 projectToolReceipt），且 formatToolResult 不会触发 invalidateReadView，与真实路径的读视图失效语义不一致。",
+      "suggestedFix": "删除这四个成员及随之无用的 import，并更新文件头注释。它们是公开导出类上的方法，删除属于 public-api 变更（类本身的导出名与种类不变，冻结表只记录类级绑定），依赖待决事项②“公开面收窄”的决定；在决定前至少把注释改为“兼容保留、运行时不使用”。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U26-F5",
+      "file": "src/agent/runtime/MessageAdapter.ts",
+      "line": 250,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "toMessages 在两个实现中别名语义不同：ContextWindowAdapter 暴露窗口内部活数组，SimpleArrayAdapter 返回拷贝",
+      "evidence": "250-252: `toMessages() { return this.#ctxWin.toMessages(); }`，ContextWindow.toMessages（ContextWindow.ts:769-771）注释为“返回原始引用”；349-351: Simple 返回 `[...this.#messages]`。AgentRuntime.ts:889-895 把 `ctx.messages.toMessages()` 交给每个 Capability.onBeforeStep；Capability 是公开类（src/tools/runtime/toolsets/Capability.ts:18）。",
+      "failureScenario": "宿主或后续能力子类在 onBeforeStep 中对 messages 做 push/splice/排序（例如裁剪或注入提示）：在 Simple 模式下无副作用，在系统模式下直接改写 ContextWindow 内部历史，绕过 collapse 阈值与 runtime_nudge 维护，造成 L3 折叠边界错位、工具调用/结果配对断裂。当前仓内与宿主均无 onBeforeStep 实现，因此尚未触发。",
+      "suggestedFix": "ContextWindowAdapter.toMessages 返回浅拷贝 `[...this.#ctxWin.toMessages()]`（或在 AgentRuntime.ts:893 传只读拷贝），并在基类注释写明“返回快照，修改不影响历史”。不改公开签名；对现有调用者无可见变化。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U26-F6",
+      "file": "src/agent/runtime/MessageAdapter.ts",
+      "line": 193,
+      "severity": "low",
+      "category": "repo-rule",
+      "title": "旧 duck-typed 窗口的读视图兼容分支没有生产消费者，也未记录移除条件，且 getter 带副作用",
+      "evidence": "193-199 构造时检测 `!Number.isSafeInteger(ctxWin.readViewRevision)` 并 warn；207-214 `get readViewRevision()` 在兼容模式下每次读取都调用 `this.invalidateReadView()`。生产唯一来源 SystemRunContextFactory.createContextWindow（SystemRunContextFactory.ts:29-33，宿主 DimensionRuntimeBuilder.ts:221 调用）总是创建带 readViewRevision 的真实 ContextWindow；只有 test/tool-resource-scope.test.ts:835-855 用 Proxy 构造该场景。",
+      "failureScenario": "兼容分支只能由非 ContextWindow 的 duck-typed 窗口触发，当前生产不会进入；但仓库规则要求临时兼容代码写明消费者、原因、移除条件与负责人，这里没有。另外 getter 自增意味着同一工具调用内多次读取 LoopContext.resourceScope（AgentRuntime.ts:538、runtimeBridge.ts:94）会得到不同 revision，若后续有调用方在一次调用内比较两次读取的 revision，会误判视图变化。",
+      "suggestedFix": "依赖待决事项③“单宿主假设与旧宿主兼容分支”：若确认只有真实 ContextWindow，则删除兼容分支与对应测试，把 contextWindow 参数类型收紧为必须带 readViewRevision；若保留，则在代码旁注明消费者（外部 duck-typed 窗口）、移除条件与触发清理的时间点。删除会改变 ContextWindowAdapter 对非标准窗口的运行时行为，属于 cross-repo 范围的宿主兼容决定。",
+      "confidence": "medium",
+      "scope": "cross-repo"
+    },
+    {
+      "id": "U26-F7",
+      "file": "src/agent/runtime/MessageAdapter.ts",
+      "line": 53,
+      "severity": "low",
+      "category": "doc-drift",
+      "title": "伪抽象基类只能在运行时发现漏实现；JSDoc 残缺且模块路径错误",
+      "evidence": "53-54 `/** @abstract */ export class MessageAdapter {`，67-144 各方法体为 `throw new Error('not implemented')`；111 `@returns >}`、132/140 `@returns }` 为残缺 JSDoc；12 `@module core/MessageAdapter` 与实际路径 agent/runtime 不符；353 注释“重置到仅保留初始 prompt”，但 AgentRuntime.ts:679-686 先追加 history 再追加 prompt，有 history 时 messages[0] 是 history[0] 而非本次 prompt。",
+      "failureScenario": "新增一个 MessageAdapter 子类漏写 appendUserNudge 等方法时 tsc 不报错，直到 reactLoop 在某个分支运行时才抛 'not implemented'；读文档的人会误以为 resetToPromptOnly 一定保留本次任务 prompt（带 history 的 SingleStrategy 两次 AI 错误后保留的是历史首条）。",
+      "suggestedFix": "将基类改为 TypeScript `abstract class` 并把未实现方法声明为 abstract（导出名与 kind 'class' 不变，但外部 `new MessageAdapter()` 会变成编译错误，属于 public-api 细节，依赖事项②）；修正残缺 @returns 与 @module；resetToPromptOnly 注释改为“仅保留首条消息（有 history 时为 history 首条）”，如需保留真正的任务 prompt 再单独确认行为变更。",
+      "confidence": "high",
+      "scope": "public-api"
+    }
+  ],
+  "crossFileNotes": [
+    "SimpleArrayAdapter 与 ContextWindow 在消息追加语义上已经三处漂移（runtime nudge 替换、knowledge submit 参数压缩、provider 输入预算），且 ContextWindow 侧的修复不会自动同步到 Simple。建议决策：要么把这些纯函数从 ContextWindow 抽出由两者共用，要么让所有带 stageProfile 的 loop 一律使用 ContextWindow，只把 SimpleArrayAdapter 留给无阶段的对话场景并在注释中写明不支持预算。",
+    "工具结果配额职责已迁到 BudgetController.getRemainingToolBudget + projectToolReceipt（AgentRuntime.ts:1608-1613），MessageAdapter.formatToolResult/getToolResultQuota 是遗留副本；若 U 单元审阅 BudgetController/ToolReceipt 时确认无其他消费者，可与事项②一起清理。",
+    "resetToPromptOnly 在两次 AI 错误后调用（AgentRuntime.ts:1384），但随后 loop 退出、forcedSummary 只用 ctx.prompt 与 ctx.toolCalls，重置后的消息仅可能被 l4MemoryPackageProvider（AgentRuntime.ts:841）读取；该重置的实际价值与“保留 messages[0]”的语义需在审阅 AgentRuntime 错误恢复单元时一并确认。",
+    "ContextWindowAdapter.toMessages 返回活引用的问题与 ContextWindow.toMessages 注释“返回原始引用”同源，建议在审阅 ContextWindow 单元时统一决定 toMessages/toProjectedMessages 是否返回快照（toProjectedMessages 在无折叠时也返回内部数组）。"
+  ]
+}

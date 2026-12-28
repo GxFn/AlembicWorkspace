@@ -1,0 +1,518 @@
+{
+ "generated": "2026-10-22",
+ "note": "第八轮审计第二批（W1-04 0f97674、W2a-01 fe1532a、W1-06 dd5ffa8、W1-05 685115f、W1-02r1 8e319be、W1-10r1 6e8c5f8），按收敛口径执行。",
+ "audits": [
+  {
+   "key": "W1-04",
+   "commit": "0f97674",
+   "verdict": "sound",
+   "summary": "结论：sound。被审提交 0f97674 实现了 W1-04 包说明与规划的要求，我没有找到能举证的行为缺陷。\n\n1）落地情况：\n- 缓存层已删：SessionStore §8 缓存（含 get/set/clearCache、Map、TTL、#evictExpired、stableStringify 导入）、MemoryCoordinator 的两个代理与 recordObservation、kernel 的 ToolResultCacheProvider 与 ToolRuntimeCallContext.cache、runtimeBridge 的 cache 投影、observationRecord 的实现与两处再导出。\n- 定时器已删：cleanupIntervalMs、ttlMs、#cleanupTimer、#registerCleanupTimer、timerRegistry 导入；Disposable 类型导入、dispose() 与 implements Disposable 保留。\n- Analyst §9 已删，第 6 参数改为 _codeEntityGraph: unknown，位置不变，prompt-build-aborted 保留。两处“待决事项①”注释已改。\n- 规划要求保留的项都还在：duplicateCache 本身、envelope.cache、SearchCache/DeltaCache、cacheHit 判定、recordToolCallEnvelope、graph 的 codeEntityGraph 端口。\n- meta.tools：实现用 (cache ?? 'none') !== 'none'，因此仍不可缓存。这与第 7 节“能避免就避免”和 ToolRouterAdapter.ts:344 的口径一致；规划原文写的是“变为可缓存”，按本轮口径记为提交说明差异。\n- 准入口径：我遍历注册表实测，只有 graph.overview 与 graph.query 合格，且必须有真实快照 id；未知工具或动作、原型链名字都失败关闭，与提交说明一致。生产中快照 id 没有写入者（lint:implicit-keys 列为 unwired，宿主为 0 处），所以守卫在生产中不生效，“生产行为不变”成立。\n- dispose 与定时器：SessionStore 不再持有任何定时器；MemoryCoordinator.dispose 只断开 sessionStore 引用；传旧键既不注册定时器也不泄漏（GC 测试在快照中通过）。\n- Analyst 提示：删 §9 后自洽。系统提示只列 panorama / projectInfo / sessionStore；文档注释的 11 段结构与实际一致；仓内与宿主都没有持久化旧提示文本。\n\n2）四处扫描：被删符号在宿主 lib/bin/test、Plugin、Dashboard、Core 都是 0 处，只有两处注释命中：宿主 MemoryCoordinator.test.ts:7（cacheToolResult）和 Core MissionBriefingBuilder.ts:226（buildAnalystPrompt）。宿主不读 runtime.cache，唯一的 SessionStore 构造点只传四个键，没有被静默忽略的宿主参数。宿主 SessionResultConsumer.ts:78 仍读 getStats().cache，过渡期返回全零，键名不变。\n\n3）行为保持：getStats().cache 与旧的生产值（恒零）相同，每次返回新副本，fromJSON 和 dispose 之后仍成立。对 JS 调用方来说，被删方法现在是 undefined，调用会得到明确的 TypeError。传入旧键只记一条 debug 日志（探针实测恰好一条，宿主形状构造为 0 条）。\n\n4）仓库规则：新增代码没有 catch、as any 或非 Error 的 throw，花括号齐全，注释是简体中文。需要说明的两点：\n- RETIRED_CONFIG_KEYS 兼容分支写了原因，但没写删除条件和负责人，工作区规则要求这些都写明（注释层面，不影响行为）。\n- 准入失败关闭不发诊断，与旧行为相同，不是回退。\n\n5）测试：新旧测试用在父提交源码上会失败 28 个用例（9 个文件），删除项有原型、AST 与公开导出三类防回退守护。两处测试偏弱：memory-context 和 lazy-cleanup 中 getStats().cache 全零的断言在父提交上也能通过，不是真 RED；RETIRED_CONFIG_KEYS 的日志分支没有测试。都不影响正确性判断。\n\n6）公开面：签名 JSON 由 15/451/./runtime 69 变为 15/450/68，只删了 observationRecord；./runtime 哈希核对一致，其它子路径没有变化，contract-surface 通过。\n\n范围外的真实遗留：\n- 过时注释：HookSystem.ts:368、docs/tool-pipeline.md:26、conversation-capability.test.ts:16-19，以及实施者没列出的 UnifiedToolCatalog.ts:8-10（仍称 duplicateCache 读 getManifest）。\n- 若干测试仍传 cleanupIntervalMs: 0。\n- insightPreset 仍传第 6 参数。\n都无害，建议随 W2a 清理。\n\n另：把 §9 与系统提示的改动归入决定①是总控判定，用户原文只点名 SessionStore 缓存与 getCachedResult；这部分已在规划中登记为模型可见变化。",
+   "tested": "1) 材料：git show 0f97674 --stat 与各文件 diff；用 python 从 tmp/ctl/run21-args.json 与 run21-partial-result.json 提取 key=W1-04；阅读规划第 1 节、W1-04 小节、第 3/6/7 节与 decisions.md 第 4、5 节。\n2) 快照：在 AlembicAgent/tmp 下用 git archive 0f97674 → tmp/audit-w104，git archive 0f97674^ → tmp/audit-w104-pre，另建 RED 快照 tmp/audit-w104-red（父提交源码加本提交的 test 与 config 文件）。node_modules 与 AlembicCore 用软链。审计后三个目录都已 rm -rf，git status 中没有本次审计造成的改动。\n3) cd tmp/audit-w104/AlembicAgent && node node_modules/typescript/bin/tsc -p tsconfig.json --noEmit → 无错误。\n4) npx vitest run --maxWorkers=1，包内 11 个测试文件（duplicate-cache-registry、memory-coordinator-cache-proxy、memory-session-store-lazy-cleanup、tool-pipeline-dead-links、agent-lifecycle、runtime-efficiency、runtime-degrade-diagnostics、insight-analyst-graph-diagnostics、llm-input-correctness、contract-surface、memory-context）→ 11 files / 533 tests 全部通过。\n5) RED：同样 11 个文件跑在 tmp/audit-w104-red（父提交源码）上 → 9 failed / 2 passed files，28 failed / 505 passed tests。\n6) 相关回归 39 个文件（含 runtime-tool-call-diagnostics、tool-runtime-contract、runtime-terminal-safety、llm-input-layering、memory-consolidation-empty-candidate-guard、ActiveContext、conversation-capability、tool-system、tool-availability 等），npx vitest run --maxWorkers=1 → 39 files，2798 passed，2 expected fail。\n7) 提示与层次相关的 11 个文件（insight-analyst-budget-baseline、insight-gate-analyze-retry-prompt、layer-contract、module-context-assembler 等）→ 184 passed。\n8) 快照内 npm run -s lint:layer-contract / lint:implicit-keys / lint:public-api-boundary / lint:agent-import-boundary / lint:doctrine / lint:retired-symbols 全部 OK；npx biome check 本提交 26 个文件 → 无问题。\n9) 探针（临时写入快照的 test/zz-audit-w104-probe.test.ts，用后删除）：遍历 TOOL_REGISTRY 全部动作调用 deterministicDuplicateGuard.before，只有 graph.overview、graph.query 合格；meta.tools、meta.review、memory.recall 等为 false。变体中 params.action / params.operation / context.snapshotId 可准入；projectRevision=0、action=constructor/Query、工具名 __proto__/toString 都失败关闭。传旧键只产生一条 debug 日志；MemoryCoordinator 与 SessionStore 上被删方法为 undefined。\n10) 签名核对：git show 34c62ed / 0f97674 的 config/agent-public-api-signatures.json，用 python 求和 → 15/451/69 与 15/450/68；./runtime 的 sha256(entries) 等于 signatureHash；deprecatedPendingNarrowing 中原本就没有 observationRecord。\n11) 四处扫描（在工作区根）：rg -n -w <符号> --glob '!**/node_modules/**' --glob '!**/dist/**' --glob '!**/vendor/**' --glob '!**/coverage/**' Alembic/lib Alembic/bin Alembic/test AlembicPlugin AlembicDashboard AlembicCore，符号为 getCachedResult、cacheToolResult、recordObservation、observationRecord、ToolResultCacheProvider、cleanupIntervalMs、generateContextForAgent、deterministicDuplicateGuard、ANALYST_SYSTEM_PROMPT、buildAnalystPrompt、CodeEntityGraphLike、reportCodeEntityGraphRead、SearchCacheEntry、normalizeCacheArgs，以及 -F 'SessionStore/cleanup'。另查宿主的 SessionStore 构造与 get/set/clearCache 调用、runtime.cache 读取方、ToolRuntimeCallContext 使用点、hitRate/searchCacheSize 读取点、快照 id 写入者。Agent 侧用 git grep 0f97674 查 src/test/docs 中的残留。\n未运行：npm run build/check/smoke（按审计规则禁止）、性能测试、全量 vitest（机器负载高；只跑了上面约 61 个相关文件）。",
+   "crossRepoImpacts": [
+    "宿主 Alembic/lib/recipe-pipeline/generate/execution/consumers/SessionResultConsumer.ts:78-81 仍以 `if (emStats.cache)` 读取 getStats().cache 打印 hitRate/searchCacheSize/fileCacheSize。本提交把它改成固定的全零对象（键名不变），而旧值在生产中本来就恒为零（缓存没有写入者），所以宿主日志内容不变。字段删除归派发行 D11/W2c，宿主侧先改。",
+    "宿主 Alembic/test/integration/MemoryCoordinator.test.ts:7 的注释仍写着“cacheToolResult 记录缓存”，已过时，不影响行为，归 D11。",
+    "宿主经 node_modules/@alembic/agent 读取 10 月 11 日构建的 dist。本提交的可见变化（工具请求不再带 cache 键、Analyst 系统提示去掉 codeEntityGraph）要等宿主重建 Agent dist 后才生效，需要宿主窗口跑构建与单测验收（规划第 1 节第 7 条）。四处扫描显示宿主没有引用任何被删符号：ToolContextFactory 只读 runtime.memoryCoordinator，不读 .cache；唯一的 SessionStore 构造点 RuntimeInitializer.ts:136 只传 projectName、primaryLang、fileCount、modules 四个键；宿主没有调用 buildAnalystPrompt。",
+    "Core、Plugin、Dashboard 都不导入 @alembic/agent 的代码。扫描只命中 AlembicCore/src/workflows/surfaces/host-agent/briefing/MissionBriefingBuilder.ts:226 的一处注释（提到 buildAnalystPrompt），与本提交无关。"
+   ],
+   "leadsTriage": [
+    {
+     "lead": "config/layer-contract.json 不在包文件集内：duplicateCache.ts 的 fileBoundaries 加了一行 src/tools/runtime/registry.ts",
+     "disposition": "accepted-tradeoff",
+     "note": "规划步骤 1 明确要求改读 TOOL_REGISTRY，所以必须加这一行；不加 lint:layer-contract 会失败。我在 0f97674 快照里跑 lint:layer-contract，输出 'Layer contract OK: 154 cross-area runtime imports'。改动只有一行，范围是必要的。"
+    },
+    {
+     "lead": "meta.tools 在规划里写的是“变为可缓存”，实现写成 (declaration.cache ?? 'none') !== 'none'，仍不可缓存（提交说明与规划文字不同）",
+     "disposition": "accepted-tradeoff",
+     "note": "提交说明：符合包说明与第 7 节“能避免就避免”，口径也与 ToolRouterAdapter.ts:344 的 `?.cache ?? 'none'` 一致。我枚举了全部注册表动作：meta.tools 声明为 risk=read-only，没有 cache 字段，admitted=false。合格的只有 graph.overview 与 graph.query。"
+    },
+    {
+     "lead": "步骤 1–4（准入、缓存删除、定时器、§9）合在一个提交里",
+     "disposition": "accepted-tradeoff",
+     "note": "规划只要求步骤 2 必须原子提交，而 #ttlMs 同时被缓存和定时器使用，拆开反而会让中间状态无法编译。提交带有“审阅包 L6-P26（兼 L5-P47、L3-P08 cache 端口…）”标记。"
+    },
+    {
+     "lead": "SessionStore 的 RETIRED_CONFIG_KEYS debug 分支没有测试，也没写删除条件和负责人",
+     "disposition": "accepted-tradeoff",
+     "note": "这条线索属实，但只是注释和文档层面的缺口，不是行为缺陷。我在快照里加了探针（用后已删）：传 {ttlMs:5, cleanupIntervalMs:10} 恰好产生一条 debug 日志“[SessionStore] ignored retired config key(s) ttlMs, cleanupIntervalMs …”；用宿主形状构造时 0 条；也不注册定时器。工作区规则要求兼容代码写明删除条件与负责人，这里只写了原因，已写进 summary。"
+    },
+    {
+     "lead": "duplicateCache 的 resolveRegistryAction 对未知工具或动作失败关闭时不发诊断",
+     "disposition": "accepted-tradeoff",
+     "note": "旧实现在 manifest==null 时同样静默；未知工具或动作会由路由返回 Unknown tool/action 错误信封；缺快照 id 时静默不生效也是旧行为。不是本提交引入的回退。"
+    },
+    {
+     "lead": "文件集外的过时注释：HookSystem.ts:368、docs/tool-pipeline.md:26、test/conversation-capability.test.ts:16-19",
+     "disposition": "out-of-scope-real",
+     "note": "git grep 0f97674 确认三处仍在：HookSystem 写“observationRecord 已移出默认装配”，docs 默认 after 顺序仍列有 memory observation。只是注释，不影响行为，应另行跟进。"
+    },
+    {
+     "lead": "（审计自查新增）src/tools/catalog/UnifiedToolCatalog.ts:8-10 的文件头仍称生产中读取本实例的有“duplicateCache 的 getManifest”",
+     "disposition": "out-of-scope-real",
+     "note": "本提交之后 duplicateCache 已不再调用 getManifest（src 中 getManifest 只剩 CapabilityCatalog/RuntimeCapabilityCatalog 的定义）。实施者的范围外清单没列这一处。W2a 收窄 RuntimeConfig.toolRegistry 时需要更正，否则会误导读取方计数。"
+    },
+    {
+     "lead": "文件集外的测试仍传 cleanupIntervalMs: 0（memory-consolidation-empty-candidate-guard 7 处、llm-input-layering 2 处、ActiveContext 1 处）",
+     "disposition": "out-of-scope-real",
+     "note": "git grep 确认这几处仍在，它们现在只触发一条 debug 日志。在快照里这些文件全部通过，无害，可随 W2a-10 清理。"
+    },
+    {
+     "lead": "insightPreset.ts:110 仍把 ctx.codeEntityGraph 作为第 6 个参数传入",
+     "disposition": "out-of-scope-real",
+     "note": "参数类型已是 unknown 且不读取；宿主不把 codeEntityGraph 放进策略上下文（宿主只在 ToolContextFactory.ts:154 作为工具端口注入），生产中恒为 undefined。无害，留给 W2a 收窄。"
+    },
+    {
+     "lead": "复查只跑了 quick 快照，没在 dist 上跑 smoke:public-signatures/imports",
+     "disposition": "accepted-tradeoff",
+     "note": "提交说明：称 snapshot-check full（含两个 smoke）通过。按审计规则我不跑 build/smoke，但独立核对了签名 JSON：34c62ed 为 15 出口/451/./runtime 69，0f97674 为 15/450/68；./runtime 的 sha256(JSON.stringify(entries)) 与 signatureHash 一致；contract-surface.test.ts 在快照中通过。"
+    },
+    {
+     "lead": "宽范围快照运行里 entrypoint-effects.test.ts 因 dist 缺失失败",
+     "disposition": "not-real",
+     "note": "这是快照环境问题（quick 快照不构建 dist），与本包无关。"
+    },
+    {
+     "lead": "实施者主张“生产行为不变：duplicate guard 需要快照 id，而宿主与 Agent 都不写入”",
+     "disposition": "not-real",
+     "note": "核实成立，不是缺陷。在快照中 lint:implicit-keys 报告 unwired channels: _projectRevision, _projectSnapshotId, _workspaceRevision；config/implicit-keys.json 中 _projectSnapshotId 的 writers 为空；宿主 lib/bin 中 projectSnapshotId/projectRevision/workspaceRevision 为 0 处，snapshotId 只出现在 StrictFinalizationRuntime 的发布路径，不进入 Agent loopCtx.context；Agent src 中除 duplicateCache 外也没有写入者。"
+    },
+    {
+     "lead": "宿主 SessionResultConsumer.ts:78 读取 getStats().cache，所以只做过渡全零",
+     "disposition": "cross-repo",
+     "note": "已写进 crossRepoImpacts。全零对象的键名与旧统计一致，每次返回新副本；常量旁写明了消费者、删除触发条件（D11）和负责人。"
+    },
+    {
+     "lead": "宿主 Alembic/test/integration/MemoryCoordinator.test.ts:7 的过时注释",
+     "disposition": "cross-repo",
+     "note": "rg 确认这是宿主中唯一的 cacheToolResult 命中，只是注释，归 D11。"
+    },
+    {
+     "lead": "（审计自查）memory-context 中“getStats().cache 全零且 fromJSON 后成立”的断言在父提交上也通过，不是真 RED",
+     "disposition": "accepted-tradeoff",
+     "note": "缓存写入方法被删后，这条无法构造成 RED；防回退由原型与 AST 结构守护承担（memory-coordinator-cache-proxy 5 个用例在父提交上全部失败）。用新测试跑父提交源码：28 failed / 505 passed，9 个文件失败。只是测试强度问题，写进 summary。"
+    },
+    {
+     "lead": "（审计自查）提交说明写 memory-context 中 32 处 `new SessionStore({ cleanupIntervalMs: 0 })` 改为 `new SessionStore()`",
+     "disposition": "accepted-tradeoff",
+     "note": "提交说明：实际父提交有 35 处单行写法，其中 33 处改为 `new SessionStore()`，2 处随删除的缓存用例一起删除。计数小有出入，不影响行为。"
+    },
+    {
+     "lead": "（审计自查）§9 删除与系统提示去掉 codeEntityGraph 是否在用户决定内",
+     "disposition": "accepted-tradeoff",
+     "note": "用户在 decisions.md 第 4 节①的原文只点名删除 SessionStore 工具缓存与 kernel getCachedResult、保留 duplicateCache、code.search 不引入 TTL/mtime。把 §9 归入①是总控判定（规划 W1-04 小节和第 6 节已列为模型可见变化）。提交与规划一致，不算越界。仓内与宿主都没有持久化旧提示文本（rg 'projectInfo / codeEntityGraph' 为 0）。"
+    }
+   ],
+   "claims": [],
+   "lowNotes": []
+  },
+  {
+   "key": "W2a-01",
+   "commit": "fe1532a",
+   "verdict": "sound",
+   "summary": "结论：sound，未发现能举证的行为缺陷、规则违例或越界改动。\n\n一、要求落地情况\n- 提交只改了包说明列出的 10 个文件，没有混入脱敏线或其他包的在途改动，依赖 W1-04（0f97674）在它之前落地。\n- 规划第 2.4 节的四步都已完成：\n  - ToolLoopPort 删除了 'toolCalls' Pick。在父提交上，toolPipeline/ 下本来就没有它的读取方。\n  - progressEmitter、eventBusPublisher 的实现及内部再导出已删除。\n  - ./runtime 撤回 8 个中间件再导出，只保留 createToolPipeline 和 ToolExecutionPipeline 类；中间件实现与默认装配不变，两处登记注释已改为现状说明。\n  - engine 中非 blocked 短路不再隐式写 cacheHit=true，BeforeVerdict 的 JSDoc 写明了新语义。\n- 文档：tool-pipeline.md 第 27 行的 after 顺序已订正，第 29、33 行已处理；tool-host-integration.md 第 69 行改写后内容准确。\n- RED 与回归要求都已覆盖：名字集合等于 58 且不含这 10 个名字；四种短路 cacheHit=false、cacheHits=0、toolCalls=1；新增自行声明命中的用例；I44 用例改为直接断言 engine 的包装结果；DEFAULT_PIPELINE_ORDER 与 duplicate guard 用例保持通过。\n\n二、删除与收窄的残留引用\n- 四处扫描为 0：宿主生产与测试代码、Dashboard、Core 都没有引用；Plugin 和宿主只在 CHANGELOG 中以文字出现。\n- Agent 的 src、test、scripts 中，除守护测试的名单和注释外没有残留调用方。\n- 这 10 个名字以前只从 ./runtime 导出，其他子路径没有。\n- 宿主没有传入现在被静默忽略的参数。\n- 用命名空间访问已撤回的名字会得到 undefined，执行时明确抛出 TypeError；具名导入会在编译或链接阶段失败。\n\n三、行为保持\n生产链的 cacheHit 来源没有变。默认链唯一的非 blocked 短路是 duplicate guard，它自己声明命中；AgentRuntime 的管道是私有的，宿主无法注入中间件。因此 efficiency.cacheHits 和 tool_end.cacheHit 在生产中不变。只有直接使用 ToolExecutionPipeline 并写自定义短路的调用方会看到两点变化：统计不再计为命中，并多一条 info 日志。\n\n四、仓库规则\n- catch 使用 err: unknown，没有 as any，没有新增 throw，花括号齐全，注释为简体中文。\n- 新的短路分支有日志；logSafely 吞掉宿主日志器的异常，这是原有设计的延续。\n\n五、测试\n- 我独立复现了 RED：新测试放到父提交源码上有 9 个失败；GREEN 为 149 个通过。编译器探针带正向对照，不是空转。\n- 删除项有防回退守护：./runtime 名单、签名快照名单，以及内部入口上 progressEmitter 和 eventBusPublisher 不存在的断言。\n- 不影响结论的测试覆盖小缺口：原来通过两个通知中间件验证“metadata-only blocked 被观察者判为失败”的用例被改写后，trackerSignal 在 meta.blocked 下判失败这一点没有直接断言。现在 I44 用例用的是自定义 after spy，8 种状态的用例只覆盖信封状态。\n\n六、公开面\n出口固定为 15 个。./runtime 从 68 变为 58，总数从 450 变为 440，与 config/agent-public-api-signatures.json、test/contract-surface.test.ts 以及规划第 3 节的推算一致。smoke 的算法与测试相同，我重算后 hash 一致。\n\n七、残留措辞（只记在这里，不报为 issue）\ndocs/tool-host-integration.md:136 在本提交后仍写着“可选事件中间件位于 runtime-efficiency”。本提交已经删除了这两个中间件及其测试，这句与同一文件第 69 行“管道不提供通知中间件”相矛盾。这一行在当前 HEAD 也还在，建议后续触及该文件的包顺手删除。\n\n八、未执行项\n受约束没有跑 smoke:strict-consumer、smoke:public-signatures 和全量 vitest。替代做法是：源码级 tsc 探针证明公开 middleware 的上下文类型没有变；签名 hash 用与 smoke 相同的算法重算；跑了 14 个相关测试文件。宿主验收仍需等 Agent 重建 dist 后由宿主窗口完成。",
+   "tested": "以下命令均在 git archive 快照中运行，快照位于 AlembicAgent/tmp/audit-<sha>/AlembicAgent，node_modules 和 ../AlembicCore 用软链；用完已删除。全程没有修改受跟踪文件，也没有执行 git 写操作或 build/check/smoke。\n1) 在工作区根做四处扫描：\n   rg -n -w '<10个名字逐个>' --glob '!**/node_modules/**' --glob '!**/dist/**' --glob '!**/vendor/**' --glob '!**/coverage/**' Alembic/lib Alembic/bin Alembic/test AlembicPlugin AlembicDashboard AlembicCore\n   另对整个 Alembic 仓库、'@alembic/agent/runtime' 导入、ToolExecutionPipeline|createToolPipeline|tool:call:(start|end) 各补扫一遍。\n2) 在 8e319be 上用 rg -c -w 重算 Agent src/test 的行数。\n3) 签名快照一致性：node -e 读取 config/agent-public-api-signatures.json，对每个子路径按码元排序后做 sha256(JSON.stringify(entries))，结果 15/15 一致；./runtime 为 58 条，总数 440。\n4) fe1532a：npx vitest run --maxWorkers=1 test/contract-surface.test.ts test/runtime-efficiency.test.ts → 149 passed。\n5) RED：把这两个测试文件复制到 8e319be 快照后运行同一命令 → 9 failed / 140 passed，失败项为 4 个 contract-surface 用例、4 个非 blocked 短路用例、1 个 logger 抛错用例。\n6) 回归：npx vitest run --maxWorkers=1 test/agent-lifecycle test/memory-coordinator-cache-proxy test/runtime-degrade-diagnostics test/runtime-tool-call-diagnostics test/tool-pipeline-dead-links test/tool-pipeline-duplicate-cache-registry test/tool-pipeline-manage-operation-allowlist test/tool-pipeline-terminal-intent test/tool-runtime-contract test/tool-system test/hook-system → 11 个文件 706 passed；另跑 EvidenceCapture、EvidenceToolAndQuota、layer-contract → 99 passed。\n7) node node_modules/typescript/bin/tsc -p tsconfig.json --noEmit → 0。npm run -s lint:public-api-boundary（15 个精确出口）、lint:layer-contract、lint:doctrine、lint:retired-symbols、lint:implicit-keys、lint:agent-import-boundary 全部 OK；对改动的 7 个 ts 文件跑 npx biome check，无问题。\n8) 构造输入的探针（临时测试文件，已删除）：\n   - 用 executeToolPipeline 实测四种情况：logger 只有 warn、info 异步拒绝、没有 logger、只写 duplicateShortCircuit。都保留结果、不抛错；最后一种得到 duplicateToolCalls=1、cacheHits=0。\n   - 用命名空间取到已撤回的 allowlistGate（值为 undefined）再 .use，execute 时明确抛出 TypeError，不会静默放行。\n   - 源码级 tsc 探针复刻 strict consumer 的 middleware 用法 → tsc=0。",
+   "crossRepoImpacts": [
+    "宿主 Alembic：不需要改代码。宿主从 @alembic/agent/runtime 只导入了 createToolPipeline 一个与管道有关的绑定（Alembic/test/unit/ToolExecutionPipeline.test.ts:1），被撤回的 10 个名字在宿主 lib、bin、test 和其余目录的代码里都是 0，只在 Alembic/CHANGELOG.md:163、275 以文字出现。宿主测试 makeLoopCtx 传入的 toolCalls: [] 本来就没有读取方，所以不存在“现在被静默忽略”的参数。宿主生产代码 GenerateEfficiency.ts、AgentRunProcessEvents.ts、DimensionResultConsumer.ts 读取的 efficiency.cacheHits，在默认链下数值不变，因为生产中唯一的非 blocked 短路是 duplicate guard，它自己声明命中。按规划第 1 节第 7 条，仍要等 Agent 重建 dist 后由宿主窗口跑构建与单测，验收才算完成；宿主当前读的 dist 还是 10 月 11 日的构建。",
+    "AlembicPlugin、AlembicDashboard、AlembicCore：没有代码导入。Plugin 只有 CHANGELOG.md:171、283 两处文字；Core 只有 test/ProjectContextFoundation.test.ts:2017、2088 中 '@alembic/agent/runtime' 这个依赖解析字符串。三个仓库都不受影响。"
+   ],
+   "leadsTriage": [
+    {
+     "lead": "implementNotes：签名计数 ./runtime 68→58、总数 450→440、出口 15，signatureHash 为 d2d7baf…",
+     "disposition": "not-real",
+     "note": "独立核对过。在 fe1532a 上，config 中 ./runtime 共 58 条，15 个出口合计 440；按 smoke 口径（名字按码元排序，取 {name,kind} 后做 sha256）重算，15 个子路径的 hash 全部一致，./runtime 也是 d2d7baf…。contract-surface 的两个计数用例在 fe1532a 上通过。deprecatedPendingNarrowing 里没有这 10 个名字。"
+    },
+    {
+     "lead": "提交说明：“任务通用规则 4 写的固定 15 出口 / 451 绑定是旧基线，W1-04 后为 450”",
+     "disposition": "accepted-tradeoff",
+     "note": "属于提交说明的措辞。在父提交 8e319be 上实测合计确实是 450，在 fe1532a 上是 440，与规划第 3 节一致（W1-04 删 1 个，W2a-01 删 10 个，./runtime 从 69 到 58）。"
+    },
+    {
+     "lead": "提交说明：四处扫描是在 HEAD 0f97674 上做的，不是父提交 8e319be",
+     "disposition": "accepted-tradeoff",
+     "note": "属于提交说明。我在工作区根用规划第 1 节第 2 条的 rg 模板重新扫描，结果与提交说明一致：宿主 lib、bin、test、Dashboard、Core 都是 0，Plugin 只有 CHANGELOG 的 2 处文字。在 8e319be 上重算 Agent src/test 的行数（progressEmitter 8/3、submitDedup 9/15 等），10 项全部吻合。"
+    },
+    {
+     "lead": "implementNotes 可见行为变化：自定义非 blocked 短路不再计为命中，生产统计不变",
+     "disposition": "not-real",
+     "note": "核实成立。AgentRuntime 的 #toolPipeline 是私有字段，只由 createToolPipeline() 构造（AgentRuntime.ts:293），宿主没办法往里注入中间件。默认链的 before 中，accessGates 和 phaseGates 的所有返回都带 blocked:true，只有 duplicateCache.ts:238-247 是非 blocked 短路，而它在返回前自己写了 cacheHit 和 duplicateShortCircuit。metadata.cacheHit 的读取方只有三处：DiagnosticsCollector.recordEfficiencyToolCall、processEvents.projectToolEndEvent（AgentRuntime.ts:2064）、duplicate guard 的 after 中的 cacheMiss 判定。所以生产中的 efficiency.cacheHits 和 tool_end.cacheHit 不变。"
+    },
+    {
+     "lead": "nonBlocking：engine 新增 info 日志 TOOL_SHORT_CIRCUIT_NOT_COUNTED_AS_CACHE_HIT 不在规划步骤 4 的字面要求里",
+     "disposition": "accepted-tradeoff",
+     "note": "仓库规则要求短路和跳过路径必须有日志，所以这条日志是合规补充。它只在自定义中间件未声明命中就做非 blocked 短路时触发，默认链不会触发。我用构造输入实测了四种情况：logger 缺少 info 方法、info 异步拒绝、没有 logger、只写 duplicateShortCircuit 不写 cacheHit。四种情况都保留了原结果并且不抛错；最后一种的统计是 duplicateToolCalls=1、cacheHits=0，并留下一条日志。"
+    },
+    {
+     "lead": "implementNotes(a)/nonBlocking：ToolRuntimePort 的 'emitProgress'、'bus' Pick 已无读取方",
+     "disposition": "out-of-scope-real",
+     "note": "核实为真。toolPipeline/ 下已经没有 emitProgress 或 bus 的读取方，只剩 contracts.ts:27-28 的 Pick。规划 W2a-01 第 1 步只授权删除 ToolLoopPort 的 'toolCalls'；W2a-02 第 4 步也只点名 ToolRuntimePort 的 'dataRoot'|'fileCache'，没有覆盖这两个成员。它们只是类型层面的残留，没有行为影响，应交总控裁定是否并入后续包。实施者没有越界，做法正确。"
+    },
+    {
+     "lead": "implementNotes(b)：HookSystem.ts:365-368 注释仍写“observationRecord 已移出默认装配”",
+     "disposition": "out-of-scope-real",
+     "note": "注释陈旧，W1-04 已经把实现删除了，不只是移出默认装配。这个文件不在本包的文件集里，也没有行为影响。"
+    },
+    {
+     "lead": "implementNotes(c)：tool-pipeline-dead-links.test.ts:4、memory-coordinator-cache-proxy.test.ts:5 的文件头描述旧的 cacheHit=true 语义",
+     "disposition": "not-real",
+     "note": "两处都在讲已删除的 observationRecord 当年的行为，是历史背景，不是在断言 engine 的现行语义，对正确性判断没有影响。"
+    },
+    {
+     "lead": "nonBlocking：docs/tool-host-integration.md:69 被改写而不是删除",
+     "disposition": "accepted-tradeoff",
+     "note": "改写后的内容与 observations.ts 中 trackerSignal 和 isSuccessfulToolObservation 的实际判定一致，也写明了管道不提供通知中间件，不算越界。不过同一文件第 136 行还残留“可选事件中间件位于 runtime-efficiency”，见 summary。"
+    },
+    {
+     "lead": "nonBlocking：新增的“自行声明 cacheHit”用例在 HEAD 上也能通过，是回归守护，不是 RED",
+     "disposition": "accepted-tradeoff",
+     "note": "规划没有要求这个用例必须是 RED。我把新的两个测试文件放到 8e319be 源码上跑，共 9 个用例失败：撤回 10 个名字、440、两个事件中间件已删除、toolCalls 编译器探针、null/0/false/'' 四种非 blocked 短路的 cacheHit、logger 抛错用例。这证明真正的 RED 存在，编译器探针也不是空转。"
+    },
+    {
+     "lead": "nonBlocking：没有跑 smoke:strict-consumer，也没有重建 dist",
+     "disposition": "accepted-tradeoff",
+     "note": "受“禁止 build/smoke”的约束，我也没有跑。作为替代，我在 fe1532a 快照上做了源码级 tsc 探针，复刻夹具 strict-facades.ts 中 consumePublicMiddlewareContext 的用法，并额外访问 loopCtx.toolCalls、写 metadata.cacheHit、调用 createToolPipeline().use。结果 tsc=0。原因是 ToolMiddleware 的默认 Context 是完整的 ToolExecContext，删除 ToolLoopPort.toolCalls 不影响公开 use 的签名。宿主验收仍待 dist 重建，见 crossRepoImpacts。"
+    },
+    {
+     "lead": "nonBlocking：HEAD 已从 0f97674 前进，复查者重扫与 notes 一致",
+     "disposition": "not-real",
+     "note": "我在当前工作区重扫，结果一致。"
+    },
+    {
+     "lead": "reviewSummaries：复查通过，RED 9 failed、GREEN 149 passed，19 个回归文件 1060 passed",
+     "disposition": "not-real",
+     "note": "RED 9 failed 与 GREEN 149 passed 两个数字我都独立复现了。19 个回归文件我没有逐个重跑，改为跑了其中 14 个，全部通过。"
+    }
+   ],
+   "claims": [],
+   "lowNotes": []
+  },
+  {
+   "key": "W1-06",
+   "commit": "dd5ffa8",
+   "verdict": "sound",
+   "summary": "结论：sound，没有能举证的行为缺陷。\n\n1）要求落地情况：私有 #phase 已取代公开的 AgentState 实例。#createInitialState、监听迁移、#safeTransition 的 send/availableEvents/观察者异常分支、只为状态机构造的 stepResult 及 step_done/continue 转移都已删除。L5-P24 的每次 execute 复位仍保留，带 info 日志。abort() 改从 #phase 记日志。AgentRuntime 不再导入 AgentState/AgentPhase，AgentResult.state 收窄为 { phase }。提交只改了 5 个包内文件，没有混入脱敏线的改动，也没有多做或越界。\n\n2）收尾与等价性：对照旧转移图，旧图的中间阶段只在 executing 与 reflecting 之间切换，finish 从这两处都进入 completed，abort/error 是通配边，所以删除 planning/reflecting 不影响终值。16 个场景探针在提交前后得到的 phase 完全相同，覆盖成功、多阶段 Pipeline、工具轮预算耗尽、策略拒绝、替身策略、抛错、硬超时、手动和父 signal 取消、replyFn 内 abort、复用实例。唯一差异是去掉了 data/history，这是包说明要求的可见变化。#phaseSnapshot 每次返回新对象，已返回的快照不会被事后改写。\n\n3）引用扫描：宿主 91 个导入文件对 runtime.state、result.state、partialResult、'transition'、phase:* 的读取都是 0，没有子类继承 AgentRuntime。AgentService 构造结果时丢弃 state，AgentRuntimeLike 也不含 state。AgentRuntime 构造器从未接受与状态机相关的选项，因此不存在宿主仍在传入、现在被静默忽略的参数。Plugin、Dashboard、Core 都没有代码导入 @alembic/agent。宿主唯一的命中是 Alembic/test/integration/AgentState.test.ts，它直接使用仍在导出的 AgentState 类，按计划留给 W2b/D3。因此没有跨仓影响。\n\n4）仓库规则：新代码没有 catch、as any 或 throw，花括号完整，注释用简体中文。非法转移有 debug 日志，复位有 info 日志。idle 时的短路无日志，这与旧行为相同。\n\n5）测试：在提交前的源码上 17 条新用例失败，失败原因与包说明一致。新用例对终值做精确相等断言，AST 守护锁住导入、成员和类型字面量，Reflect.has 守住不再暴露 state，所以不是自证式测试。有一条用例（AGENT_COMPLETED 观察者 abort）冗余、不可能失败，但独立性已由其他用例覆盖。另外，新用例沿用 100ms 真实时钟的 harness，在高负载下有误报风险；这是既有问题，本次实测没有发生。\n\n6）公开面：出口仍是 15 个，本提交对签名快照零差异。但提交说明写的“15/450 → 15/450”与实测不符，实测是 15/440 → 15/440（W2a-01 已先行把绑定降到 440）。提交说明也没有列出四处扫描计数。按本轮口径，这两点只记入 leadsTriage，标为 accepted-tradeoff 并注明“提交说明”。\n\n临时快照目录已删除，没有修改任何受跟踪文件。",
+   "tested": "工作目录 <workspace>/AlembicAgent。快照用 git archive 解到 tmp/audit-w106-dd5ffa8（dd5ffa8）和 tmp/audit-w106-pre（dd5ffa8^ 加新测试），node_modules 软链，用后已删除。\n1) git show dd5ffa8 --stat；git show dd5ffa8 -- src/... test/...；git show dd5ffa8^:src/agent/runtime/AgentState.ts（旧转移图）。\n2) 签名计数：for c in 8e319be fe1532a dd5ffa8 685115f; do git show \"${c}:config/agent-public-api-signatures.json\" | python3 求和 exportCount，结果依次为 450、440、440、440，出口数都是 15；dd5ffa8 的 contract-surface.test.ts:1682 断言 440。\n3) 四处扫描（工作区根）：rg -n -w 'AgentState|AgentPhase' --glob '!**/node_modules/**' --glob '!**/dist/**' --glob '!**/vendor/**' --glob '!**/coverage/**' AlembicAgent/src AlembicAgent/test Alembic/lib Alembic/bin Alembic/test AlembicPlugin AlembicDashboard AlembicCore。另外在宿主和三仓扫描 '\\.state\\.(phase|data|history)'、'transition'、'phase:'、availableEvents、AgentRuntime|AgentResult|partialResult、'extends AgentRuntime'、'@alembic/agent' 的导入文件（宿主 91 个，Plugin/Dashboard/Core 的代码中为 0）。\n4) cd tmp/audit-w106-dd5ffa8 && node node_modules/typescript/bin/tsc -p tsconfig.json --noEmit：通过。\n5) tsc -p tsconfig.json --declaration --emitDeclarationOnly --outDir <scratchpad>/dts，再 grep AgentRuntime.d.ts：没有 state、AgentState、AgentPhase；AgentRuntimeTypes.d.ts 中 state 为 { phase }。\n6) npx vitest run --maxWorkers=1 test/agent-lifecycle.test.ts test/agent-state-snapshot-copy.test.ts test/agent-message-reply-delivery.test.ts：3 个文件，172/172 通过。\n7) RED：在 dd5ffa8^ 源码上放入 dd5ffa8 的这 3 个测试文件，同一命令得到 17 failed / 155 passed，包括 AST 守护 2 条、Reflect.has 1 条、终值快照 13 条、reply-delivery 1 条。\n8) 在 dd5ffa8 上用 --maxWorkers=1 跑 rg -l 'AgentRuntime|PipelineStrategy|FanOutStrategy|SingleStrategy' test 选出的 81 个文件（不含 performance），实际执行 75 个：2570 passed，1 failed（conversation-soul-resolution）。同一用例在 dd5ffa8^ 上也失败，属于嵌套快照目录导致的环境问题。\n9) 行为探针：自写 scratchpad/zz-audit-w106-phase-probe.test.ts，分别拷入提交前后两个快照运行（PROBE_OUT=...json npx vitest run --maxWorkers=1），覆盖 16 个场景：纯文本、工具轮后文本、工具轮直到预算耗尽、两阶段 Pipeline、带工具轮的 Pipeline、策略拒绝、替身策略、替身策略自带 state、策略抛错、reactLoop 后抛错、硬超时（partialResult 与绑定快照）、执行中手动 abort、父 signal 预先取消、replyFn 内 abort、直接 reactLoop 后再 execute、abort 后复用。diff 两份 JSON：全部 phase 终值相同，唯一差别是 state 的键从 [phase,data,history] 变为 [phase]。\n10) 在 dd5ffa8 快照上运行 npm run -s lint:public-api-boundary、lint:doctrine、lint:layer-contract、lint:implicit-keys、lint:naming，以及 npx biome check 5 个改动文件：全部通过。\n没有运行 npm run build/check/smoke，也没有修改任何受跟踪文件。",
+   "crossRepoImpacts": [],
+   "leadsTriage": [
+    {
+     "lead": "提交说明：签名快照写的是“15/450 → 15/450”",
+     "disposition": "accepted-tradeoff",
+     "note": "提交说明与实测不符。dd5ffa8^ 与 dd5ffa8 的 config/agent-public-api-signatures.json 都是 15 个出口、440 个绑定（8e319be 为 450，W2a-01 的 fe1532a 早 3 分钟落地，已把它降到 440）；test/contract-surface.test.ts:1682 在 dd5ffa8 上断言的也是 440。本提交对签名快照确实零差异：diff 没有增删任何 export 语句，只改了一个实例字段和一个接口成员类型，而 smoke 只比较绑定名和种类。实际计数应为 15/440 → 15/440。"
+    },
+    {
+     "lead": "提交说明：缺少四处扫描命令与计数（规划第 1 节第 2、6 条要求写进正文）；implementNotes 称“见 validation 第 1 条”；复查者指出 AgentRuntime.ts 命中行数 6/7 与计数口径（是否用 -w）不一致",
+     "disposition": "accepted-tradeoff",
+     "note": "提交说明问题：正文没有列出扫描命令和各处计数。我按规划模板在工作区根重扫 rg -w AgentState/AgentPhase：AgentState 在 Agent src 的 index.ts 1、runtime/index.ts 1、AgentState.ts 5、AgentRuntime.ts 1（只有转移表注释），test/agent-state-snapshot-copy.test.ts 13；宿主只有 Alembic/test/integration/AgentState.test.ts（AgentState 32、AgentPhase 58，直接 import AgentState 类，W2b/D3 处理）；Plugin、Dashboard、Core 都是 0。结论与包说明一致，不影响行为。"
+    },
+    {
+     "lead": "nonBlocking：用例 'keeps result.state intact when an AGENT_COMPLETED observer aborts the runtime' 测不到任何阶段变化（观察者的 abort 走空闲分支）",
+     "disposition": "accepted-tradeoff",
+     "note": "主张成立：dd5ffa8 的 #executeRun 在 runOperation 返回后立即把 #executionAbortController 置为 null，AGENT_COMPLETED 发布时 abort() 只能进空闲分支、只记日志，因此这个用例不可能失败。快照独立性已由 'hands out a fresh state object per result'（not.toBe 加篡改不外泄）和 lifecycle 中的 third.state not.toBe(second.state) 守住，属于冗余覆盖，不是缺口。"
+    },
+    {
+     "lead": "nonBlocking：AgentState.ts:203 的 toJSON 注释仍写着“AgentRuntime 把它写进 result.state”",
+     "disposition": "out-of-scope-real",
+     "note": "已核实 dd5ffa8:src/agent/runtime/AgentState.ts:203 的注释已经过时。但该文件不在本包文件清单内，W2b（派发行 D3）会整体删除，不影响行为。"
+    },
+    {
+     "lead": "nonBlocking：#resetPhaseForRun 在阶段已是 idle 时直接短路，不记日志",
+     "disposition": "accepted-tradeoff",
+     "note": "旧的 #resetStateForRun 在 phase===IDLE 时同样无日志短路，属于既有行为；首次运行若记日志只会产生噪声。非本包引入。"
+    },
+    {
+     "lead": "nonBlocking：AgentResult.state.phase 类型包含 'executing'，但 execute() 永远不会返回它",
+     "disposition": "accepted-tradeoff",
+     "note": "类型注释已经写明 executing 只是运行途中的内部阶段。我用 16 个场景探针实测，返回值和绑定快照中没有出现过 executing。保留它是为了让 RuntimePhase 复用同一联合类型。"
+    },
+    {
+     "lead": "nonBlocking：去掉 planning/reflecting 中间阶段以及 info/debug 日志改名，应写进提交说明的可见变化",
+     "disposition": "not-real",
+     "note": "提交说明的“其他行为与诊断变化”一节已逐条写出三条日志的改名或删除，以及 planning/reflecting 被移除的情况，不需要再补。"
+    },
+    {
+     "lead": "implementNotes：不经 reactLoop 的替身策略结果仍为 { phase:'idle' }，是否改为 completed 交总控裁定",
+     "disposition": "accepted-tradeoff",
+     "note": "旧状态机下 finish 从 idle 出发同样找不到转移边，终值就是 idle。探针 stubStrategy 与 stubStrategyWithState 在提交前后都得到 idle，与旧行为一致，没有扩大范围。"
+    },
+    {
+     "lead": "implementNotes：直接调用 reactLoop、不经 execute 时，空闲 abort 日志里的 phase 可能从 'reflecting' 变为 'executing'",
+     "disposition": "accepted-tradeoff",
+     "note": "这是只涉及诊断日志的可见变化，提交说明已经写出，宿主没有读取方，不影响任何 execute 终值。"
+    },
+    {
+     "lead": "implementNotes：agent-lifecycle 的 harness 使用 BudgetPolicy timeoutMs:100 的真实时钟，高负载下可能误报超时（称本包未修改该用例）",
+     "disposition": "out-of-scope-real",
+     "note": "这是既有的测试脆弱性：execute 的期限等于 budget.timeoutMs，也就是 100ms。本包新增的 textHarness/harness 用例（例如 'reports a successful run…'、'resets a reused runtime…'）沿用了同一 harness，所以继承了这个风险。我在高负载下用 --maxWorkers=1 跑了 172/172 和 2570 个相关用例，没有出现误报。这不是行为缺陷，也不在本包范围内。"
+    },
+    {
+     "lead": "implementNotes：宿主 dist 要重建后才能反映本包",
+     "disposition": "accepted-tradeoff",
+     "note": "规划第 6 节“dist 过期”已登记这一风险。宿主 91 个导入 @alembic/agent 的文件对 runtime.state、result.state、partialResult、'transition'、phase:* 的读取都是 0，也没有子类继承 AgentRuntime。宿主 ToolContextScope.test.ts 和 AgentPublicSurfaceSmoke.test.ts 直接使用 AgentRuntime，但都不读 state。重建后预计宿主零改动，因此不算跨仓影响。"
+    },
+    {
+     "lead": "implementNotes：本包 issueIds 在派发文本中为空，实际按 I40 处理并回归 I39/L5-P24",
+     "disposition": "not-real",
+     "note": "只是追溯标注。代码与测试确实覆盖了 I40（快照独立、只含 phase）和 I39（空闲 abort 只记日志、复用实例复位、AGENT_ABORTED 只发布一次），不涉及缺陷。"
+    },
+    {
+     "lead": "reviewSummaries：终值与旧转移图逐路径一致、d.ts 无 state 成员也不引用 AgentState、RED 17 failed / 155 passed、相关文件 2572 passed",
+     "disposition": "not-real",
+     "note": "我独立复现了这些结论。RED：dd5ffa8^ 源码配新测试为 17 failed / 155 passed。GREEN：172/172。81 个相关测试文件中实际执行 75 个，2570 passed，另有 1 个失败（conversation-soul-resolution 'package root cannot be located'）在 dd5ffa8^ 上同样失败，原因是快照目录嵌套在仓库内，属于环境问题。emit 出的 AgentRuntime.d.ts 中没有 state 和 AgentState。复查结论成立，未发现被遗漏的问题。"
+    }
+   ],
+   "claims": [],
+   "lowNotes": []
+  },
+  {
+   "key": "W1-05",
+   "commit": "685115f",
+   "verdict": "sound",
+   "summary": "结论：sound。我没有找到能举证的行为缺陷。\n\n一、要求落地情况。W1-05 的四个步骤都已落实。\n1. graph：读取表改为每个 type 恰好一个生产读取器；legacy 标记、两个诊断码和多读取器回退都已删除；overrides/extensions 从 GraphQueryType、读取表、registry 枚举与描述、VERIFY 集合和阻断文案中同时删除。\n2. submit：顶层别名的读取、回写和 info 日志都已删除；implicit-keys 只改了 purpose。\n3. prime：只认 knowledgeRead，availability 同步，detail/manage 回落和 search-only 分支未动。\n4. code.ts：legacy-astAnalyzer 分支、OutlinePortName 和兼容日志已删除，availability 原因统一，kernel 注释已更正，类型成员保留到 W2c。\n\n二、唯一生产宿主核对。ToolContextFactory 是宿主唯一的装配点，注入的方法名和实参形状与新读取表逐一一致；宿主只注入 knowledgeRead；astAnalyzer 因容器未注册恒为 undefined；宿主不碰 _submitTitleAttempts。所以被删的分支在生产中本来就不会被触发。\n\n三、旧形状输入的处理。都是明确报错或带诊断的降级，没有静默行为：\n- 路由层：tool_preflight_rejected 加参数错误。\n- handler：Invalid query type 或 host method is not available。\n- prime：KNOWLEDGE_READ_PORT_UNAVAILABLE 加 warn。\n- code.read：code_read_outline_fallback。\n- 例外：顶层计数别名不再被读取，也就没有分叉，按规划删除了日志。\n\n四、删除项残留扫描。四处扫描在宿主和三仓均为 0；Agent 中的剩余命中只在注释、守护测试和保留的类型成员里。\n\n五、行为保持。在生产形态下，readGraph 的单读取器路径与旧实现等价，包括空结果、抛错 path 归因、取消先于调用不归因、unprintable 降级。prime 的 7 种端口形状中，只有 knowledgeRepo 相关两种按设计改变，其余与父提交一致。\n\n六、仓库规则。新增代码中没有 catch、throw 或 as any，if 都有花括号，注释用简体中文，新增的短路分支有 warn。\n\n七、测试。RED 独立复现为 29 失败，与复查者报告一致；规划列出的每个 RED 项都有在父提交上失败的用例。删除项有源码守护（退役字面量和符号名、ctx.astAnalyzer）和编译器探针。EXPECTED_READERS 写死而非从常量推导，不是自证式断言。\n\n八、公开面。15 个出口、440 个绑定，快照文件和 contract-surface 测试都未改动；smoke 只比较 name 和 kind。\n\n九、提交说明与实测的差异，按口径归入 leadsTriage：\n- 缺四处扫描的命令和各处计数；\n- 没有提到 dist 重建后生产系统提示少掉“graph.query：以下分支不可用——extensions、overrides”一行；\n- 实施者 notes 中的 450 是旧基线，提交说明的 440 正确。\n\n十、其它记录（不构成缺陷）：\n- kernel 注释“⑤已答复（按推荐：Agent 声明端口、宿主适配，Core 不新增端口）”中的括注，是 L4-P36 推荐方向，不是用户在⑤所选选项的原文（⑤原文是输出 schema 与见证存储归 Agent、G2 verdict 归 Core、Plan 可修复码暂留 Agent）。这属于归属措辞，不影响正确性判断。\n- 删除旧宿主兼容分支的主授权是③。\n- docs/tool-host-integration.md:13 对 prime 已不准确，属于范围外的真实问题，待后续包修改。\n\n审计用的临时快照在 tmp/audit-w105 下，已删除；没有修改任何受跟踪文件。",
+   "tested": "git -C <workspace>/AlembicAgent show 685115f --stat 及各文件 diff\n快照（审计后已删除）：git archive 685115f 解到 tmp/audit-w105/green/AlembicAgent；git archive dd5ffa8 解到 tmp/audit-w105/red/AlembicAgent，再覆盖本提交的 9 个测试文件；两者都把 node_modules 和 AlembicCore 软链到真实目录\nGREEN：cd tmp/audit-w105/green/AlembicAgent && npx vitest run --maxWorkers=1 test/tool-runtime-legacy-host-compat.test.ts test/code-outline-port.test.ts test/tool-availability.test.ts test/tool-availability-prompt.test.ts test/insight-analyst-graph-diagnostics.test.ts test/recipe-production-profile-adapter.test.ts test/tool-runtime-contract.test.ts test/active-context-runtime-envelope.test.ts test/tool-system.test.ts → 9 files 777 passed\nRED：在 red 快照跑同一命令 → 7 files failed，29 failed / 748 passed\ngreen：node node_modules/typescript/bin/tsc -p tsconfig.json --noEmit → 0；npm run -s lint:implicit-keys / lint:public-api-boundary（15 exact exports）/ lint:layer-contract / lint:doctrine / lint:retired-symbols / lint:naming → 全部为 0；npx biome check <本提交的 19 个 ts/json 文件> → 无问题\ngreen 全量：npx vitest run --maxWorkers=1 --reporter=dot --exclude 'test/*-performance.test.ts' → 7404 passed / 7 expected fail / 1 skipped；另有 2 个环境失败，在 red 快照上同样失败\n行为探针 test/__audit_w105*.test.ts（只放在快照内，运行后已删除），在 red 和 green 上对比：经 ToolRouterAdapter 路由 overrides/extensions/class 的信封；handler 的 _meta；主读取器返回 undefined 的空结果；只接旧方法时的 availability；VERIFY 门对 overrides/extensions/impact/search 的处理；prime 的 7 种端口形状（结果、日志、availability）；生产形态的 unavailable 条目\n四处扫描（在工作区根）：for sym in queryEntity queryCallGraph getMethodOverrides getCategoryMap GRAPH_QUERY_LEGACY_READER GRAPH_QUERY_FALLBACK _submitTitleAttempts OutlinePortName resolveOutlinePort astAnalyzer legacyReaderWarnings GraphQueryHostReader GRAPH_QUERY_HOST_READERS; rg -n -w $sym --glob '!**/node_modules/**' --glob '!**/dist/**' --glob '!**/vendor/**' --glob '!**/coverage/**' <Agent src/test, Alembic lib/bin/test, Plugin, Dashboard, Core>；以及 git grep -n -w <sym> 685115f -- src test config docs scripts\n宿主形状核对：sed 读 Alembic/lib/tools/ToolContextFactory.ts:120-222、lib/tools/ProjectGraphPorts.ts:180-205 与 560-600、lib/injection/ServiceContainer.ts:300-330、test/unit/ProjectGraphPorts.test.ts:160-200；rg 'ToolRouterAdapter|contextFactory' 确认 AgentModule.ts 是唯一的上下文装配点\n持久化与回放扫描：rg -l '\"type\"\\s*:\\s*\"(overrides|extensions)\"' 覆盖 strict-test-runs、Test、Alembic/test；git grep 覆盖 685115f 全树\n签名：python 统计 685115f:config/agent-public-api-signatures.json 的 stableExportSignatures → 15 个出口、440 个绑定；git diff --stat dd5ffa8 685115f -- 该文件与 test/contract-surface.test.ts → 无改动；阅读 scripts/smoke-agent-public-signatures.mjs，确认只比较 name 和 kind",
+   "crossRepoImpacts": [
+    "宿主 Alembic/lib/tools/ToolContextFactory.ts:163 仍透传 astAnalyzer: tryGet(c,'astAnalyzer')。容器里没有注册 astAnalyzer，ServiceContainer.get(ServiceContainer.ts:309-313)会抛错，tryGet(202-208)收成 undefined，所以生产中恒为 undefined。Agent 已不读取这个字段，提交前后生产行为相同。kernel 注释把 ToolContext.astAnalyzer 类型成员的删除条件写成“宿主停止透传后在 W2c 删除”，这需要宿主侧派发配合。",
+    "宿主的 outlineFile 适配仍待跨仓派发。派发前，生产环境的 code.outline 继续不可用（原因是 'outlineFile is unavailable'），>500 行的 code.read 继续是头尾预览并带 code_read_outline_fallback(reason=analyzer-missing)，与提交前相同。",
+    "宿主读的是 10 月 11 日构建的 Agent dist，本提交要等 dist 重建后才在宿主侧生效。重建后我核对了以下几点：宿主唯一的工具上下文装配点 ToolContextFactory#resolveServices 注入的 7 个 projectGraph 方法（getOverview/getClassInfo/getProtocolInfo/getClassHierarchy/getCallers(entity,limit)/getCallees(entity,limit)/searchEntities(query,limit)）和 codeEntityGraph.impactAnalysis(entity,limit)，与新读取表的方法名和实参形状逐一一致；宿主只注入 knowledgeRead，不注入 knowledgeRepo；宿主测试 test/unit/ProjectGraphPorts.test.ts:180-194 里的 arrayContaining 7 个 type，以及 not.toContain overrides/extensions 两条，在新代码下仍然成立。按规划第 1 节第 7 条，dist 重建后仍应由宿主窗口跑构建和单测。",
+    "生产环境中唯一模型可见的 graph 变化（dist 重建后）：系统提示“本次运行不可用的工具”一段原来恒有一行 '- graph.query：以下分支不可用——extensions、overrides'，现在消失。宿主、Core、Plugin、Dashboard 里没有对这段文案的快照或断言（rg '以下分支不可用' 在四仓均为 0）。"
+   ],
+   "leadsTriage": [
+    {
+     "lead": "implementNotes 可见变化 1／风险：模型可见的 graph.query schema 去掉 overrides/extensions，持久化提示或回放会出现参数错误",
+     "disposition": "accepted-tradeoff",
+     "note": "这是规划 W1-05 写明的取舍。我实测：经路由调用会在预检阶段被拒，文案为 'Invalid params for graph.query at /type: must be equal to one of the allowed values'，并带 tool_preflight_rejected 诊断；直接调 handler 返回 'Invalid query type: overrides. Valid: class, protocol, hierarchy, callers, callees, impact, search'。两条都是明确报错，不是静默降级。在 Agent 全树、工作区 Test/（1.8G）、strict-test-runs 和宿主测试里扫描 \"type\":\"overrides|extensions\" 等形态，结果都是 0。另外，提交前生产 availability 已经在快照中收窄掉这两个 type，所以生产里的模型本来就看不到它们。"
+    },
+    {
+     "lead": "implementNotes 可见变化 2 与 nonBlocking：GRAPH_QUERY_FALLBACK/GRAPH_QUERY_LEGACY_READER 消失；成功结果的 _meta 不再带 fallbackUsed 键（graph.ts:149）",
+     "disposition": "accepted-tradeoff",
+     "note": "探针对比：父提交的 _meta 为 {cached,tokensEstimate,durationMs,fallbackUsed:false}，本提交为 {cached,tokensEstimate,durationMs}；信封上的 diagnostics.fallbackUsed 前后都是 false。src 里读 _meta.fallbackUsed 的只有 ToolRouterAdapter.ts:255（=== true）；DiagnosticsCollector.ts:392 用真值判断，没有地方判断键是否存在。在宿主和三仓扫描这两个诊断码，结果为 0。"
+    },
+    {
+     "lead": "implementNotes 可见变化 2：只注入旧方法的宿主不再被广告 graph.query；主读取器返回空时直接 'No results found'",
+     "disposition": "not-real",
+     "note": "探针：只接 queryEntity/queryCallGraph/search/getMethodOverrides/getCategoryMap 的上下文，父提交广告 [class,callers,callees,overrides,extensions,search]，本提交广告 []。handler 返回 'Graph query(<type>) host method is not available'，旧方法没有被调用。主读取器返回 undefined 时得到 {type,entity,message:'No results found'}，与父提交一致。readGraph 的单读取器路径（invoked 标记、取消先于调用时不归因、unprintable 降级）与旧实现在生产形态下等价。"
+    },
+    {
+     "lead": "implementNotes 可见变化 4：knowledge.prime 只认 knowledgeRead，只注入 knowledgeRepo 时报 KNOWLEDGE_READ_PORT_UNAVAILABLE 并记 warn",
+     "disposition": "not-real",
+     "note": "用 7 种形状对比父提交与本提交，handler 和 availability 在每种形状下的结论一致。repoOnly：父提交可用、读旧仓储并记 info；本提交报 port=knowledgeRead 不可用、记 warn，且不调用 getById。repoNoMethod：父提交报 port=knowledgeRepo；本提交报 port=knowledgeRead 并记 warn。repoNull 和 readUndefined：前后都是 search-only，带 KNOWLEDGE_PRIME_SEARCH_ONLY。readNull：前后都是不可用、不记日志。readOk 和 readOkRepoToo：前后都正常，且不读旧仓储。宿主只注入 knowledgeRead，生产不受影响。"
+    },
+    {
+     "lead": "implementNotes 可见变化 5：knowledge.submit 不再读写 sharedState 顶层的 _submitTitleAttempts",
+     "disposition": "not-real",
+     "note": "authoring.ts:209-213 只读写 _sessionCounters 盒。PipelineStrategy.ts:647-649 在 base 上预建这个盒，浅投影下计数照样稳定（对应测试 'stops the fourth title attempt when every call receives a fresh shallow projection' 通过）。在 src、宿主和三仓扫描顶层键的读取方，结果为 0，宿主也从不预写。由于代码不再读取顶层键，也就没有需要记日志的分叉；删除 info 日志是规划明文要求。"
+    },
+    {
+     "lead": "implementNotes 可见变化 6：只注入 astAnalyzer 的宿主，outline 不可用，code.read 走头尾预览",
+     "disposition": "not-real",
+     "note": "code-outline-port.test.ts 的 'no longer serves the retired astAnalyzer duck type' 断言了 outline 的错误文案、code.read 带 degraded/fallbackUsed/code_read_outline_fallback(reason=analyzer-missing)、批量读取的 outlineReason=analyzer-missing，以及 analyzeFile 没有被调用。这条用例在父提交源码上失败，在本提交上通过。buildAstOutline 直接 await outlineFile(absPath, relPath)，同步抛错仍在 try 内被捕获，与原来经 async 包装的行为一致。"
+    },
+    {
+     "lead": "签名计数：implementNotes 写 450，提交说明写 440",
+     "disposition": "accepted-tradeoff",
+     "note": "提交说明。实测 config/agent-public-api-signatures.json 本提交未改动，15 个出口合计 440 个绑定（.157/agent51/service17/runtime58/prompts30/domain2/tasks5/profiles7/ai28/tools/runtime31/memory14/context21/runs1/production13/evaluation5）；smoke 只比较 name 和 kind，TOOL_REGISTRY 值内容变化不影响快照。提交说明的 440 正确，450 是实施者 notes 里的旧基线。test/contract-surface.test.ts 本提交未改动，在快照中通过。"
+    },
+    {
+     "lead": "结构选择：GRAPH_QUERY_HOST_READERS 的值从读取器数组改为单个冻结对象",
+     "disposition": "accepted-tradeoff",
+     "note": "该常量只经内部 kernel index 和 runtime/registry.ts:55 转出，不在 package.json 的 15 个公开子路径中；GraphQueryType 和 GraphQueryHostReader 在宿主和三仓的引用均为 0。用结构保证每个 type 恰好一个读取器，有编译器探针和 Object.isFrozen 断言守护。tsc 通过，src 里没有其它按数组形状消费它的地方。"
+    },
+    {
+     "lead": "nonBlocking／implementNotes：docs/tool-host-integration.md:13 仍写“knowledgeRepo 保留兼容，仅新字段为 undefined 时使用旧字段”，没有说明 prime 已不接受 knowledgeRepo",
+     "disposition": "out-of-scope-real",
+     "note": "这句文档对 prime 已经不准确，属于真实问题，但该文件不在 W1-05 的文件清单内。实施者和复查者都已登记，建议由下一个改该文件的包补一句。"
+    },
+    {
+     "lead": "nonBlocking：docs/execution-lifecycle.md:129 与 docs/strict-production.md:55 不在规划 2.3 节的文件清单内",
+     "disposition": "accepted-tradeoff",
+     "note": "属于轻微越出清单，但提交说明已明示，两处改写与新行为一致，代码和测试都不依赖它们。"
+    },
+    {
+     "lead": "nonBlocking：queries.ts:306 的 KNOWLEDGE_PRIME_SEARCH_ONLY 文案仍写 'knowledgeRead/knowledgeRepo.getById'",
+     "disposition": "accepted-tradeoff",
+     "note": "在 search-only 分支上，这句话字面仍然成立（两个端口都没有注入）。规划把它划给 W2b 派发行 D2，本包不改是对的。"
+    },
+    {
+     "lead": "nonBlocking：phaseGates.ts:59 的 ANALYST_VERIFY_GRAPH_QUERY_TYPES 是手抄列表，没有从读取表派生",
+     "disposition": "accepted-tradeoff",
+     "note": "新增 type 时默认被阻断（fail-closed）。测试固定了它的内容，并断言 overrides/extensions 被阻断、其余 6 个聚焦 type 放行。探针：VERIFY 阶段 overrides/extensions 被阻断，impact 放行，search 被阻断。"
+    },
+    {
+     "lead": "nonBlocking：规划步骤 1 必须在同一提交；按路径提交，不混入在途改动",
+     "disposition": "not-real",
+     "note": "685115f 一个提交包含四个步骤，共 22 个文件，没有 redaction/evidence 文件或其它包的在途文件。规划第 1 节第 1 条只要求步骤 1 内部不拆分，没有禁止四步合成一个提交。"
+    },
+    {
+     "lead": "implementNotes：ToolContext.astAnalyzer 类型成员保留到 W2c，宿主 ToolContextFactory.ts:163 仍透传",
+     "disposition": "cross-repo",
+     "note": "宿主仍在传入的参数现在被 Agent 忽略，但生产值恒为 undefined（容器未注册，get 抛错后 tryGet 返回 undefined），不存在“宿主传入的真实值被静默忽略”的情况。删除需要宿主先停止透传（W2c），已写进 crossRepoImpacts。"
+    },
+    {
+     "lead": "implementNotes：宿主 outlineFile 适配待总控跨仓派发",
+     "disposition": "cross-repo",
+     "note": "生产环境的 code.outline 继续不可用，>500 行读取继续是头尾预览，与提交前相同，已写进 crossRepoImpacts。"
+    },
+    {
+     "lead": "自查：提交说明缺规划第 1 节第 2、6 条要求的四处扫描命令与各处计数",
+     "disposition": "accepted-tradeoff",
+     "note": "提交说明只写了“开工前在工作区根重做了四处扫描，结果与规划文档一致”，没有给出命令和各处计数。我在工作区根重做了扫描（rg -n -w 加 node_modules/dist/vendor/coverage 排除，范围是 Agent src/test、Alembic lib/bin/test、Plugin、Dashboard、Core）：queryEntity、queryCallGraph、getMethodOverrides、getCategoryMap、GRAPH_QUERY_LEGACY_READER、GRAPH_QUERY_FALLBACK、legacyReaderWarnings、OutlinePortName、resolveOutlinePort、_submitTitleAttempts、GraphQueryHostReader、GRAPH_QUERY_HOST_READERS 在宿主和三仓均为 0。astAnalyzer 在宿主只有 ToolContextFactory.ts:163 的透传；在 Core 有 5 处，都是 ASTChunker.ts 的局部变量名和 atlas 数据，与 @alembic/agent 无关。在本提交树中，Agent src 只剩注释和类型成员，test 中的命中都是删除守护或反向断言。"
+    },
+    {
+     "lead": "自查：dist 重建后，生产系统提示的“本次运行不可用的工具”一段会少掉 '- graph.query：以下分支不可用——extensions、overrides' 一行，提交说明没有提到",
+     "disposition": "accepted-tradeoff",
+     "note": "提交说明。用生产形态对比 describeToolAvailability().unavailable：父提交含 overrides/extensions 两条 operation 条目，本提交没有，SystemPromptBuilder.ts:255-263 会据此少生成一行。这是枚举收窄的直接后果，对模型更准确；四仓都没有对该文案的快照。"
+    },
+    {
+     "lead": "reviewSummaries：RED 29 failed / 748 passed，GREEN 通过",
+     "disposition": "not-real",
+     "note": "独立复现：在父提交 dd5ffa8 的源码上放本提交的 9 个测试文件，结果 29 failed / 748 passed；在本提交上 9 个文件 777 passed。规划列出的每个 RED 项都有在父提交上失败的用例。生产形态下 fallbackUsed=false 那一条在父提交上本来也成立，是回归断言，不是 RED。"
+    },
+    {
+     "lead": "提交说明的验证结论：vitest 全量 7406 passed / 7 expected fail / 1 skipped",
+     "disposition": "not-real",
+     "note": "我在本提交快照上跑非性能全量，结果 7404 passed / 7 expected fail / 1 skipped，另有 2 个失败：conversation-soul-resolution 和 entrypoint-effects。前者是因为快照放在仓库内 tmp/ 下，包根解析向上找到了外层仓库；后者是因为禁止构建，dist 缺失。这两个失败在父提交快照上同样出现，且本提交不涉及 SOUL/entrypoint 文件，合计与 7406 吻合。"
+    }
+   ],
+   "claims": [],
+   "lowNotes": []
+  },
+  {
+   "key": "W1-02r1",
+   "commit": "8e319be",
+   "verdict": "sound",
+   "summary": "结论：没有找到能举证的行为缺陷。8e319be 实现了 W1-02r1 的全部要求，没有越出范围。\n\n1）落地情况：\n- 审计主张的三处 (a)(b)(c) 都已修复。原审计探针和怀疑者探针在 8e319be 快照上都确认：同名文件夹下，唯一的绝对路径原样保留为 active/absolute-path（含 :行号），宿主准入接受；冲突的 qualifiedPath 判 ambiguous-path（与 Core 同名）；共享的 basename 判 ambiguous-basename；两者都进 sourceRefDiagnostics，并聚合出 ambiguous-source-refs。\n- 我自写了差分探针，在 6 种形状、124 条输入上逐条比对 Agent、Core（包括先经宿主去重的变体）和复刻的宿主准入。形状有：同名、三个同名、嵌套且同名、嵌套不同名、重复 entry、混合；输入有：qualified、绝对路径、:N、:N-M、./ 前缀、双斜杠、未登记路径。除 basename（Agent 自有规则，按包说明不参与差分）外，状态全部一致，宿主对 Agent 每条 active 输出都接受。\n- basename 计数键“身份键 + qualifiedPath”不会产生新的误判。它只比原来的“不同 qualifiedPath 计数”多一种歧义情形，即 qualifiedPath 本身被多个身份共享；嵌套目录下的原有判定不变。\n- 显示名不冲突的形状（S4、S5）在提交前后输出逐条相同，行为保持。\n- info 日志去重没有内存增长：去重表是挂在索引上的 WeakMap，Set 的上限是映射的 entry 数，而宿主每次 generate 都会重建映射。代价是同一映射下只有第一个节点的 nodeId 会进日志，提交说明已写明。\n\n2）删除和收窄：本提交没有删除任何公开符号、导出、选项或字段。新增的内部名称和改过的 debug 日志文本，在宿主、Core、Plugin、Dashboard 中都没有引用；宿主也没有按诊断原因字符串分支的代码，不存在被静默忽略的宿主参数。\n\n3）仓库规则：新增代码里没有 catch、as any、throw，花括号齐全，注释是简体中文。保留绝对路径的分支记 info 日志，冲突判定进 sourceRefDiagnostics，建索引的 debug 日志加了冲突计数。\n\n4）测试：在 6e8c5f8 上放入新测试，4 failed / 56 passed；在 8e319be 上 60/60 通过。差分用例和真实的 Core 函数比较，不是复述实现。\n\n5）公开面：前后都是 15 个出口、450 个绑定，config 和 contract-surface 测试都没有改，lint:public-api-boundary 通过，与提交说明一致。\n\n按口径记入 leadsTriage 的提交说明问题有两处：\n- “宿主会先去重”这一理由不准确。宿主 dedupe 的键含 folderId，挡住病态输入的其实是 buildWorkflowFiles “每个文件只归一个 folder”。\n- “与宿主、Core 的差分用例”实际只和 Core 比较。\n\n已知的身份键分歧只出现在“自定义带斜杠显示名 + 同一文件在嵌套目录登记两次”这种病态输入上，提交前后行为相同，宿主真实形状到不了，不算本提交的缺陷。\n\n另有一处与本提交无关的既有观察（不报为缺陷）：Agent 的 splitSourceRefLineSuffix 不剥离 :行:列 和 #L 后缀，宿主的 stripSourceRangeSuffix 会剥离，所以结构化字段里这类引用在 Agent 侧会记为 not-found。这一行为在 dabfb4f 之前就已存在。文本抽取正则 FILE_REF_RE 不会产生这类形式，实际触发面很小。",
+   "tested": "git show 8e319be --stat，以及两个文件的 diff；git show 8e319be:src/agent/runtime/PcvNodeEvidenceRecorder.ts，导出到 scratchpad/pcv-8e319be.ts 后逐段阅读。\n快照：git archive 8e319be 与 git archive 8e319be^（6e8c5f8）导出到 AlembicAgent/tmp/audit-w102r1/{post,pre}/AlembicAgent，软链 node_modules 和 ../AlembicCore；用后已 rm -rf，工作树里他人的在途改动未被触碰。\nRED：把 8e319be 的 test/evidence-recording-phase-chain.test.ts 复制进 pre 快照，跑 npx vitest run --maxWorkers=1 test/evidence-recording-phase-chain.test.ts，结果 4 failed / 56 passed。\nGREEN：在 post 快照跑同一命令，60/60。\n回归：在 post 快照跑 npx vitest run --maxWorkers=1 test/AgentRuntime.test.ts test/llm-input-layering.test.ts test/runtime-efficiency.test.ts test/pcv-observe-only-baseline.characterization.test.ts test/evidence-recording-phase-chain.test.ts，5 个文件 340/340 通过。\n静态检查：在 post 快照跑 node node_modules/typescript/bin/tsc -p tsconfig.json --noEmit，exit 0；npx biome check 两个包内文件，干净；npm run -s lint:public-api-boundary 报告 15 exact exports；npm run -s lint:implicit-keys 通过。\n自写差分探针 <scratchpad>/zz-audit-w102r1-probe.test.ts：分别复制进 pre 和 post 的 test/，运行 PROBE_OUT=<json> npx vitest run --maxWorkers=1 test/zz-audit-w102r1-probe.test.ts。覆盖 6 种形状：S1 同名、S2 三个同名、S3 嵌套且同名、S4 嵌套不同名、S5 重复 entry、S6 混合。每条输入同时比较 Agent、Core（原始与先经宿主去重两种）和复刻的宿主准入，并检查宿主能否接受 Agent 的输出。结果在 scratchpad/w102r1-probe2-{pre,post}.json：post 上除 basename 外零不一致，Agent 输出零丢失；S4、S5 的输出 pre 与 post 逐条相同；日志去重为 3 个节点只记 1 条。\n病态形状探针 scratchpad/zz-patho.test.ts（自定义显示名 'common/lib' 的嵌套文件夹）：pre 与 post 输出相同，Agent 判 active，Core 判 ambiguous。\n重跑原审计探针 scratchpad/w102-probe-same-name.test.ts 和怀疑者探针 scratchpad/skeptic-w102-samename.test.ts（post 快照）：均确认已修复。\n引用扫描：grep -rnE 'ambiguousQualifiedPaths|conflictingQualifiedPath|pcv_source_ref_absolute_path_kept|PCV_KEPT_ABSOLUTE_PATH_REPORTS|pcvDistinctSourceIdentityKey|ambiguous qualified paths|qualified paths, |PcvProjectScopeSourceRefIndex|PcvNormalizedProjectScopeSourceRef'，范围是 AlembicAgent 的 src/test/scripts/config、Alembic 的 lib/test/bin、AlembicCore 的 src/test、AlembicPlugin、AlembicDashboard：仓外为 0。另 grep sourceRefDiagnostics|ambiguous-source-refs|ambiguous-basename|ambiguous-absolute-path，在宿主、Plugin、Dashboard 中为 0。\n签名计数：用 python 读取 git show <c>:config/agent-public-api-signatures.json 的 stableExportSignatures：0f97674、6e8c5f8、8e319be 都是 15/450，fe1532a 及之后是 15/440。\n规则扫描：grep 两个文件 diff 的新增行，没有 as any、catch、throw，没有缺花括号的控制语句。\n宿主与 Core 源码阅读：Core ProjectScope.ts:525-631、:896-958；宿主 ProjectScopeAnalysis.ts:191-460、PcvObservabilityLinkage.ts:297-393、RuntimeInitializer.ts:65-69、ProjectContextWorkflowFacts.ts:972-1061、ProjectScopeRegistry.ts:237-251、http/routes/project-scope.ts:119。",
+   "crossRepoImpacts": [
+    "宿主 Alembic（仅信息，不需要改代码）：重建 Agent dist 之后，ProjectScope 里有显示名相同的文件夹时，pcvNodeEvidence.sourceRefs 会原样带出唯一的绝对路径（含 :行号）。PcvObservabilityLinkage 用 normalizeProjectScopeSourceRefsForRuntime 判为 active/absolute-path 并接受，实测在 6 种形状下都没有被宿主丢弃。sourceRefDiagnostics 里会新出现原因 ambiguous-path。宿主 lib、test、bin 里没有任何代码按这些原因字符串分支（四处扫描结果为 0）。"
+   ],
+   "leadsTriage": [
+    {
+     "lead": "nonBlocking 1 / 提交说明“身份区分的口径”：pcvDistinctSourceIdentityKey 有 absolutePath 时只看 [absolutePath, qualifiedPath]，Core canonicalSourceIdentityKey 看 [projectScopeId, folderKey, relativePath, absolutePath]，absolutePath 与 qualifiedPath 都相同、只有 folderId 不同时两边判定不同；提交说明称“宿主会先去重，实际不会产生这种输入”",
+     "disposition": "accepted-tradeoff",
+     "note": "分歧确实存在，但不是本提交引入的，宿主真实形状也到不了这里。我构造了一个病态输入：外层 /r/apps/common 显示名 common，内层 /r/apps/common/lib 显示名自定义为 'common/lib'。这样两条 entry 的绝对路径和 qualifiedPath 完全相同、folderId 不同。在 6e8c5f8 和 8e319be 上，Agent 都输出 active 'common/lib/index.ts'，Core 都判 ambiguous，前后结果完全一样（scratchpad/zz-patho.test.ts）。宿主到不了这种形状：createCanonicalSourceIdentity 在宿主 lib 里只有一个调用点，即 ProjectContextWorkflowFacts.ts:1023-1061 的 resolveWorkflowFileSourceIdentity。buildWorkflowFiles（同文件 :972-1020）以控制根相对路径为键，每个文件只取 relativeRoot 最长的那一个 folder。Core normalizeProjectScopeFolders（ProjectScope.ts:771-787）还会按 id 或 path 对 folder 去重。提交说明有一处不准确，按口径记在这里：说“宿主会先去重”不对，宿主 dedupeSourceIdentities（ProjectScopeAnalysis.ts:384-398）的键包含 folderId，并不会合并这种输入。真正挡住它的是“每个文件只归一个 folder”。"
+    },
+    {
+     "lead": "nonBlocking 2：reportAbsolutePathKept 以索引（宿主映射）为粒度去重，同一映射下第二个节点引用同一绝对路径不再记日志",
+     "disposition": "accepted-tradeoff",
+     "note": "实测 3 个节点各自引用同一绝对路径，每个节点做两次摘要和一次进程元数据，pcv_source_ref_absolute_path_kept 只记了 1 条，nodeId 是第一个节点。提交说明对此已有写明。内存不会增长：去重表是 WeakMap<index, Set>；index 缓存在以宿主映射对象为键的 WeakMap 里；Set 只放命中 byAbsolutePath 的规范化键，上限是映射的 entry 数。宿主在每次 generate 的 RuntimeInitializer.ts:65-69 重新构建映射，旧映射释放后 Set 跟着释放。"
+    },
+    {
+     "lead": "nonBlocking 3：保留的绝对路径输出的是修剪后的 parsed.path，Core 与宿主输出原 input",
+     "disposition": "not-real",
+     "note": "宿主 normalizeProjectScopeSourceRefsForRuntime 先用 uniqueStrings 对原始引用做 trim，再拼成 pathPart+suffix，所以宿主输出本身也是修剪过的。我用复刻的宿主准入对 Agent 输出重新规范化，6 种形状下全部 active，没有引用丢失。"
+    },
+    {
+     "lead": "nonBlocking 4 / 提交说明范围外观察 (a)：qualifiedPath 唯一时 Agent 仍把绝对路径映射成 qualifiedPath，宿主与 Core 对所有 absolute-path 保留原输入",
+     "disposition": "accepted-tradeoff",
+     "note": "这是 W1-02 的规划细节，总控判定只要求冲突时保留原输入。实测 S4（嵌套、显示名不同）和 S5（重复 entry）两种形状下，Agent 输出的 qualifiedPath 被宿主准入判为 active，这两种形状的输出在 6e8c5f8 与 8e319be 上也逐条相同。属于口径不同，不是缺陷。"
+    },
+    {
+     "lead": "nonBlocking 5：差分用例逐条单独调用 buildPcvQualityGateEvidence，没有混合输入",
+     "disposition": "accepted-tradeoff",
+     "note": "混合输入由 runtime 记录用例覆盖（evidence-recording-phase-chain.test.ts 中 keeps a unique absolute path verbatim…）。我另外用探针在 6 种形状上逐条比对了 Agent、Core（包括先经宿主去重的变体）和宿主准入三方，覆盖 qualified、绝对、:N、:N-M、./ 前缀、双斜杠、未登记路径和 basename 共 124 条输入。除 basename（Agent 自有规则，不参与差分）外没有不一致。"
+    },
+    {
+     "lead": "notes 范围外观察 (b)：主检出中别人在途的 src/tools/runtime/availability.ts 有 tsc 错误",
+     "disposition": "out-of-scope-real",
+     "note": "与本提交无关，本提交只改了 PcvNodeEvidenceRecorder.ts 和一个测试文件。该文件现已随 685115f 提交，工作树里没有改动。HEAD 上是否还有错误属于 685115f 的审计范围，我没有复核。8e319be 快照上 tsc --noEmit 通过。"
+    },
+    {
+     "lead": "reviewSummary：RED 4 failed / 56 passed，GREEN 60/60，扩大回归通过",
+     "disposition": "not-real",
+     "note": "不构成缺陷，数字我复现一致。在 6e8c5f8 源码上放入新测试文件：4 failed / 56 passed，失败的正是同名文件夹下的 4 个新用例。在 8e319be 上 60/60 通过。我另外跑了相关的 5 个文件（AgentRuntime、llm-input-layering、runtime-efficiency、pcv-observe-only-baseline、evidence-recording-phase-chain），340/340 通过。"
+    },
+    {
+     "lead": "提交说明“test/evidence-recording-phase-chain.test.ts 补充…含与宿主、Core 口径的差分用例”",
+     "disposition": "accepted-tradeoff",
+     "note": "提交说明不准确：仓内差分用例只和 Core normalizeProjectScopeSourceRefs 比较。宿主函数在 Agent 里无法导入，用例并没有和宿主比较。我按宿主源码复刻了 dedupeSourceIdentities、stripSourceRangeSuffix 和只收 qualified/absolute 的准入规则，补做了比较，结果一致，所以不影响正确性判断。"
+    },
+    {
+     "lead": "提交说明“签名快照不变：当前 HEAD 为 15/450”与包说明“15 个出口、451 个绑定，或 run21 落地后的当前计数”",
+     "disposition": "not-real",
+     "note": "config/agent-public-api-signatures.json 的 stableExportSignatures 在 0f97674、6e8c5f8、8e319be 上都是 15 个出口，exportCount 合计 450。本提交没有改 config 和 test/contract-surface.test.ts（git diff 6e8c5f8 8e319be --stat 为空）。快照上 lint:public-api-boundary 通过（15 exact exports）。之后 fe1532a 降到 440，属于 W2a 包，不算在本提交头上。"
+    },
+    {
+     "lead": "审计主张 W1-02（同名文件夹下 (a) 唯一绝对路径被收成歧义的 qualifiedPath，(b) byQualifiedPath 用 Map.set 覆盖，(c) basename 按不同 qualifiedPath 计数，导致零诊断）是否真正修好",
+     "disposition": "not-real",
+     "note": "已修好，主张在 8e319be 上不再成立。我把原审计探针 w102-probe-same-name 和怀疑者探针 skeptic-w102-samename 放到 8e319be 快照上重跑：sourceRefs 是 [<abs>, <abs>:1]，sourceRefDiagnostics 是 [common/lib/index.ts:2 ambiguous-path, index.ts:3 ambiguous-basename]，missingLinkReasons 含 ambiguous-source-refs。只有一个绝对路径 :12 的最小用例，输出原样保留，宿主准入判为 active/absolute-path。三个及以上同名文件夹（S2）、嵌套且同显示名（S3）也都与 Core 和宿主一致。"
+    }
+   ],
+   "claims": [],
+   "lowNotes": []
+  },
+  {
+   "key": "W1-10r1",
+   "commit": "6e8c5f8",
+   "verdict": "sound",
+   "summary": "结论：6e8c5f8（W1-10r1）判为 sound，没有找到能举证的行为缺陷。\n\n1. 落地情况：包说明的三件事都已完成。\n   - 脚本第 937 行改为 localeCompare(right, 'en')，与 primitives.ts 的 sortCanonical/hashCanonical 结构逐字相同，只多脚本原有的 sha256: 前缀。\n   - expressions.ts:251 与 recipeProductionAdapter.ts:108 只改了注释，口径与用户对⑥的决定一致（本轮不改排序，只收敛副本）。\n   - 两份测试侧对照副本未改动，排序规则与持久化哈希不变。\n   - 多做的部分有两处，都合理：src 中“待决事项⑥”的防回退守护，以及为转绿必须改的 han-collation 断言。\n\n2. 逐字节一致：\n   - 7 组 golden 输入：在模拟的 hu/da/lt 区域和真实进程区域（hu/da/lt/sv/tr）下都通过。\n   - 独立模糊测试：15 个区域，每个 20000 组随机载荷外加全部两两键对，新副本与 primitives 零差异；旧副本在 13 个区域下有差异。\n   - RED 已独立复现：父提交上 5 个用例失败，在真实 hu/da/lt 下默认区域用例也失败。\n\n3. 端到端行为：用快照临时编出 dist，实跑新旧脚本。\n   - 新脚本在 7 个区域下的报告字节完全相同。\n   - 旧脚本只在 lt 下不同，差异在两个 plan.receiptHash 和 reportHash；sourceRevisionVectorHash 在任何区域下都没变。\n   - en/zh 下新旧输出逐字节相同。\n   - 提交说明对根因和可见范围的描述比实际宽，按本轮口径已写进 leadsTriage。\n\n4. 守护强度（测试缺口，不影响本提交的正确性，所以不报为 issue）：AST 加 Function 构造器的做法能抓住以下走样：\n   - 去掉 'en'；\n   - 改成码元序；\n   - 改前缀；\n   - 函数改名、缺失或重复；\n   - 多出未注入的依赖。\n\n   以下等价重构会误报，但报错明确，脚本注释也提示要同步守护：\n   - 改用模块级 Intl.Collator；\n   - 改成 const 箭头函数；\n   - 加 export。\n\n   以下 4 种不等价走样会漏过，因为 golden 只有 7 组样本：\n   - {sensitivity:'base'}；\n   - {numeric:true}；\n   - 先 toLowerCase 再比较；\n   - 给 reportHash 另写一个哈希函数。\n\n   需要更强保证时，可以把模糊对比做成性质测试。\n\n5. 范围外的既有观察（out-of-scope-real）：\n   - 脚本只有一个 hash()，同时用于 Core 用码元序复核的事实回执，现在能通过只是因为键集在两种顺序下恰好一致。如果 Core 将来加入在两种顺序下不同的键对，会在断言处直接失败，不会静默出错。\n   - strict-canonical-locale.test.ts 第 181、347 行与 primitives.ts:89 的⑥措辞口径不统一。\n\n6. 规则与公开面：\n   - 没有新增 catch、as any 或运行时分叉；throw 的是 Error，花括号齐全，注释为简体中文。\n   - biome、tsc（含对两份测试的临时类型检查）和 9 项 lint 全部通过。\n   - 本提交没有改动 config、package.json、入口文件或 contract-surface；公开出口 15 个，contract-surface 记录的 450 个绑定不变。\n   - 四处引用扫描中，宿主、Core、Plugin、Dashboard 均为 0。本提交没有删除任何符号，也不存在被静默忽略的入参。",
+   "tested": "都在快照里运行。快照用 git archive 6e8c5f8 和 6e8c5f8^（0f97674）生成到 AlembicAgent/tmp/audit-w110r1/{new,old,red,mut}，node_modules 与 AlembicCore 用软链；审计结束后已删除。没有改动任何受 git 跟踪的文件，没有 git 写操作，没有运行 npm run build/check/smoke。\n1) git show 6e8c5f8 --stat 与逐文件 diff；git show 6e8c5f8:{primitives.ts, scripts/eval-strict-production.mjs, test/strict-canonical-golden.test.ts}\n2) GREEN（new 快照）：npx vitest run --maxWorkers=1 test/strict-canonical-golden.test.ts test/recipe-production-han-collation.test.ts test/strict-canonical-locale.test.ts，3 个文件，55 passed\n3) RED（父提交源码加两份新测试）：同样命令跑 golden 与 han-collation 两个文件，5 failed | 28 passed\n4) 真实进程区域：for L in hu_HU da_DK lt_LT sv_SE tr_TR，执行 LANG=$L.UTF-8 LC_ALL=$L.UTF-8 npx vitest run --maxWorkers=1 test/strict-canonical-golden.test.ts。new 快照全部 31/31；red 快照在 hu/da/lt 下 5 failed，在 sv/tr 下 4 failed\n5) 等价性模糊测试：脚本为 <scratchpad>/w110r1-fuzz.mjs，做法与守护相同（AST 抽出函数，再用 Function 构造器求值），与 primitives.hashCanonical 对比；输入为 20000 组随机载荷，外加约 4900 组两两键对，键覆盖 hu/da/lt/sv/tr/cs/es/pl 敏感键、__proto__、整数键、é 的组合与分解两种形式、ß 等。在 15 个区域下运行：en_US zh_CN hu_HU da_DK lt_LT sv_SE tr_TR fi_FI cs_CZ sk_SK et_EE es_ES lv_LV de_DE pl_PL。新副本的 mismatch 与 pairMismatch 全为 0；旧副本在除 en/de 外的 13 个区域下都有差异\n6) 变异测试：脚本为 <scratchpad>/w110r1-mutate.sh，执行 npx vitest run --maxWorkers=1 test/strict-canonical-golden.test.ts -t 'eval-strict-production script canonical copy'。被抓住：M1 去掉 en、M2 码元序、M9 去掉前缀、M11 内层遮蔽；等价重构误报：M3 模块级 Collator、M4 箭头函数；漏过：M5 sensitivity base、M6 numeric、M7 另写的 reportHash 函数、M8 toLowerCase；正确放行：M10 en-US、M12 只改注释。node -e 演示了 M5、M6、M8 与 en 排序不等价\n7) 端到端：在 new 快照里执行 node node_modules/typescript/bin/tsc -p tsconfig.json --outDir dist（编到 tmp 快照内），再把旧脚本复制为 scripts/eval-old.mjs，for L in en_US zh_CN hu_HU da_DK lt_LT sv_SE tr_TR 分别执行 LANG/LC_ALL=$L node scripts/{eval-strict-production,eval-old}.mjs --out tmp-reports/...。新脚本在所有区域下的 reportHash 都是 d40f3190…；旧脚本只在 lt 下为 1280ce57…；diff 显示只有两个 case 的 plan.receiptHash 和 reportHash 不同；两者在全部区域下 passed=true，Core 的 assertFactQueryExecutionReceiptV1 均通过\n8) Core 复核口径：sed -n AlembicCore/src/service/production/StrictFactExecutionReceipt.ts、src/shared/canonicalJson.ts\n9) 规则与类型：npx biome check 本包 5 个文件，无问题；tsc -p tsconfig.json --noEmit 的 rc=0；另用临时 tsconfig 把两份测试纳入类型检查，无报错；npm run -s 依次跑 lint:layer-contract、implicit-keys、doctrine、agent-import-boundary、core-import-boundary、naming、provider-neutral-kernel、retired-symbols、space-edges，全部 OK；lint:public-api-boundary 输出 15 exact exports\n10) 公开面：git diff --stat 6e8c5f8^ 6e8c5f8 -- config package.json src/index.ts test/contract-surface.test.ts 为空；npx vitest run --maxWorkers=1 test/contract-surface.test.ts test/strict-core-canonical-mirror.test.ts test/strict-canonical-locale.test.ts test/recipe-production-profile-adapter.test.ts，233 passed（contract-surface 断言 15 个导出、450 个绑定，均未变）\n11) 引用扫描：在工作区根对 AlembicAgent/src|test|scripts、Alembic/lib|bin|test|scripts、AlembicCore、AlembicPlugin、AlembicDashboard 执行 rg（排除 node_modules/dist/vendor/coverage/tmp），模式为 '待决事项⑥' 与 'eval-strict-production|eval:strict-production|StrictProductionEvaluationReport|strict-production/report\\.json'；宿主与三仓全为 0，Agent 内只命中守护行和 package.json 脚本。另执行 git grep -n '待决事项⑥' 6e8c5f8 与 git grep -n '⑥' 6e8c5f8 -- src scripts\n12) 用户决定：decisions.md 第 4 节事项⑥原文为“本轮不改排序，只收敛副本；L7-P27 的⑥子项关闭”，第 5 节没有相关条目",
+   "crossRepoImpacts": [],
+   "leadsTriage": [
+    {
+     "lead": "run23 notes[0]：提交锁空闲，在途文件（PcvNodeEvidenceRecorder.ts 等）与其他窗口改动均未混入提交",
+     "disposition": "not-real",
+     "note": "属实。git show 6e8c5f8 --stat 只有 5 个文件：scripts/eval-strict-production.mjs、expressions.ts、recipeProductionAdapter.ts、两份测试。审计结束时工作树里的 config/agent-public-api-signatures.json 等改动来自其他包，不在本提交中。"
+    },
+    {
+     "lead": "notes[1]#1：守护用 TypeScript AST 读出 hash/sha256/sortCanonical 三个顶层函数，再用 Function 构造器在同一 realm 求值，不用 vm",
+     "disposition": "accepted-tradeoff",
+     "note": "做法成立，满足包说明“对 golden 输入断言逐字节一致”。变异实测（12 种变异，每种跑完都还原）：去掉 'en'、改成码元序、去掉 sha256: 前缀、内层同名函数遮蔽，均使用例失败。等价重构会误报，但失败信息明确，脚本 JSDoc 也提醒要同步守护，所以不算不可维护：改用模块级 Intl.Collator('en') 时报 ReferenceError；把 sortCanonical 改成 const 箭头函数时，报声明列表不符。有 4 种不等价的走样会漏过：localeCompare 加 {sensitivity:'base'}、加 {numeric:true}、先 toLowerCase 再比较、给 reportHash 另写一个不受守护的哈希函数。用 {Alpha,alpha}、{a10,a9}、{Ab,ab} 这类输入就能看出前三种与 en 结果不同。原因是守护只覆盖 7 组 golden 样本，属于测试强度缺口；本提交代码经独立模糊测试是正确的，不影响正确性判断，所以写进 summary。"
+    },
+    {
+     "lead": "notes[1]#2 / nonBlocking 1：文件集外改了 test/recipe-production-han-collation.test.ts（文件头注释、第 102-108 行断言）",
+     "disposition": "accepted-tradeoff",
+     "note": "这是必要改动：旧断言要求注释必须含“待决事项⑥”，不改的话第 2 项无法转绿。RED 实测：在父提交 0f97674 上，该用例 'documents that only refs without Han characters keep the historical zh order' 失败。改动只涉及注释与断言，范围很小。"
+    },
+    {
+     "lead": "notes[1]#3 / nonBlocking 4：strict-canonical-locale.test.ts:181“码元序迁移另行决定”、:347“码元序迁移属于决定⑥”、primitives.ts:89“（决定⑥）一并落地”的口径不统一",
+     "disposition": "out-of-scope-real",
+     "note": "git show 6e8c5f8:test/strict-canonical-locale.test.ts 确认第 181、347 行措辞确实存在。用户的⑥决定原文是“本轮不改排序，只收敛副本；L7-P27 的⑥子项关闭”，这几处措辞与它不冲突，只是口径没有统一。不在本包文件集内，按包说明不应改动。"
+    },
+    {
+     "lead": "notes[1]#3 / nonBlocking 3：排序器守护只扫 src、不覆盖 scripts/；新的“待决事项⑥”守护只扫 src/**/*.ts，而且只匹配精确短语；脚本守护与函数名绑定",
+     "disposition": "accepted-tradeoff",
+     "note": "缺口属实：写成“事项⑥待决”或在 scripts/ 里另加排序器，都拦不住。脚本副本已由 golden 守护单独覆盖；包说明只要求改正注释，并没有要求加防回退守护。属于测试覆盖范围的取舍，不影响正确性。"
+    },
+    {
+     "lead": "notes[1]#4 / 提交说明“test/fixtures/strict-production/golden.json 中的哈希在 en 环境下录得，本次在 en/zh 环境下逐字节不变”",
+     "disposition": "accepted-tradeoff",
+     "note": "提交说明的问题。golden.json 里只有源文件原始字节的 sha256（4 处）和 upstream.pcfBaselineReceiptHash，没有脚本用规范哈希算出的值，这些值本来就与区域无关。说法不精确，但不造成错误。"
+    },
+    {
+     "lead": "notes[1]#5 / 提交说明“可见行为变化：在 hu/da/lt 等非 en 区域下，sourceRevisionVectorHash、reportHash 等哈希改为与生产实现一致”，以及根因段“生产侧 lineage 等会比较脚本算出的哈希，两边可能不一致”",
+     "disposition": "accepted-tradeoff",
+     "note": "提交说明的问题。端到端实测：在快照里用 tsc 编出临时 dist，新旧脚本各在 7 个区域下跑一遍。新脚本在全部区域下的 reportHash 都是 d40f3190…，与 en 相同。旧脚本只有在 lt_LT 下不同（1280ce57…），差异只在两个 case 的 plan.receiptHash 和 reportHash；在 hu/da/sv/tr/zh 下与 en 相同；sourceRevisionVectorHash 在任何区域下都没有变化。lineage.ts:122-123 比较的两边都来自脚本 fixture，所以并不存在“两边不一致”。说明的范围比实际宽，但说的方向是对的。"
+    },
+    {
+     "lead": "nonBlocking 2：脚本 JSDoc 说这里算出的哈希会“交给生产实现（lineage 等）比较”，实际 lineage 两边都来自脚本",
+     "disposition": "accepted-tradeoff",
+     "note": "属于注释措辞。旁证：真正会复算脚本哈希的是 Core 的 assertFactQueryExecutionReceiptV1，它在 AlembicCore/src/service/production/StrictFactExecutionReceipt.ts:98、109-126 用 hashCanonicalJson（码元序，见 src/shared/canonicalJson.ts 中的 Object.keys().sort()）复算 executionHash/outputHash/receiptHash/denominatorHash。它不比较 primitives 的 en 排序。见下一条。"
+    },
+    {
+     "lead": "自查发现：脚本里只有一个 hash()（en 排序），却同时用于 Agent 内部口径和 Core 用码元序复核的事实回执（eval-strict-production.mjs:764-827）",
+     "disposition": "out-of-scope-real",
+     "note": "这是既有问题，不是本提交引入的。事实回执现有的键集在 en 排序和码元序下顺序相同，所以 assertFactQueryExecutionReceiptV1 在全部 7 个区域下（改前、改后）都通过；端到端运行 passed=true。如果 Core 将来在回执里加入 refs/refSet、clusters/clusterSetHash 这类在两种顺序下不同的键对，脚本会在断言处直接抛错，不会静默算出错误结果。建议总控登记为观察项。不需要 Core 改动，所以不算跨仓。"
+    },
+    {
+     "lead": "nonBlocking 5：提交说明须单独写一段“可见行为变化”",
+     "disposition": "not-real",
+     "note": "提交说明里已有单独的“可见行为变化”段落。"
+    },
+    {
+     "lead": "reviewSummary：RED 5 failed / 50 passed，GREEN 55 passed；改前写法在 hu/da/lt 下哈希不同，改后在五个区域下一致",
+     "disposition": "not-real",
+     "note": "已独立复现。把两份新测试放到父提交 0f97674 快照上跑：5 failed | 28 passed（2 个文件）。失败的是 3 个模拟区域用例、src 注释守护和 han-collation 注释断言。6e8c5f8 快照上跑 3 个文件，55 passed。在真实进程区域下（设 LANG/LC_ALL），新代码在 hu/da/lt/sv/tr 下都是 31/31；旧代码在 hu/da/lt 下 5 failed（默认区域用例也失败），在 sv/tr 下 4 failed。"
+    },
+    {
+     "lead": "提交说明“en/zh 环境下逐字节不变”",
+     "disposition": "not-real",
+     "note": "对脚本的真实输入成立：端到端运行中，en_US 与 zh_CN 下新旧脚本的报告字节完全相同。补充：任意非 ASCII 键在 zh 下旧写法确实不同，模糊测试 20000 组中有 3349 组不一致；但脚本里的键都是 ASCII 标识符，不受影响。"
+    },
+    {
+     "lead": "audit8a W1-10 的范围外线索：第 6 份副本没有固定 en；expressions.ts:251、recipeProductionAdapter.ts:108 写着“待决事项⑥”；han-collation 的断言把这句措辞钉住了",
+     "disposition": "not-real",
+     "note": "本提交已全部处理，不再是遗留问题。git grep '待决事项⑥' 6e8c5f8 只命中两份测试里的守护行；脚本第 937 行已是 localeCompare(right, 'en')；测试侧对照副本（durable-semantic-review-runtime.test.ts、fixtures/strict-semantic-authority.ts）未改动，符合包说明第 3 项。"
+    }
+   ],
+   "claims": [],
+   "lowNotes": []
+  }
+ ]
+}

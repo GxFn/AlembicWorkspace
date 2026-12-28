@@ -1,0 +1,274 @@
+{
+  "unitId": "U38",
+  "moduleSummary": "L6-agent-context-memory 的两段固化链：EpisodicConsolidator 把 SessionStore（Tier 2）的维度 findings、Tier 反思和 analysisText 正则命中规则化地提取为候选记忆，交给 PersistentMemory.consolidate；MemoryConsolidator 在单个 SQLite 事务内做 bootstrap 代际清理、逐候选矛盾替换、UPDATE/MERGE/ADD 与容量淘汰，另带一个无人调用的 legacy JSONL 迁移。唯一生产路径是宿主 Alembic/lib/recipe-pipeline/generate/completion/CompletionSteps.ts consolidateSemanticMemory（clearPrevious: true）。上一轮已修好事务原子性与批内矛盾可见性；本轮用 node:sqlite 适配器做了独立探针（scratchpad/u38probe/u38.probe.ts），确认以下真实缺陷：①候选为空时 clearPrevious 仍整代清空旧 bootstrap 记忆；②矛盾检测过宽，批内两条并不矛盾的发现会互相覆盖，并留下错配的来源字段；③相似度窗口只看最近 50 行，大批量固化时去重失效；④MERGE 截断到 500 字时候选内容被整段丢弃，却仍计为 merged；⑤UPDATE/MERGE/替换路径丢弃 sourceDimension/tags/relatedEntities，CandidateMemory 契约也没有声明这些字段。legacy 迁移是死代码，错误处理也不合规。",
+  "files": [
+    {
+      "path": "src/agent/memory/EpisodicConsolidator.ts",
+      "readCompletely": true,
+      "lines": 499,
+      "responsibility": "Episodic→Semantic 的规则化提取器：从 SessionStore 读取已完成维度的 findings（importance≥4、长度≥10）、Tier 反思（crossDimensionPatterns/suggestionsForNextTier/topFindings≥7）以及 analysisText 的中英文正则命中，组装 CandidateMemoryEntry，打印统计日志，再委托 PersistentMemory.consolidate 持久化。它不拥有去重、矛盾解决和事务，这些归 MemoryConsolidator；它也不调用 AI。",
+      "interface": [
+        {
+          "name": "EpisodicConsolidator",
+          "kind": "class（命名导出 + default 导出；经 @alembic/agent/domain 公开）",
+          "contract": "constructor(semanticMemory: PersistentMemoryLike, { logger? })。semanticMemory 结构上必须带 clearBootstrapMemories/compact/consolidate，但 clearBootstrapMemories 从未被调用；logger 缺省时用 Core Logger.getInstance()。"
+        },
+        {
+          "name": "EpisodicConsolidator#consolidate",
+          "kind": "method（同步）",
+          "contract": "consolidate(sessionStore: SessionStoreLike, { bootstrapSession?, clearPrevious=false })。先完成全部提取，再触及存储。clearPrevious=false 时先在事务外调用 compact()；clearPrevious=true 时把 clearPreviousBootstrap 交给 MemoryConsolidator 的同一事务。返回 { findings/insights/textFacts: {extracted}, total: {added,updated,merged,skipped}（运行时可能带 replaced，类型未声明）, durationMs, perDimension, importanceDistribution, entityCount }。提取或写入异常原样抛出，事务回滚；不支持取消（同步）；日志失败经 observeSafely 隔离。候选为空时 clearPrevious 仍会清空旧代（见 U38-F1）。"
+        }
+      ],
+      "consumers": [
+        "src/agent/domain/index.ts（公开再导出给 @alembic/agent/domain）",
+        "../Alembic/lib/recipe-pipeline/generate/completion/CompletionSteps.ts createDefaultConsolidator/consolidateSemanticMemory（bootstrap 完成后以 clearPrevious: true、bootstrapSession=session.id 调用，失败只 warn、不阻塞）",
+        "../Alembic/lib/recipe-pipeline/generate/completion/CompletionFinalizer.ts（semanticMemory.mode=immediate 时经 AiDimensionFinalizer 在非 rescan 模式调用）",
+        "test/memory-context.test.ts（原子替换、插入失败回滚、提取失败不触库、observer 失败不吞回执）",
+        "test/contract-surface.test.ts（domain 导出存在性）"
+      ],
+      "dependencies": [
+        "@alembic/core/logging（默认 Logger）",
+        "#shared/observers.js observeSafely",
+        "结构化依赖：PersistentMemory.consolidate/compact（src/agent/memory/PersistentMemory.ts）、SessionStore.getCompletedDimensions/getDimensionReport/toJSON"
+      ],
+      "failureHandling": "提取阶段的异常（如 getDimensionReport 抛错）发生在触库前，旧记忆保持不变，已有测试覆盖。写入异常由 MemoryConsolidator 事务整体回滚后上抛，宿主 catch 后 warn。日志异常被 observeSafely 隔离。缺口：候选为 0 时不做保护，clearPrevious 照常提交“清空旧代、无新代”的事务；返回值类型和日志都不报告 replaced 数。",
+      "testCoverage": "test/memory-context.test.ts 覆盖：clearPrevious 原子替换并保留 user 记忆、第二条插入失败时回滚删除与第一条插入、提取失败不触库、logger 异步 reject 不影响返回。缺口：clearPrevious=false 路径（事务外 compact）、Tier 反思提取、analysisText 正则提取、importance/长度过滤边界、候选为空时的清空行为、返回统计字段均无测试。注意本机 Node 24 与 better-sqlite3 ABI 不匹配，该测试文件在本环境无法运行。",
+      "layerFit": "合适：属于 agent/memory 的 Agent 侧非确定性记忆编排，只依赖 shared 与 Core logging；通过 domain barrel 公开，与 config/agent-public-api-boundary.json 中 ./domain agentOwned 声明一致。",
+      "verdict": "needs-fix"
+    },
+    {
+      "path": "src/agent/memory/MemoryConsolidator.ts",
+      "readCompletely": true,
+      "lines": 451,
+      "responsibility": "PersistentMemory 的固化策略模块：在 MemoryStore 的单个事务内完成可选的 bootstrap 代际清理与 compact、逐候选 Mem0 风格矛盾替换、基于 token 相似度的 UPDATE(≥0.85)/MERGE(≥0.6)/ADD，最后做容量淘汰；另提供 .asd/memory.jsonl 的 legacy 迁移。它不拥有 SQL/schema（归 MemoryStore）、检索（归 MemoryRetriever），也不拥有候选的来源语义（归调用方）。",
+      "interface": [
+        {
+          "name": "CandidateMemory",
+          "kind": "interface（type 导出）",
+          "contract": "{ type?, content, source?, importance? }。实际调用方（EpisodicConsolidator）还传 sourceDimension/sourceEvidence/relatedEntities/tags，这些字段只在 ADD 路径借 ...candidate 展开写入，接口本身没有声明（契约漂移）。"
+        },
+        {
+          "name": "ConsolidateStats",
+          "kind": "interface（type 导出）",
+          "contract": "{ added, updated, merged, skipped, replaced? }。replaced 只在 >0 时出现；被替换的候选不计入其他四项。"
+        },
+        {
+          "name": "ConsolidateOptions",
+          "kind": "interface（type 导出）",
+          "contract": "{ bootstrapSession?, clearPreviousBootstrap? }。clearPreviousBootstrap=true 时，删除全部 source='bootstrap' 行和 compact 都在同一事务内执行。"
+        },
+        {
+          "name": "MemoryConsolidator",
+          "kind": "class（经 @alembic/agent/memory 公开）",
+          "contract": "constructor(store: MemoryStore, { logger? })。"
+        },
+        {
+          "name": "MemoryConsolidator#consolidate",
+          "kind": "method（同步）",
+          "contract": "consolidate(candidates, opts): ConsolidateStats。整批在一个事务内执行，任一写入失败即整体回滚并原样抛出（矛盾检测失败会包装成 Error 再抛出）。content 去空白后短于 5 计为 skipped。事务提交后才写日志，日志异常被隔离。没有取消或部分结果语义。"
+        },
+        {
+          "name": "MemoryConsolidator#migrateFromLegacy",
+          "kind": "method（async，实际同步执行）",
+          "contract": "migrateFromLegacy(projectRoot, wz?)，返回 { migrated, skipped, error? }，从不抛出。文件不存在或为空时返回 0/0；坏 JSON 行被静默丢弃；改名失败被静默吞掉。目前 src 和宿主中都没有调用方。"
+        }
+      ],
+      "consumers": [
+        "src/agent/memory/PersistentMemory.ts（#consolidator：consolidate 和 migrateFromLegacy 的委托）",
+        "src/agent/memory/index.ts（公开再导出 MemoryConsolidator，见 config/agent-public-api-signatures.json ./memory）",
+        "../Alembic/lib 间接调用：CompletionSteps.ts → EpisodicConsolidator → PersistentMemory.consolidate；宿主不直接 import MemoryConsolidator",
+        "test/memory-context.test.ts（后续写入失败时回滚矛盾替换、批内矛盾、最终 logger 失败时保留回执）"
+      ],
+      "dependencies": [
+        "./MemoryStore.js（findSimilar/add/update/transaction/clearBootstrapMemories/compact/enforceCapacity/deserialize/safeParseJSON）",
+        "@alembic/core/io WriteZone（仅类型）",
+        "#shared/observers.js observeSafely",
+        "node:fs、node:path（只用于 legacy 迁移）"
+      ],
+      "failureHandling": "consolidate：事务内任何异常都整体回滚并上抛，矛盾检测异常先写日志再重抛，是正确的失败语义。缺口在 migrateFromLegacy：JSON.parse 失败的 catch 静默返回 null；rename 失败的 catch 只有注释没有日志，导致下次重复迁移；非字符串 content 让 .trim() 抛出，整个迁移因此失败；用 (err as Error).message 而不是类型守卫。",
+      "testCoverage": "test/memory-context.test.ts 覆盖：矛盾替换在后续写入失败时回滚、批内矛盾（同句加否定）、提交后 logger 失败不吞回执。缺口：MERGE 路径（含 500 字截断）、UPDATE 路径、矛盾检测误报（不同主张共享 2 个词即判为矛盾）、超过 50 行窗口后的去重、元数据（tags/sourceDimension）在 UPDATE/MERGE/替换后的保留、migrateFromLegacy 全部分支都没有测试。",
+      "layerFit": "固化策略放在 agent/memory 合适，只依赖 MemoryStore 与 shared。legacy 迁移直接读写 projectRoot/.asd 文件系统，属于宿主或 Core 的 IO 边界，而且已无调用方；留在策略类中是职责越界兼死代码。",
+      "verdict": "needs-fix"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U38-F1",
+      "file": "src/agent/memory/EpisodicConsolidator.ts",
+      "line": 195,
+      "severity": "high",
+      "category": "correctness",
+      "title": "候选为空时 clearPrevious 仍整代清空上一代 bootstrap 记忆",
+      "evidence": "EpisodicConsolidator.ts:195-201 `if (!clearPrevious) { this.#semanticMemory.compact(); } const result = this.#semanticMemory.consolidate(allCandidates, { bootstrapSession, ...(clearPrevious ? { clearPreviousBootstrap: true } : {}) });` 对 allCandidates.length 不做任何检查；MemoryConsolidator.ts:102-106 `if (clearPreviousBootstrap) { const cleared = this.#store.clearBootstrapMemories(); this.#store.compact(); ...}` 无条件执行。第 165 行注释“失败保留上一代记忆”只防住了异常，没防住空提取。探针（node:sqlite 适配器，见 scratchpad/u38probe）：先 add 一条 source='bootstrap' 记忆，再用空 SessionStore 调 consolidate(s, {clearPrevious:true})，输出 `EMPTY {\"added\":0,\"updated\":0,\"merged\":0,\"skipped\":0} 0`，即旧记忆被清空。",
+      "failureScenario": "宿主 AiDimensionFinalizer 在每次非 rescan 的 bootstrap 完成后都调用 consolidateSemanticMemory（clearPrevious: true），不检查本轮产出。如果 AI provider 不可用，或所有维度的 findings 都低于 importance 4、短于 10 字、analysisText 也没有正则命中，allCandidates 就是 0。事务照常提交，上一次成功 bootstrap 积累的全部语义记忆被删光，宿主日志只显示 \"+0 ADD, ~0 UPDATE\"，没有任何告警。下一次 insightAnalyst 读取 PersistentMemory 时历史记忆为空。",
+      "suggestedFix": "在 EpisodicConsolidator.consolidate 中，当 clearPrevious 且 allCandidates.length === 0 时不传 clearPreviousBootstrap，并打印可定位的日志，例如 `[Consolidator] clearPrevious skipped: 0 candidates extracted, previous bootstrap generation retained`；返回值增加 `clearSkipped: true`（宿主 WorkflowSemanticMemoryConsolidationResult 有索引签名，可以兼容）。也可以在 MemoryConsolidator 层对“clearPreviousBootstrap 且候选为空”同样短路，作为双保险。这会改变宿主可见行为：空的一轮不再抹掉上一代。不改导出名，因此不是 public-api 变更。另外，只有少数维度成功时是否也应保留旧代，属于产品决定，应交给用户裁定，不在本修复范围内。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U38-F2",
+      "file": "src/agent/memory/MemoryConsolidator.ts",
+      "line": 318,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "矛盾检测只看“一方含否定词 + 共享 2 个词”，把不矛盾的发现互相覆盖并错配来源",
+      "evidence": "MemoryConsolidator.ts:326-345 `if (aNeg === bNeg) { return false; } ... return overlap >= MIN_TOPIC_OVERLAP_WORDS || overlap / minSize >= MIN_TOPIC_OVERLAP_RATIO;`；NEGATION_PATTERNS_EN 包含 avoid/stop/drop/removed 等常见动词。:289-292 命中后 `this.#store.update(existing.id, { content: content.substring(0, 500), importance: Math.max(...) })` 只改 content 和 importance，sourceDimension/sourceEvidence/tags/relatedEntities 仍是被覆盖那一行的。探针：同批候选 A=`Avoid direct database access from controllers`（importance 8，sourceDimension a）与 B=`Controllers use the service layer for database access`（importance 4，sourceDimension b），输出 `STATS1 {\"added\":1,...,\"replaced\":1} [[\"Controllers use the service layer for database access\",\"a\",\"[\\\"a\\\"]\",8]]`。",
+      "failureScenario": "生产路径上 clearPrevious 先清空旧 bootstrap 行，于是矛盾检测几乎只在同批候选之间触发。不同维度的两条一致发现（一条“避免 X 直接访问 Y”，一条“X 通过 Z 访问 Y”）因共享 ≥2 个主题词被判为矛盾。前一条 importance 8 的事实被静默改写为后一条 importance 4 的文本，并继承前者的 importance 8、sourceDimension、tags 与 evidence 文件名。结果是一条真实发现丢失，另一条记录的来源证据与内容不符，后续检索按错误维度、错误证据呈现。",
+      "suggestedFix": "1）收紧判定：同时要求 findSimilar 的相似度 ≥ SIMILARITY_MERGE（同一主张的正反说法），并要求去掉否定词后两句的主题词交集占较短句的大部分，而不是“≥2 个词”的 OR 条件。2）对同一 bootstrapSession、来自不同 sourceDimension 的候选，命中“矛盾”时改为 ADD 新行并记录诊断日志，不做覆盖。3）真正替换时同步更新 sourceDimension/sourceEvidence/tags/relatedEntities/bootstrapSession（MemoryUpdates 需要增加对应可选字段，属于导出 type 的扩展，不影响运行时绑定）。宿主可见行为：bootstrap 记忆条数会略增，replaced 会减少。不涉及 public-api 运行时绑定。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U38-F3",
+      "file": "src/agent/memory/MemoryConsolidator.ts",
+      "line": 122,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "去重和矛盾检测只看最近更新的 50 行，大批量固化时去重失效",
+      "evidence": "MemoryConsolidator.ts:122 `const similar = this.#store.findSimilar(content, candidate.type ?? null, 3);` 和 :277 `this.#store.findSimilar(content, null, 3)` 都依赖 MemoryStore.getCandidates（MemoryStore.ts:349-369 `ORDER BY updated_at DESC LIMIT 50`）。探针：先固化 `The project uses Zustand for global state management`，再固化 60 条随机无关候选加同一句，输出 `WINDOW {\"added\":61,...} 2`，即同一句被重复 ADD。",
+      "failureScenario": "一次 bootstrap 通常有十几个维度，每维 findings、Tier 反思、正则命中合计可达数百条候选，而且是在同一事务中顺序写入的。写过 50 条后，更早写入的候选和全部非 bootstrap 记忆都掉出比较窗口。后续维度中与之重复或矛盾的陈述因此直接 ADD，导致重复记忆进入 PersistentMemory，挤占 MAX_MEMORIES=500 的容量，并让 enforceCapacity 淘汰掉本应保留的记忆。去重效果还取决于维度迭代顺序。",
+      "suggestedFix": "在 MemoryStore.findSimilar/getCandidates 上增加窗口参数（或按 type 读取全部活跃行，最多 MAX_MEMORIES=500），由 MemoryConsolidator 用 ≥500 的窗口调用；MemoryRetriever.append 保持原值。若担心性能，可在一次 consolidate 内缓存已分词的行，每次写入后增量更新。改动集中在 MemoryStore（同模块），不改公开导出；宿主可见行为是重复记忆减少。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U38-F4",
+      "file": "src/agent/memory/MemoryConsolidator.ts",
+      "line": 22,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "CandidateMemory 未声明来源元数据；UPDATE/MERGE/替换路径丢弃 tags、relatedEntities、sourceDimension、sourceEvidence",
+      "evidence": "MemoryConsolidator.ts:22-27 `export interface CandidateMemory { type?: string; content: string; source?: string; importance?: number; }`；只有 :125/:160 的 `this.#store.add({ ...candidate, bootstrapSession })` 借展开把调用方多传的字段写入。:134-137 UPDATE 只写 importance/accessCount；:148-152 MERGE 只写 content/importance/relatedMemories；:289-292 替换只写 content/importance。EpisodicConsolidator.ts:47-56 的 CandidateMemoryEntry 明确依赖 sourceDimension/sourceEvidence/relatedEntities/tags。",
+      "failureScenario": "维度 B 的发现与维度 A 已写入的行相似度在 0.6 到 0.85 之间时，B 的文本被拼进 A 的行，但 B 的维度 tag、实体（类名、文件名）和 evidence 全部丢失。按维度或实体检索时，这条信息只能以 A 的身份出现。另外，下一个直接调用 PersistentMemory.consolidate 的消费者只看类型时，不知道这些字段在 ADD 路径会被写入、在其他路径会被丢弃，行为与类型不一致。",
+      "suggestedFix": "在 CandidateMemory 中显式声明 sourceDimension?/sourceEvidence?/relatedEntities?/tags?/ttlDays?（只扩展导出 type，不增删运行时绑定，签名清单 config/agent-public-api-signatures.json 只登记运行时绑定）。MERGE 和 UPDATE 时对 tags、relatedEntities 取并集（各自截断到上限），sourceEvidence 在为空时补上。这需要 MemoryStore.update 支持对应字段，MemoryUpdates 已有 relatedEntities/tags。宿主可见行为：合并后的记忆带上完整的维度和实体信息。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U38-F5",
+      "file": "src/agent/memory/MemoryConsolidator.ts",
+      "line": 146,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "MERGE 截断到 500 字时把新候选整段丢弃，却仍计为 merged",
+      "evidence": "MemoryConsolidator.ts:146 `const mergedContent = `${topMatch.content}; ${content}`.substring(0, 500);`，紧接着 :153 `stats.merged++;` 并在 :155 记录 MERGE 日志。MemoryStore.update 也会再截断到 500。探针：已有约 495 字的记忆，再固化一条相似度落在 MERGE 区间的新候选（含 zeta），输出 `MERGE {\"merged\":1,...} 500 false`，即新内容不在结果中，统计却报合并成功。",
+      "failureScenario": "高频主题（例如同一模块被多个维度反复描述）的记忆经几次 MERGE 后接近 500 字，此后每条新的相关发现都被静默丢弃，只留下一个虚假的 merged 计数和 MERGE 日志。宿主与 EpisodicConsolidator 的统计会误报信息已被吸收。",
+      "suggestedFix": "合并前计算 `topMatch.content.length + 2 + content.length`。超过 500 时改为 ADD 新行（或在候选更重要时以候选内容替换），并打一条带两段长度的 MERGE→ADD 降级日志；不要再计入 merged。不改公开面；宿主可见变化是统计更真实、记忆条数略增。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U38-F6",
+      "file": "src/agent/memory/MemoryConsolidator.ts",
+      "line": 189,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "migrateFromLegacy 无任何调用方，wz 参数从未传入，而且 wz 路径与 projectRoot 路径不一致",
+      "evidence": "rg 显示 migrateFromLegacy 只出现在 MemoryConsolidator.ts:189 与 PersistentMemory.ts:196-197（`return this.#consolidator.migrateFromLegacy(projectRoot);`，不传 wz）。../Alembic/lib、../Alembic/bin、test/ 均无引用。:193 读取 `path.join(projectRoot, '.asd', 'memory.jsonl')`，:233 却改名 `wz.data('.asd/memory.jsonl')`，后者基于 dataRoot，与 projectRoot 不一定相同。",
+      "failureScenario": "目前没有调用方，所以没有运行时影响。下一个调用方如果传入 wz 且 dataRoot≠projectRoot，会读取一个文件、改名另一个路径；改名失败又被吞掉，于是每次调用都重复迁移同一文件（见 U38-F7）。这段代码还让 MemoryConsolidator 承担了文件系统 IO，不属于固化策略的职责。",
+      "suggestedFix": "取决于待用户决定的事项②（公开面收窄）：PersistentMemory.migrateFromLegacy 是公开类 PersistentMemory 的方法，MemoryConsolidator 经 ./memory 公开。若决定收窄，应删除两处 migrateFromLegacy 以及 fs/path/WriteZone 依赖（删除前保留扫描证据：src/宿主/测试零引用），这会改变公开类的方法面。若决定保留，应改为只接收宿主注入的读取/改名端口，并统一路径来源。在用户决定前不擅自删除。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U38-F7",
+      "file": "src/agent/memory/MemoryConsolidator.ts",
+      "line": 208,
+      "severity": "low",
+      "category": "repo-rule",
+      "title": "legacy 迁移静默吞掉坏行与改名失败，未校验外部 JSON，并用 (err as Error) 断言",
+      "evidence": "MemoryConsolidator.ts:208-212 `try { return JSON.parse(line); } catch { return null; }`；:217 `content: (m.content || '').trim()`（m 为未校验的 any）；:236-238 `} catch { /* rename failure non-critical */ }`；:248-249 `this.#log(`Legacy migration failed: ${(err as Error).message}`); return { ..., error: (err as Error).message };`。上一轮台账已把坏行和改名失败的上报列为后续观察。",
+      "failureScenario": "1）某行 content 为对象或数字时 .trim() 抛 TypeError，整次迁移返回 error，前面所有合法行都不迁移。2）改名失败（权限、只读卷）没有任何日志，文件留在原处，每次调用都重新 consolidate 一遍（UPDATE 会反复累加 access_count）。3）坏 JSON 行既不计入 skipped，也不打印日志，返回的 skipped 与实际丢弃的行数不符。这些都违反仓库规则：跳过和降级必须有日志，外部输入必须先校验，catch 必须使用类型守卫。",
+      "suggestedFix": "若在 U38-F6 的决定中保留迁移：逐行校验 `typeof m === 'object' && typeof m.content === 'string'`，不合法行计入 skipped 并打印 debug 日志；改名失败用 `catch (err: unknown)` 打 warn 日志并在返回值中带 `renameFailed: true`；用 `err instanceof Error ? err.message : String(err)` 替代断言。不改公开面。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U38-F8",
+      "file": "src/agent/memory/EpisodicConsolidator.ts",
+      "line": 39,
+      "severity": "low",
+      "category": "observability",
+      "title": "replaced（覆盖已有记忆的次数）不出现在汇总日志与 EpisodicConsolidator 的返回类型中",
+      "evidence": "EpisodicConsolidator.ts:39-44 本地 `interface ConsolidateResult { added; updated; merged; skipped; }` 没有 replaced；:204-208 的完成日志只打印 ADD/UPDATE/MERGE/SKIP。MemoryConsolidator.ts:169-175 先打印 `Consolidation: +... =${stats.skipped} SKIP`，之后才执行 `stats.replaced = replaced`。宿主 CompletionSteps.ts 也只记录 ADD/UPDATE。",
+      "failureScenario": "U38-F2 中矛盾替换造成的覆盖是破坏性写入，但汇总层面看不到。排查“某条发现为什么消失”时，只能翻逐条的 `Conflict replacement staged` 日志，看不出这一轮总共覆盖了多少条。",
+      "suggestedFix": "在 MemoryConsolidator 的汇总日志中加入 `↺${replaced} REPLACE`；EpisodicConsolidator 的本地 ConsolidateResult 增加 `replaced?: number`，完成日志也打印出来。只扩展返回对象字段，宿主类型有索引签名可兼容，不改导出名。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U38-F9",
+      "file": "src/agent/memory/MemoryConsolidator.ts",
+      "line": 115,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "无 type 候选在矛盾、相似匹配和写入三处使用不同的缺省类型",
+      "evidence": "MemoryConsolidator.ts:282 矛盾检测用 `existing.type === (candidate.type || 'fact')`；:122 相似检索用 `candidate.type ?? null`，即跨所有类型；:125 ADD 由 MemoryStore.add 缺省为 'fact'。另外 '' 和 undefined 在 :282 与 :122 的处理也不同（|| 与 ??）。",
+      "failureScenario": "公开的 PersistentMemory.consolidate 调用方传入无 type 候选时，矛盾检测只把它当 fact 比较，UPDATE/MERGE 却可能把它合并进一条 'preference' 或 'insight' 行，改写其他类型记忆的内容；若走 ADD 则落为 'fact'。当前两个生产调用方（EpisodicConsolidator、legacy 迁移）都显式传 type，所以未触发；下一个调用方会踩到。",
+      "suggestedFix": "在 consolidate 循环开头统一归一化 `const type = candidate.type || 'fact'`，三处共用；或者要求 type 必填（CandidateMemory.type 改为必填，属于导出 type 的收紧，需要确认外部调用方）。推荐前者，不改公开面。",
+      "confidence": "medium",
+      "scope": "local"
+    },
+    {
+      "id": "U38-F10",
+      "file": "src/agent/memory/EpisodicConsolidator.ts",
+      "line": 253,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "不可达的字符串 finding 分支、未用接口成员、恒真开关与单元素批量 API",
+      "evidence": "EpisodicConsolidator.ts:253/265/267/326 `typeof f === 'string' ? f : ...`：FindingLike 是对象类型，且 SessionStore.storeDimensionReport 与 SessionStoreSchema 已把 findings 规范成 `{finding, evidence, importance:number}`。:30 PersistentMemoryLike 要求 `clearBootstrapMemories(): number`，全文件未调用。MemoryConsolidator.ts:58 `const VERBOSE_CONSOLIDATION = true;` 恒真。:261 `#preResolveConflicts(candidates: CandidateMemory[])` 只在 :115 以 `[candidate]` 调用，内部的空数组和短内容分支与外层 :108-112 重复。",
+      "failureScenario": "没有运行时错误，但会误导维护者：既以为 findings 可能是字符串，又以为 EpisodicConsolidator 自己负责清理。宿主若写 fake PersistentMemory，还被迫实现一个用不到的方法。",
+      "suggestedFix": "删除字符串分支（importance 直接用 f.importance）；从 PersistentMemoryLike 移除 clearBootstrapMemories（只是结构类型放宽，不影响公开绑定）；删除 VERBOSE_CONSOLIDATION 及其判断；把 #preResolveConflicts 改为单候选签名 `#resolveConflict(candidate, content): boolean`。不改公开面和宿主可见行为。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U38-F11",
+      "file": "src/agent/memory/EpisodicConsolidator.ts",
+      "line": 286,
+      "severity": "low",
+      "category": "performance",
+      "title": "为读取 tierReflections 而深拷贝整个 SessionStore 快照",
+      "evidence": "EpisodicConsolidator.ts:286 `const json = sessionStore.toJSON();`；SessionStore.ts:827-835 的 toJSON 对 dimensionReports、crossReferences、tierReflections、submittedCandidates、projectContext、evidenceStore 整体做 structuredClone。SessionStore.ts:418-420 已有专门的 `getTierReflections()`（注释写明是“F17: EpisodicConsolidator 需要”），但仓内没有调用方。",
+      "failureScenario": "大项目的 evidenceStore 和 submittedCandidates 可能很大，完成阶段多做一次完整深拷贝，只为读取一个小数组，徒增内存峰值与耗时。getTierReflections 也因此成为无人调用的方法。",
+      "suggestedFix": "SessionStoreLike 改为可选 `getTierReflections?(): TierReflectionLike[]`：有就优先调用，没有再回退到 toJSON().tierReflections，并在回退时打 debug 日志。宿主 CompletionSteps.ts 的 isCompletionSessionStore 和 CompletionSessionStoreLike 只鸭子类型检查 toJSON，所以必须保留回退。若要彻底改为 getTierReflections，需要改宿主（cross-repo），且依赖待用户决定的事项③（单宿主假设）。",
+      "confidence": "medium",
+      "scope": "cross-repo"
+    },
+    {
+      "id": "U38-F12",
+      "file": "src/agent/memory/EpisodicConsolidator.ts",
+      "line": 350,
+      "severity": "low",
+      "category": "doc-drift",
+      "title": "注释与代码不符：长度上限写 ≤100 实为 120，步骤编号缺第 1 步，@returns 残缺",
+      "evidence": "EpisodicConsolidator.ts:350 注释写“仅提取高置信度的简短陈述 (≤100 字)”，代码 :373/:401 为 `fullMatch.length > 120`。:166-175 的步骤编号从“2.”开始（原第 1 步“清理”已移入事务，编号未更新）。:154 `@returns }`；MemoryConsolidator.ts:91、:187、:259 同样是残缺的 `@returns }` / `@returns >}`。",
+      "failureScenario": "维护者按注释调整阈值，或误以为仍有独立的清理步骤。",
+      "suggestedFix": "把注释改为 ≤120；重排步骤编号，并注明清理在 MemoryConsolidator 事务内完成；修复或删除残缺的 @returns。纯注释改动，不影响行为。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U38-F13",
+      "file": "src/agent/memory/MemoryConsolidator.ts",
+      "line": 144,
+      "severity": "medium",
+      "category": "test-gap",
+      "title": "MERGE/UPDATE、矛盾误报、50 行窗口、空候选清理、文本与反思提取、legacy 迁移均无测试",
+      "evidence": "test/memory-context.test.ts 中涉及两文件的用例只有：:189 矛盾替换回滚、:1229 同句否定的批内矛盾、:1153 logger 失败、:1129 插入失败回滚、:1404-1495 原子替换/回滚/提取失败/observer。rg 未找到任何 migrateFromLegacy、MERGE、clearPrevious:false、tierReflections 或 analysisText 正则提取的断言。另外本机 better-sqlite3 ABI 与 Node 24 不匹配，该文件 28 条用例在本环境无法运行。",
+      "failureScenario": "U38-F1 到 F5 的缺陷都没有被现有测试捕获；以后改 FACT_PATTERNS/INSIGHT_PATTERNS 或相似度阈值时也没有任何回归保护。",
+      "suggestedFix": "在 test/memory-context.test.ts 中补充：空 SessionStore + clearPrevious 保留旧代（随 F1）；两条一致但含 avoid 的发现不应互相覆盖（随 F2）；超过 50 条候选后的重复检测（随 F3）；MERGE 后 tags/relatedEntities 合并（随 F4）；接近 500 字时 MERGE 降级（随 F5）；Tier 反思和 analysisText 正则提取的数量、类型与 importance；clearPrevious=false 时 compact 在事务外执行。只改测试，不影响公开面。",
+      "confidence": "high",
+      "scope": "module"
+    }
+  ],
+  "crossFileNotes": [
+    "职责重叠：相似度阈值 SIMILARITY_UPDATE=0.85 在 MemoryConsolidator.consolidate 与 MemoryRetriever.append 中各自实现了一套“近重复 → 更新”逻辑。append 用 touchAccess 并只在 importance 更高时更新，consolidate 则把 access_count+1 写成 accessCount 且不刷新 last_accessed_at，两条写入路径对同一 semantic_memories 行的语义不一致。建议把“近重复处理”收敛到 MemoryStore 或 MemoryConsolidator 的单一方法。",
+    "MemoryStore.getCandidates 写死 LIMIT 50（U38-F3），同时影响 MemoryConsolidator（批量固化）和 MemoryRetriever.append（单条去重），修复应落在 MemoryStore（同 L6 单元的其他审阅单元），并由两方传入各自的窗口。",
+    "clearPrevious 的“代际替换”语义横跨三层：宿主 CompletionSteps.ts 固定 clearPrevious: true，EpisodicConsolidator 透传，MemoryConsolidator 执行。三层都没有“本轮产出是否足以替换上一代”的判断（U38-F1）。只有部分维度成功时是否允许替换，需要用户/产品决定，并应在宿主（../Alembic）与 Agent 之间统一。",
+    "当前生产环境中 source='user' 的语义记忆没有写入方：MemoryCoordinator.extractFromConversation 在 src 与宿主中都无调用，52f1fc3 删除了对话记忆钩子。因此矛盾替换和 MERGE 覆盖用户记忆、并把 bootstrap 内容以 source='user' 身份永久保留（清理时不会被删）的风险目前不可达。一旦重新接线用户记忆写入，U38-F2 的影响会升级：bootstrap 正则命中（importance 4）可改写用户决策并“洗白”为 user 来源。届时应禁止 bootstrap 候选替换或合并非 bootstrap 来源的行。",
+    "EpisodicConsolidator 通过 @alembic/agent/domain 公开，而 PersistentMemory/MemoryConsolidator 通过 @alembic/agent/memory 公开。宿主 CompletionSteps.ts 需要同时动态导入两个子路径，并用 `semanticMemory as InstanceType<typeof PersistentMemory>` 断言拼接。这与待用户决定的事项②（公开面收窄，宿主约用 56 个绑定）相关，可考虑由 memory 子路径直接提供“从 SessionStore 固化”的单一入口。",
+    "suggestionsForNextTier（面向下一 Tier 分析的过程性指令）被作为 importance 5 的长期 insight 写入项目语义记忆。是否应持久化属于需求语义问题，不是代码缺陷，这里只记录观察，未列为发现。",
+    "探针方法：本机 better-sqlite3 无法加载，改用 node:sqlite DatabaseSync 加 SAVEPOINT 事务适配器驱动真实的 MemoryStore/MemoryConsolidator/EpisodicConsolidator/SessionStore 源码（scratchpad/u38probe/u38.probe.ts，经独立 vitest config 运行）。未修改 src/test/config。"
+  ]
+}

@@ -1,0 +1,100 @@
+{
+  "kind": "independent R08 service/builder cross review",
+  "status": "passed",
+  "reviewedFiles": [
+    {
+      "path": "src/agent/service/AgentRuntimeBuilder.ts",
+      "sha256AtReport": "44c071d341215dc67b8ea6253a51748074eb96539303df8e8daa818031abfd15"
+    },
+    {
+      "path": "src/agent/service/AgentService.ts",
+      "sha256AtReport": "936b5359d37c129f05ddcd32a94d0706369a20b4e888442cb2b9073a7574362b"
+    },
+    {
+      "path": "src/agent/runtime/AgentExecutionTimeoutError.ts",
+      "sha256AtReport": "a7bb350261f875f92e4f0b53cb32d260cc51b0547b218f967d878748b245f5cb"
+    },
+    {
+      "path": "src/agent/runtime/AgentRuntime.ts",
+      "sha256AtReport": "83fc2ee81183579af6384b410cc0a7387c7488122f8c8dfc0226bba94f3494ef"
+    },
+    {
+      "path": "src/agent/profiles/AgentProfileCompiler.ts",
+      "sha256AtReport": "01471b23fb36e43d1829c866c4ac853a939e112da25bc2f474c85ad69572498c"
+    }
+  ],
+  "validation": [
+    {
+      "config": "tmp/agent-service-review-2026-09-26/service-probe.config.ts",
+      "log": "tmp/agent-service-review-2026-09-26/service-cross-original.log",
+      "result": "All8 original regressions/controls passed"
+    },
+    {
+      "config": "tmp/agent-service-review-2026-09-26/service-cross-probe.config.ts",
+      "log": "tmp/agent-service-review-2026-09-26/service-cross-initial.log",
+      "result": "3 RED /1 PASS"
+    },
+    {
+      "config": "tmp/agent-service-review-2026-09-26/service-cross-probe.config.ts",
+      "log": "tmp/agent-service-review-2026-09-26/service-cross-final.log",
+      "result": "All4 cross probes passed:signal/timeout/shared-error isolation/untrusted-partial control"
+    },
+    {
+      "config": "tmp/agent-service-review-2026-09-26/service-probe.config.ts",
+      "log": "tmp/agent-service-review-2026-09-26/service-cross-original-final.log",
+      "result": "All8 original regressions/controls passed after final associated fixes"
+    }
+  ],
+  "findings": [
+    {
+      "id": "SVC-CROSS-01",
+      "severity": "P2",
+      "file": "src/agent/service/AgentService.ts",
+      "location": "standalone shouldAbort await",
+      "title": "New cancellation preflight can wait indefinitely despite signal or timeout",
+      "observed": "Host shouldAbort returns a pending promise. Aborting input signal or advancing explicit10ms timeout does not settle service.run; fixture resolves the callback only during cleanup.",
+      "probes": [
+        "cancellation resolves a pending async shouldAbort check without waiting for its host promise",
+        "the explicit execution timeout also bounds an async shouldAbort preflight"
+      ],
+      "repair": "Use existing runOperation for the awaited host check with abortSignal and explicit timeout; no polling or uncancelled second execute path.",
+      "status": "resolved",
+      "verification": "Same controlled cross probe now passes in service-cross-final.log. Re-read confirms runOperation cancellation/explicit timeout boundary and owner-scoped weak error snapshots."
+    },
+    {
+      "id": "SVC-CROSS-02",
+      "severity": "P2",
+      "file": "src/agent/runtime/AgentExecutionTimeoutError.ts",
+      "location": "runtimeFailureSnapshots keyed only by Error",
+      "title": "Shared Error objects overwrite the originating Runtime partial facts",
+      "observed": "Two real Runtime+SingleStrategy runs each complete their own meta tool receipt, then both validateAfter hooks throw the same Error object. Service result for ownerA receives ownerB/c-B evidence.",
+      "probe": "two real runtimes throwing the same Error keep their own confirmed receipts",
+      "repair": "Bind snapshot to both the actual Runtime owner and Error; preserve original SDK/Error identity. Root-proposed WeakMap<Error,WeakMap<Runtime,AgentResult>> matches Main Builder behavior and avoids strong retention of all runtimes.",
+      "status": "resolved",
+      "verification": "Same controlled cross probe now passes in service-cross-final.log. Re-read confirms runOperation cancellation/explicit timeout boundary and owner-scoped weak error snapshots."
+    }
+  ],
+  "passedControls": [
+    "Untrusted ordinary Error.partialResult never fabricates confirmed tools/tokens.",
+    "Original completion logger failure no longer rewrites actual execution result.",
+    "Original metadata context, raw/compiled preset parameters, raw declarative policies and standalone true check cases pass.",
+    "Ordinary post-policy Runtime failure now returns its own known partial tool/usage facts in sequential run.",
+    "SystemRunContextFactory still isolates separate runs while retaining intended shared mutable resources inside one context."
+  ],
+  "reviewNotes": [
+    "Builder raw profile normalization now delegates to canonical Compiler; duplicate ad hoc policy/action-space normalization is removed.",
+    "presetBudgetParams limits legacy budget projection to the seven existing preset factory keys; business params cannot replace capability/strategy through this path.",
+    "Service promptContextFor preserves explicit promptContext precedence and legacy metadata fields.",
+    "Main AgentRuntimeBuilder returns the actual AgentRuntime instance, so owner-scoped error snapshots match the current real consumer chain.",
+    "No new timer framework or error cloning is needed. Existing runOperation plus owner binding are the bounded repair seams."
+  ],
+  "reviewerChanges": "Ignored probes/config/report only; no src/test, neighboring files, state/ledger, build/fullcheck or real API calls.",
+  "unresolvedActionableFindings": [],
+  "finalConclusion": "All12distinct scoped probes pass; no remaining actionable P1/P2 found in the assigned Service/Builder repair chain. Runtime error identity is retained and partial facts are owner-bound for actual Main Builder instances. Positive finite explicit timeout and abortSignal bound standalone preflight; ongoing execution remains owned by Runtime.",
+  "finalBoundaries": [
+    "No new polling cancellation protocol; a host callback may finish late, but its late value cannot start runtime after the preflight boundary stopped.",
+    "Preflight host Error remains the original Error; non-Error throws are normalized to Error.",
+    "SystemRunContext memory/window/trace ports retain intended shared identity inside a run and separate run resources stay isolated.",
+    "No builds/fullcheck or product changes were performed by this reviewer; root owns final repository-wide verification."
+  ]
+}

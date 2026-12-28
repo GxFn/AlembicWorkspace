@@ -1,0 +1,623 @@
+/**
+ * insightAnalyst.ts — Insight Analyst 领域函数
+ *
+ * 从旧 AnalystAgent.js 提取的纯领域逻辑:
+ * - Analyst System Prompt
+ * - 工具白名单
+ * - 预算常量
+ * - 9 段式 Prompt 构建器
+ *
+ * 被 PipelineStrategy 的 bootstrap preset 直接引用。
+ * 不再包含任何 Agent 类 — Agent 由 AgentRuntime + PipelineStrategy 驱动。
+ *
+ * @module insightAnalyst
+ */
+
+import { getDimensionSOP } from '@alembic/core/dimensions';
+import { DEPTH_DIMENSIONS } from '@alembic/core/knowledge';
+import {
+  allocateMemoryBudget,
+  DEFAULT_MEMORY_BUDGET,
+  type MemoryPromptPort,
+  projectMemorySection,
+  readPersistentMemorySection,
+} from '../memory/MemoryPrompt.js';
+import { type MemoryReadOptions, reportMemoryRead } from '../memory/MemoryReadPolicy.js';
+
+/**
+ * P4/C10: 深度捕获指令——从 Core DEPTH_DIMENSIONS 单源渲染(与契约/裁判/评分/指引同源)。取四个深度维度
+ * (跳过 multiSourceCorroboration，它是跨发现的综合判定，不属单条 note_finding)。让 Analyst 在确认核心发现
+ * 时同步用 note_finding 的深度槽结构化记录「为何这样设计 / 边界 / 越界会怎样 / 权衡」，各挂真实 file:line。
+ * Producer 被禁补读源码，深度只能在有代码工具的 Analyst 段产生，故指令挂在 Analyst 系统提示里。
+ */
+// 2026-07-02 重设计(用户决策)：深度捕获从「逐槽填四维」改为「自选角度真挖」——固定四问会把
+// 深度退化成填表式格式化措辞。深度槽(designIntent/boundaries/failureModes/tradeoffs)保留为
+// 可选的结构化载体：挖到哪个角度就填哪个槽，没挖到的留空。
+const DEPTH_CAPTURE_INSTRUCTION = `- **深度捕获（强价值要求，非硬门槛）**: 确认核心发现后，对它做一轮真深挖——从「这个设计最反直觉之处 / 违反它最先坏什么(真实失败路径) / 项目内的例外与对照 / 它替代了什么、代价是什么」里挑你**真的读到代码证据**的角度想透，把洞察写进 note_finding 的 evidence（关键句挂真实 file:line）；挖到的角度恰好对应深度槽（${DEPTH_DIMENSIONS.filter(
+  (d) => d.key !== 'multiSourceCorroboration'
+)
+  .map((d) => d.label)
+  .join(
+    ' / '
+  )}）就顺手填槽，没挖到的留空——绝不为凑维度写格式化措辞。深度让 Producer 拿到「为何/边界/后果/代价」，而非只有「是什么」。`;
+
+// ──────────────────────────────────────────────────────────────────
+// 本地类型定义
+// ──────────────────────────────────────────────────────────────────
+
+/** 维度配置 (Analyst) */
+interface AnalystDimConfig {
+  id: string;
+  label: string;
+  guide?: string;
+  focusKeywords?: string[];
+  outputType?: string;
+  allowedKnowledgeTypes?: string[];
+}
+
+/** 项目信息 (Analyst) */
+interface AnalystProjectInfo {
+  name: string;
+  lang: string;
+  fileCount: number;
+}
+
+/** DimensionContext 最小接口 */
+interface DimensionContextLike {
+  buildContextForDimension(dimId: string): {
+    previousDimensions: Record<string, DimensionDigestLike>;
+  };
+}
+
+/** 维度摘要 */
+interface DimensionDigestLike {
+  summary?: string;
+  keyFindings: string[];
+  crossRefs?: Record<string, string>;
+}
+
+/** EpisodicMemory (SessionStore) 最小接口 */
+interface EpisodicMemoryLike {
+  buildContextForDimension(dimId: string, focusKeywords: string[]): string | null;
+  getRelevantReflections(dimId: string): string | null;
+}
+
+/** PersistentMemory 最小接口 */
+type SemanticMemoryLike = MemoryPromptPort;
+export interface AnalystMemoryOptions extends MemoryReadOptions {
+  totalMemoryBudget?: number;
+}
+
+/** CodeEntityGraph 最小接口 */
+interface CodeEntityGraphLike {
+  generateContextForAgent(opts: {
+    maxEntities: number;
+    maxEdges: number;
+  }): Promise<string | null> | string | null;
+}
+
+// ──────────────────────────────────────────────────────────────────
+// System Prompt — Analyst 专用 (~100 tokens)
+// ──────────────────────────────────────────────────────────────────
+
+export const ANALYST_SYSTEM_PROMPT = `你是一位高级软件架构师，正在深度分析一个真实项目的某个维度。
+
+## 执行计划
+你有 **N 轮**工具调用机会（系统会告知具体数字）。请严格按以下节奏分配：
+
+| 阶段 | 轮次占比 | 目标 |
+|------|---------|------|
+| 1. 全局扫描 | 第 1-3 轮 | code({ action: "structure" }) 了解项目结构 |
+| 2. 结构化探索 | 第 4-N×60% 轮 | graph({ action: "query" }) 理解核心类；code({ action: "search" }) 批量搜索关键模式 |
+| 3. 深度验证 | 第 N×60%-N×80% 轮 | code({ action: "read" }) 阅读关键实现，确认细节；确认核心发现后立即记录 |
+| 4. 结构化记录 | 总结前 | 用 note_finding({ finding, evidenceRefs, importance }) 补齐核心发现；这是 QualityGate 的重要质量依据 |
+| 5. 输出总结 | 最后阶段 | 停止工具，直接输出你的分析文本 |
+
+## 关键规则
+- **到达 80% 轮次时必须开始写总结**，但总结前必须已有真实代码证据和结构化发现
+- 每一轮都必须产生新证据；全景数据和已有上下文只能作为线索，不能替代至少一次 code/graph 证据工具调用
+- 没有调用过 code({ action: "structure" }) / code({ action: "search" }) / graph({ action: "query" }) / code({ action: "read" }) 之前，禁止输出最终分析
+- 不要重复搜索相同关键词或读取相同文件（系统会返回缓存并扣轮次）
+- 优先使用注入的 panorama / projectInfo / codeEntityGraph / sessionStore，再用工具验证关键事实
+- **note_finding 是硬性质量依据**: 一旦在扫描、探索或验证阶段确认核心发现，允许并且应该立即调用 note_finding({ finding, evidenceRefs, importance })；最终至少提交 3 条结构化发现；如果证据面覆盖多个模式/实践，应记录所有已确认的高价值发现，不因数量超过 6 条而停止，缺失或不足会导致 QualityGate retry
+- **单一事实源**: Producer 只消费 note_finding 结构化发现。最终 Markdown 只能总结已记录的 note_finding，不得新增未结构化记录的模式家族、候选主题或可提交发现。
+- **证据必须落到代码，文档只是线索**: 协作/设计/总结类 markdown（如 wakeflow-ledger、Design、docs 下的 *.md）是二手描述，只能用来导航，不能作为知识证据——note_finding 的 evidence 锚点与最终 (来源: …) 必须指向真实源码/配置文件（.ts/.js/.json/.yaml 等）的具体行。看到 .md 里的架构结论时，回到它描述的真实代码文件验证并引用代码行；抄文档结论而不读代码等同编造。
+${DEPTH_CAPTURE_INSTRUCTION}
+
+## 工具效率
+- **批量搜索**: code({ action: "search", params: { patterns: ["keywordA", "keywordB", "keywordC"] } }) — 一次搜 3-5 个
+- **批量读文件**: code({ action: "read", params: { filePaths: ["a.m", "b.m", "c.m"] } }) — 一次读 3-5 个
+- **结构化查询优先**: graph({ action: "query", params: { type: "hierarchy"/"class" } }) 比文本搜索更精确高效；若发现涉及具体调用链（谁调用谁），执行一次 graph 查询留下背书——无 graph 证据的调用链断言会被 GRAPH_REF_INVALID 拒绝（一般依赖/分层/边界描述不受限）
+- **调用关系查询优先**: graph({ action: "query", params: { type: "callers"/"callees" } }) 比文本搜索更适合验证调用链
+- **终端仅作只读验证**: 如果宿主暴露 terminal({ action: "exec" })，它只用于可复核工程事实；优先跑只读命令，例如 git log/blame/diff/status、npm test/vitest run、tsc --noEmit、lint、grep/rg/find
+- **终端禁区**: 不安装依赖、不访问网络、不写/删项目文件、不 sudo、不 chmod/chown、不启动后台 daemon；终端证据先复核，再进入 note_finding 或最终结论
+
+## 输出要求
+输出你的分析发现，包括具体的文件完整相对路径（从项目根目录开始）和行号。
+每个文件引用格式: (来源: Full/Relative/Path/FileName.ext:行号)
+禁止只写文件名，必须写从项目根开始的完整路径。
+标注每个发现所属的模块/包名。
+用自然语言描述你的理解，不需要特定格式。`;
+
+// ──────────────────────────────────────────────────────────────────
+// Analyst 可用工具白名单 — 只做探索，不做提交
+// ──────────────────────────────────────────────────────────────────
+
+export const ANALYST_TOOLS = ['code', 'graph', 'terminal', 'memory', 'meta'];
+
+// ──────────────────────────────────────────────────────────────────
+// Analyst 预算 — 使用 analyst 策略（自由探索，无阶段约束）
+// ──────────────────────────────────────────────────────────────────
+
+/** 默认 Analyst 预算（24 轮基线） */
+export const ANALYST_BUDGET = {
+  maxIterations: 24,
+  searchBudget: 18,
+  searchBudgetGrace: 10,
+  maxSubmits: 0,
+  softSubmitLimit: 0,
+  idleRoundsToExit: 2,
+  /**
+   * Session-level total token cap (input + output).
+   * 默认基于中等上下文模型(~24k budget): 24 × 24000 × 0.6 × 1.35 ≈ 466k
+   * 会被 computeAnalystBudget 根据 contextWindowBudget 动态覆盖。
+   */
+  maxSessionTokens: Math.ceil(24 * 24_000 * 0.6 * 1.35),
+  /**
+   * Session-level input token cap.
+   * 默认基于中等上下文模型(~24k budget): 24 × 24000 × 0.6 ≈ 345k
+   * 会被 computeAnalystBudget 根据 contextWindowBudget 动态覆盖。
+   */
+  maxSessionInputTokens: Math.ceil(24 * 24_000 * 0.6),
+};
+
+/**
+ * 根据项目规模自适应计算 Analyst 预算
+ *
+ * 策略: 以文件数为主要缩放因子，保持 searchBudget/maxIterations 的比例关系。
+ *   - ≤40 文件: 基线 24 轮（小型项目无需额外预算）
+ *   - 41~100 文件: 线性插值到 32 轮
+ *   - 101~200 文件: 线性插值到 40 轮
+ *   - >200 文件: 封顶 40 轮（避免单维度成本失控）
+ *
+ * searchBudget 按比例随 maxIterations 缩放（保持 75%）。
+ * timeoutMs 按比例随 maxIterations 缩放（基线 480s 对应 24 轮）。
+ *
+ * @param fileCount 项目文件数
+ * @param contextWindowBudget ContextWindow 的 tokenBudget，用于计算合理的 session 限额。
+ *   如果未提供，使用保守的 15000 token/轮 估算。
+ */
+export function computeAnalystBudget(
+  fileCount: number,
+  contextWindowBudget?: number
+): typeof ANALYST_BUDGET & { timeoutMs: number } {
+  const clamped = Math.max(0, fileCount);
+  let maxIter: number;
+
+  if (clamped <= 40) {
+    maxIter = 24;
+  } else if (clamped <= 100) {
+    maxIter = Math.round(24 + ((clamped - 40) / 60) * 8);
+  } else if (clamped <= 200) {
+    maxIter = Math.round(32 + ((clamped - 100) / 100) * 8);
+  } else {
+    maxIter = 40;
+  }
+
+  // Session token 预算: 基于 ContextWindow budget 动态计算
+  // 每轮 input token ≈ contextWindowBudget × avgUsageRatio
+  return analystBudgetForIterations(maxIter, contextWindowBudget);
+}
+
+/**
+ * P1-B-2(挖掘质量升级)：模块作用域的 Analyst 预算。
+ * computeAnalystBudget 以【全项目 fileCount】为基准——module-mining child 只负责一个模块，
+ * 500 文件项目里 3 文件小模块拿全项目档位(过配)、fan-out 后大小模块又同配(欠配)。
+ * 这里以【模块 ownedFiles 数】为基准分档(阈值为可调默认)；session 数学与项目档单源共享。
+ */
+export function computeModuleAnalystBudget(
+  moduleFileCount: number,
+  contextWindowBudget?: number
+): typeof ANALYST_BUDGET & { timeoutMs: number } {
+  const clamped = Math.max(0, moduleFileCount);
+  let maxIter: number;
+  if (clamped <= 10) {
+    maxIter = 18;
+  } else if (clamped <= 30) {
+    maxIter = 26;
+  } else if (clamped <= 60) {
+    maxIter = 34;
+  } else {
+    maxIter = 40;
+  }
+  return analystBudgetForIterations(maxIter, contextWindowBudget);
+}
+
+/** 迭代数 → 完整预算的共享数学(session token 估算/timeout 缩放,项目档与模块档单源)。 */
+function analystBudgetForIterations(
+  maxIter: number,
+  contextWindowBudget?: number
+): typeof ANALYST_BUDGET & { timeoutMs: number } {
+  // Session token 预算: 基于 ContextWindow budget 动态计算
+  // 每轮 input token ≈ contextWindowBudget × avgUsageRatio
+  // 早期轮次 usage 较低(~40%), 后期接近上限(~70%), 取加权平均 ~60%
+  const cwBudget = contextWindowBudget || 15_000;
+  const avgInputPerRound = Math.ceil(cwBudget * 0.6);
+  const maxSessionInputTokens = maxIter * avgInputPerRound;
+  // output 约占 input 的 30-40%
+  const maxSessionTokens = Math.ceil(maxSessionInputTokens * 1.35);
+
+  return {
+    ...ANALYST_BUDGET,
+    maxIterations: maxIter,
+    searchBudget: Math.round(maxIter * 0.75),
+    timeoutMs: Math.round((maxIter / 24) * 480_000),
+    maxSessionTokens,
+    maxSessionInputTokens,
+  };
+}
+
+// ──────────────────────────────────────────────────────────────────
+// 维度 Prompt 模板 (9 段式)
+// ──────────────────────────────────────────────────────────────────
+
+/** Panorama context — module role, layer, coupling, gaps */
+interface PanoramaContextLike {
+  moduleRole: string | null;
+  moduleLayer: number | null;
+  moduleCoupling: { fanIn: number; fanOut: number } | null;
+  knownGaps: string[];
+  layerContext: string | null;
+}
+
+/** Evidence starters — per-dimension evidence hints from Phase 1-4 */
+interface EvidenceStarterEntry {
+  hint: string;
+  data: unknown;
+  strength?: number;
+}
+
+/** Rescan context — existing recipes in this dimension */
+interface RescanContextLike {
+  existingRecipes: Array<{ title: string; trigger: string }>;
+  decayingRecipes?: Array<{ title: string; trigger: string; id?: string; decayReason?: string }>;
+  gap: number;
+  createBudget?: number;
+  executionMode?: 'skip' | 'verify-only' | 'produce';
+  existing: number;
+}
+
+/**
+ * 构建 Analyst Prompt
+ *
+ * 12 段结构:
+ *   §1 任务描述
+ *   §2 维度指引
+ *   §3 SOP (分析步骤 + 常见错误)
+ *   §4 输出要求
+ *   §5 工具提示
+ *   §6 前序维度上下文 (SessionStore / DimensionContext)
+ *   §7 Tier Reflection 洞察
+ *   §8 历史语义记忆 (Tier 3)
+ *   §9 代码实体图谱 (Phase E)
+ *   §ES 分析起点证据 (Phase 1-4 Evidence Starters)
+ *   §M1 全景上下文 (Panorama Phase 1.8)
+ *   §10 Rescan 已有知识上下文
+ *
+ * @param dimConfig 维度配置 { id, label, guide, focusKeywords, outputType }
+ * @param projectInfo { name, lang, fileCount }
+ * @param [dimensionContext] DimensionContext 实例 (跨维度上下文)
+ * @param [episodicMemory] SessionStore 实例 (v4.0 增强上下文)
+ * @param [semanticMemory] PersistentMemory 实例 (v4.1 历史记忆)
+ * @param [codeEntityGraph] CodeEntityGraph 实例 (Phase E 代码实体图谱)
+ * @param [rescanContext] Rescan 已有知识上下文 (增量扫描时注入)
+ * @param [panorama] 全景上下文 — 模块角色/层级/耦合/空白区 (Phase 1.8)
+ * @param [evidenceStarters] Phase 1-4 证据启发 — 维度级分析起点
+ * @param [evolutionResult] Evolution Stage 产出 — 避免重复分析已处理的 Recipe
+ */
+export async function buildAnalystPrompt(
+  dimConfig: AnalystDimConfig,
+  projectInfo: AnalystProjectInfo,
+  dimensionContext: DimensionContextLike | null | undefined,
+  episodicMemory: EpisodicMemoryLike | null | undefined,
+  semanticMemory: SemanticMemoryLike | null | undefined,
+  codeEntityGraph: CodeEntityGraphLike | null | undefined,
+  rescanContext?: RescanContextLike | null,
+  panorama?: PanoramaContextLike | null,
+  evidenceStarters?: Record<string, EvidenceStarterEntry> | null,
+  evolutionResult?: {
+    evolved?: number;
+    deprecated?: number;
+    skipped?: number;
+    totalRecipes?: number;
+  } | null,
+  toolPolicyHints?: Record<string, unknown> | null,
+  memoryOptions: AnalystMemoryOptions = {}
+) {
+  const parts: string[] = [];
+  const memoryBudget = allocateMemoryBudget(
+    'analyst',
+    memoryOptions.totalMemoryBudget ?? DEFAULT_MEMORY_BUDGET
+  );
+
+  // §1 任务描述
+  parts.push(
+    `分析项目 ${projectInfo.name} (${projectInfo.lang}, ${projectInfo.fileCount} 个文件) 的 ${dimConfig.label}。`
+  );
+
+  // §2 维度指引
+  if (dimConfig.guide) {
+    parts.push(dimConfig.guide);
+  }
+
+  // §3 结构化 SOP (优先) — 替代 focusAreas
+  const sop = getDimensionSOP(dimConfig.id);
+  if (sop) {
+    parts.push('## 分析步骤 (SOP)');
+    for (const step of sop.steps) {
+      parts.push(`### ${step.phase}`);
+      parts.push(step.action);
+      if (step.expectedOutput) {
+        parts.push(`→ 预期产出: ${step.expectedOutput}`);
+      }
+    }
+    // §3.1 常见错误 (关键质量防护)
+    if (sop.commonMistakes && sop.commonMistakes.length > 0) {
+      parts.push('## ⚠️ 常见错误（务必避免）');
+      for (const m of sop.commonMistakes) {
+        parts.push(`- ${m}`);
+      }
+    }
+  } else if (dimConfig.guide) {
+    const items = dimConfig.guide
+      .split(/[、，,/]/)
+      .map((s: string) => s.trim())
+      .filter(Boolean);
+    if (items.length > 1) {
+      parts.push(`重点关注:\n${items.map((f: string) => `- ${f}`).join('\n')}`);
+    } else {
+      parts.push(`重点关注: ${dimConfig.guide}`);
+    }
+  }
+
+  // §4 输出要求
+  const outputType = dimConfig.outputType || 'analysis';
+  const needsCandidates = outputType === 'dual' || outputType === 'candidate';
+  const depthHint = needsCandidates
+    ? '你的分析将被转化为知识候选，请确保每个发现都有足够的代码证据和文件引用。按实际发现总结，有几个独立知识点就写几个。'
+    : '';
+
+  parts.push(`请将分析组织成结构化段落，包含:
+1. 在哪些文件/类中发现 (写出从项目根目录开始的完整相对路径+行号，如 Packages/ModuleName/Sources/.../FileName.swift:42)
+2. 具体的实现方式和代码特征
+3. 为什么选择这种方式（设计意图）
+4. 统计数据 (如数量、占比)
+5. 所属模块/包名（特别是来自本地子包的发现）
+
+每个关键发现用编号列表呈现，引用 3 个以上具体文件（完整相对路径）。
+禁止只写文件名（如 NetworkClient.swift），必须写完整路径（如 Packages/AOXNetworkKit/Sources/AOXNetworkKit/Client/NetworkClient.swift:42）。
+${depthHint}
+重要: 务必使用 code({ action: "read" }) 阅读代码确认，不要假设文件存在。引用的每个文件路径都必须是你亲眼看到的。
+【跨维度去重】只分析属于当前维度视角的内容。不要将其他维度的知识点混入本维度来充数。例如: 分析 code-standard 时只关注命名/注释/文件组织，不要混入设计模式(code-pattern)或分层架构(architecture)的内容。如果某个发现与多个维度相关，则只从当前维度的核心视角分析，避免与其他维度产生重叠。
+【本地子包覆盖】如果项目有本地子包/模块（如 Packages/ 目录下的包），必须同时分析其内部实现，不得仅看主项目对其的调用。`);
+
+  // §5 工具使用提示
+  parts.push(`【硬性要求：结构化记录发现】
+最终 Markdown 报告不能替代 note_finding 结构化函数调用。
+note_finding 是 QualityGate 的重要质量依据，也是 Producer 后续生成候选知识的主要输入之一。
+不要等到总结阶段；一旦在扫描/探索/验证阶段确认核心发现，允许并且必须主动调用:
+note_finding({ finding: "发现描述", evidenceRefs: ["E-1"], importance: 8 })
+如果当前维度需要产出候选知识，最终至少记录 3 条 note_finding；如果证据面覆盖多个模式/实践，应记录所有已确认的高价值发现，不因数量超过 6 条而停止；若确认不足 3 条，请记录所有已确认发现，并在最终报告说明不足原因。
+最终 Markdown 报告只能围绕已记录的 note_finding 展开；不要把未调用 note_finding 的信号写成核心发现或候选义务。未记录的信号只能放入待探索/未结构化记录说明。
+缺少 note_finding(...) 或数量不足会直接影响 QualityGate 评分并触发 retry。`);
+  parts.push(
+    '使用 memory({ action: "recall", params: { tags: ["finding"] } }) 回顾已记录的发现，避免重复分析。'
+  );
+
+  // §6 前序维度分析摘要 (Tier 2+ 才有)
+  const historyParts: string[] = [];
+  try {
+    if (memoryOptions.abortSignal?.aborted) {
+      return parts.join('\n\n');
+    }
+    if (episodicMemory && memoryBudget.sessionStore > 0) {
+      const emContext = episodicMemory.buildContextForDimension(
+        dimConfig.id,
+        dimConfig.focusKeywords || []
+      );
+      if (emContext) {
+        historyParts.push(emContext);
+      }
+      // SessionStore 已在自己的投影中包含反思；旧端口可能没有，兼容补充但不重复注入。
+      const reflections = episodicMemory.getRelevantReflections(dimConfig.id);
+      if (reflections && !emContext?.includes(reflections)) {
+        historyParts.push('## 跨维度综合洞察', reflections);
+      }
+    } else if (dimensionContext && memoryBudget.sessionStore > 0) {
+      const snapshot = dimensionContext.buildContextForDimension(dimConfig.id);
+      const prevDims = Object.entries(snapshot.previousDimensions) as [
+        string,
+        DimensionDigestLike,
+      ][];
+      if (prevDims.length > 0) {
+        historyParts.push(`## 前序维度分析摘要（避免重复探索）`);
+        for (const [dimId, digest] of prevDims) {
+          historyParts.push(`### ${dimId}\n${digest.summary || '(无摘要)'}`);
+          if (digest.keyFindings?.length > 0) {
+            historyParts.push(`关键发现: ${digest.keyFindings.join('; ')}`);
+          }
+          if (digest.crossRefs?.[dimConfig.id]) {
+            historyParts.push(`💡 对本维度的建议: ${digest.crossRefs[dimConfig.id]}`);
+          }
+        }
+      }
+    }
+  } catch (err: unknown) {
+    reportMemoryRead(memoryOptions, {
+      phase: 'session',
+      status: 'error',
+      reason: err instanceof Error ? err.name : 'unknown',
+    });
+  }
+  const history = projectMemorySection(
+    'session',
+    historyParts.join('\n'),
+    memoryBudget.sessionStore,
+    memoryOptions
+  );
+  if (history.content) {
+    parts.push(history.content);
+  }
+
+  // §8: 历史语义记忆 (Tier 3)
+  const semanticSection = await readPersistentMemorySection(semanticMemory, {
+    ...memoryOptions,
+    source: 'bootstrap',
+    query: `${dimConfig.label} ${dimConfig.guide || ''} ${projectInfo.lang}`,
+    limit: 10,
+    tokenBudget: memoryBudget.persistentMemory,
+  });
+  if (semanticSection.content) {
+    parts.push(semanticSection.content);
+  }
+
+  // §9: 代码实体图谱 (Phase E)
+  if (codeEntityGraph && !memoryOptions.abortSignal?.aborted) {
+    try {
+      const graphCtx = await codeEntityGraph.generateContextForAgent({
+        maxEntities: 20,
+        maxEdges: 40,
+      });
+      if (graphCtx) {
+        parts.push(graphCtx);
+        parts.push('使用 graph({ action: "query" }) 工具可以查询更详细的继承链、影响分析等。');
+      }
+    } catch {
+      /* CodeEntityGraph context failed, non-critical */
+    }
+  }
+
+  // §ES: 分析起点证据 (Phase 1-4 Evidence Starters)
+  if (evidenceStarters && Object.keys(evidenceStarters).length > 0) {
+    const esLines = ['## 📊 分析起点 (Phase 1-4 自动检测)'];
+    esLines.push('以下是自动化分析阶段检测到的与本维度相关的信号，可作为分析起点:');
+    // 按 strength 降序排列，取前 6 个最强信号
+    const sorted = Object.entries(evidenceStarters)
+      .sort(([, a], [, b]) => (b.strength ?? 50) - (a.strength ?? 50))
+      .slice(0, 6);
+    for (const [key, entry] of sorted) {
+      const strengthBadge = (entry.strength ?? 50) >= 75 ? '⚠️' : '📝';
+      esLines.push(`${strengthBadge} **${key}**: ${entry.hint}`);
+      if (entry.data) {
+        const dataStr = Array.isArray(entry.data)
+          ? entry.data
+              .slice(0, 5)
+              .map((d) => `  - ${typeof d === 'string' ? d : JSON.stringify(d)}`)
+              .join('\n')
+          : typeof entry.data === 'string'
+            ? `  ${entry.data}`
+            : `  ${JSON.stringify(entry.data, null, 0).slice(0, 300)}`;
+        esLines.push(dataStr);
+      }
+    }
+    esLines.push('');
+    esLines.push('利用上述信号作为分析切入点，用 code({ action: "read" }) 验证并深入探索。');
+    parts.push(esLines.join('\n'));
+  }
+
+  // §M1: 全景上下文 (Panorama Phase 1.8) — 模块角色/层级/耦合/空白区
+  if (panorama) {
+    const pLines = ['## 🏗️ 项目全景 (Panorama)'];
+    if (panorama.layerContext) {
+      pLines.push(`架构层级: ${panorama.layerContext}`);
+    }
+    if (panorama.moduleRole) {
+      pLines.push(
+        `当前模块角色: ${panorama.moduleRole}${panorama.moduleLayer !== null ? ` (L${panorama.moduleLayer})` : ''}`
+      );
+    }
+    if (panorama.moduleCoupling) {
+      pLines.push(
+        `耦合度: fanIn=${panorama.moduleCoupling.fanIn}, fanOut=${panorama.moduleCoupling.fanOut}`
+      );
+    }
+    if (panorama.knownGaps.length > 0) {
+      pLines.push(`已知空白区: ${panorama.knownGaps.join(', ')}`);
+      pLines.push('分析时请特别关注上述空白区，它们是最可能产出新知识的方向。');
+    }
+    parts.push(pLines.join('\n'));
+  }
+
+  // §EVO: Evolution 结果 — 避免重复覆盖已被 Evolution Agent 处理的模式
+  if (evolutionResult?.totalRecipes && evolutionResult.totalRecipes > 0) {
+    const evoLines = [
+      '## 🔄 Evolution 结果',
+      `Evolution Agent 已审查本维度 ${evolutionResult.totalRecipes} 个现有 Recipe:`,
+      `- 进化: ${evolutionResult.evolved ?? 0} 个（已提交新版本替代旧 Recipe）`,
+      `- 废弃: ${evolutionResult.deprecated ?? 0} 个（已确认过时）`,
+      `- 跳过: ${evolutionResult.skipped ?? 0} 个（仍然有效或信息不足）`,
+      '',
+      '**你的分析应关注发现新知识点**，不要重复覆盖已处理的模式。',
+    ];
+    parts.push(evoLines.join('\n'));
+  }
+
+  const terminalCapability = toolPolicyHints?.terminalCapability as
+    | Record<string, unknown>
+    | undefined;
+  if (terminalCapability?.enabled === true) {
+    parts.push(`## 终端工具使用边界
+- 当前终端能力档位: ${String(terminalCapability.toolset || 'terminal-exec')}
+- 终端是可选的代码分析证据工具，不是必调工具
+- 默认先用全景数据、graph({ action: "query" })、code({ action: "search" })、code({ action: "read" })
+- 需要确认工程事实时优先 terminal({ action: "exec" })
+- 只读取证命令包括 git log/blame/diff/status、npm test/vitest run、tsc --noEmit、lint、grep/rg/find
+- 终端结果可作为 PcvNodeEvidence / grounding guard 证据来源；先复核输出，再推进事实结论
+- 当前仅提供 exec-only 终端能力，不提供 shell 或 PTY 工具
+- 禁止 install、网络操作、写项目文件、删除、chmod/chown、sudo、后台 daemon`);
+  }
+
+  // §10a: Rescan 有效知识上下文 — 避免重复分析已覆盖的模式
+  if (rescanContext && rescanContext.existingRecipes.length > 0) {
+    const createBudget = rescanContext.createBudget ?? rescanContext.gap;
+    const lines = [
+      '## ⚠️ 增量扫描模式 — 已有知识 (勿重复)',
+      `本维度已有 ${rescanContext.existing} 个有效 Recipe，覆盖缺口 ${rescanContext.gap} 个，本次创建预算 ${createBudget} 个。`,
+      '已有 Recipe 标题:',
+    ];
+    for (const r of rescanContext.existingRecipes.slice(0, 10)) {
+      const triggerTag = r.trigger ? ` (trigger: ${r.trigger})` : '';
+      lines.push(`- "${r.title}"${triggerTag}`);
+    }
+    if (rescanContext.existingRecipes.length > 10) {
+      lines.push(`- ... 共 ${rescanContext.existingRecipes.length} 个`);
+    }
+    lines.push('');
+    if (rescanContext.executionMode === 'verify-only') {
+      lines.push(
+        '**你的任务**: 只验证受影响或衰退的已有知识是否仍然成立，记录分析发现；本维度不进入候选生产。'
+      );
+    } else {
+      lines.push(
+        '**你的任务**: 专注发现上述 Recipe **尚未覆盖**的新模式。不要重复分析相同的代码特征。'
+      );
+    }
+    parts.push(lines.join('\n'));
+  }
+
+  // §10b: Rescan 衰退知识 — 可以替换
+  if (rescanContext?.decayingRecipes && rescanContext.decayingRecipes.length > 0) {
+    const dLines = [
+      '## 🔄 衰退中的知识 (可替换)',
+      '以下 Recipe 正在衰退，其描述的模式可能已过时或迁移：',
+    ];
+    for (const r of rescanContext.decayingRecipes.slice(0, 5)) {
+      dLines.push(`- "${r.title}" — 衰退原因: ${r.decayReason || '未知'}`);
+    }
+    dLines.push('如果你在分析中发现了这些模式的**更新版本**（例如类改名、迁移到新模块），');
+    dLines.push('请记录下来，后续 Producer 可以用 supersedes 参数提交替代版本。');
+    parts.push(dLines.join('\n'));
+  }
+
+  return parts.join('\n\n');
+}

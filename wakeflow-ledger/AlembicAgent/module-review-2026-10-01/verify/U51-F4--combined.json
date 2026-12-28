@@ -1,0 +1,11 @@
+{
+  "verdict": "refuted",
+  "reasoning": "探针确认了表面行为：strictProduction:{enabled:'yes'} 时工厂返回 insight 阶段（含 quality_gate）。但发现声称的后果不成立。1) 唯一生产调用方 ../Alembic/lib/recipe-pipeline/generate/strict/StrictAnalysisRuntime.ts:217 用对象字面量 enabled: true 构造端口，类型 StrictProductionRuntimePortV1.enabled 是字面量类型 true（StrictProductionStages.ts:21），端口在进程内直接传给 agentService.run，不经序列化，'true' 字符串或丢字段的情形在类型层面就被挡住，当前不可达。2) 即使真的降级到 insight 链，宿主也不会“拿到非严格的 run 结果”：调用传了 execution.toolChoiceOverride:'none'，并在 run 之后检查 result.toolCalls.length>0、state.epoch、state.fixpoint、state.producerReviewed 和 finalExpandedSchedule，这些只有严格阶段回调端口（readAnalysisEpoch/validateAnalystResult/reviewProducerResult）才会写入；insight 链不会调用它们，于是宿主抛 STRICT_PRODUCTION_AGENT_FAILED，失败关闭在宿主层仍然成立，代价只是一次多余的 LLM 运行和不够精确的错误码。3) enabled===true 作为严格开关是一致的有意语义：PipelineStrategy.#strictProductionContext（PipelineStrategy.ts:1293-1304）同样把 enabled!==true 视为“非严格”并返回 null，工厂与策略层判定一致，不存在工厂走旧链而策略按严格校验的错配。残余仅是此分支没有诊断日志、畸形端口的错误码不够早，属于可选加固，不构成 medium 正确性缺陷。",
+  "reachable": "no",
+  "realCallChain": "Alembic ColdStartWorkflow/RecipePipelineFacade → executeStrictAnalysisAndProduction (StrictAnalysisRuntime.ts:509) → createStrictProductionRuntimePort（enabled: true 字面量）→ agentService.run(profile generate-dimension, strategyContext.strictProduction) → AgentStageFactoryRegistry 'generateDimensionPipeline'（enabled===true → buildStrictProductionPipelineStagesV1 → readStrictPort）→ run 返回后宿主校验 epoch/fixpoint/producerReviewed/toolCalls，不满足即抛 STRICT_PRODUCTION_AGENT_FAILED",
+  "probe": "tmp/review-probes/U51-F4/fallback.probe.test.ts：new AgentStageFactoryRegistry().build('generateDimensionPipeline', {params:{}, context:{strategyContext:{strictProduction:{enabled:'yes'}}}}) 返回含 quality_gate 的 insight 阶段，测试通过（1 passed）。表面行为复现，但宿主 run 后的状态校验保证不会被当作严格成功结果。",
+  "adjustedSeverity": "none",
+  "fixGuidance": "无需作为缺陷修复。若要加固（可选、low）：在工厂中 strictProduction 存在但 enabled!==true 时记录一条诊断事件或直接抛 STRICT_PRODUCTION_RUNTIME_PORT_INVALID，并同步 PipelineStrategy.#strictProductionContext 的同一判定，避免两处语义分叉；旧 insight 链与 strict 链如何收敛取决于待决事项④。",
+  "behaviorChange": "none",
+  "contractRisk": "低。enabled 在类型上是字面量 true，宿主端口为进程内对象；工厂与 PipelineStrategy 对 enabled 的判定一致。即使未来调用方传错，宿主 run 后的 epoch/fixpoint/producerReviewed 校验也会失败关闭，只是浪费一次运行且错误码较晚、较泛。"
+}

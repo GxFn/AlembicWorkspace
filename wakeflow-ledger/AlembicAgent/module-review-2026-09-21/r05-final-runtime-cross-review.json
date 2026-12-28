@@ -1,0 +1,130 @@
+{
+  "schemaVersion": 1,
+  "date": "2026-09-21",
+  "review": "Resolved final runtime cross-review of summary consolidation and PCV observation fixes",
+  "status": "resolved",
+  "baseHead": "2ca6f0a0b177aa94b54f3fd2a7c4c287126a2d43",
+  "scope": "Only changed summary, exit and PCV observation paths. No R06/R07 expansion, no product writes.",
+  "files": [
+    {
+      "path": "src/agent/runtime/AgentRuntime.ts",
+      "priorReviewedSha256": "b3d8fb4b5547d1b966431e38a21bef201cb63bdeaac701fc67423381ecfe1874",
+      "sha256": "2cbac907b18cb6e737f73782e8410450437fc619cdc3143d88bd457a01eb1838"
+    },
+    {
+      "path": "src/agent/runtime/ExitController.ts",
+      "priorReviewedSha256": "b23b004b8d4d4824cd1a752a3a783ed1b0de604d81c11962bed6e6ef9da89d54",
+      "sha256": "b23b004b8d4d4824cd1a752a3a783ed1b0de604d81c11962bed6e6ef9da89d54"
+    },
+    {
+      "path": "src/agent/runtime/forcedSummary.ts",
+      "priorReviewedSha256": "77d5324d7268febcbb2b52415b62428f93534d6d754425831c1238e18f75a2dc",
+      "sha256": "4744b32eabb30e61c6916478b514d8ea4a178bb00ffb6130f30962158cc077e2"
+    },
+    {
+      "path": "src/agent/runtime/PcvNodeEvidenceRecorder.ts",
+      "priorReviewedSha256": "a2623eeac1c7fad6108e946715a13b018eac317a246fbae99ba9ffb0b0f1a8a4",
+      "sha256": "f9d61685a4af402c87f220f1e50768f29003b4119463d3fded874b4426867009"
+    }
+  ],
+  "closedPreviousFindings": [
+    {
+      "id": "R05-CROSS-LOOP-01",
+      "result": "Original missing-small-receipt regression now GREEN through true Runtime summary capture; receipt is in model input."
+    },
+    {
+      "id": "R05-CROSS-LOOP-02",
+      "result": "Original expired deadline vs iteration cap regression now GREEN; deadline checked first and finalize rechecks elapsed budget."
+    },
+    {
+      "id": "R05-CROSS-LOOP-03",
+      "result": "Explicit maxTokens128 stays128 in summary request; Runtime also passes temperature and base identity prompt."
+    },
+    {
+      "id": "R05-PCV-01",
+      "result": "Actual memory handler/MemoryCoordinator ledger subrange is now provided to recorder via Runtime optional readonly ledger port; evidence E-1@11-12 resolves to src/widget.ts:11-12. Missing ledger preserves refs without inventing paths."
+    },
+    {
+      "id": "R05-PCV-02",
+      "result": "Typed snapshot now owns accepted/rejected evidence and source arrays, inputAssembly arrays, diagnostic entry objects and sanitized ledger.stats arrays; no mutable JSON child remains shared in the reviewed shape."
+    },
+    {
+      "id": "R05-PCV-03",
+      "result": "Known derived missing-link flags are recomputed while source-ref diagnostics remain retained."
+    },
+    {
+      "id": "R05-PCV-04",
+      "result": "Blocked results no longer increase produced evidence; Runtime uses readToolObservation and classifier uses successful evidenceToolCallDelta. Interrupted-batch remainder described below still needs a fix."
+    }
+  ],
+  "findings": [
+    {
+      "id": "R05-FINAL-SUMMARY-01",
+      "priority": 2,
+      "title": "Summary budgeting can still erase the actual receipt and final accepted findings",
+      "file": "src/agent/runtime/forcedSummary.ts",
+      "function": "buildToolContextForUserSummary",
+      "triggerCases": [
+        {
+          "input": "One code.write request has legitimate5000-character content and a short confirmed write-id receipt.",
+          "observed": "The section budget2400 is spent on serialized arguments before receipt. The summary packet lacks CONFIRMED_WRITE_RECEIPT entirely."
+        },
+        {
+          "input": "31long successful code exploration receipts followed by one accepted memory.note_finding carrying FINAL_VERIFIED_FINDING.",
+          "observed": "Selected32calls are consumed oldest-first until16000characters are spent. Only7are included; the final accepted finding is omitted and summary has no FINAL_VERIFIED_FINDING."
+        }
+      ],
+      "impact": "The final summarizer again lacks the confirmed outcome or structured finding despite availability in the retained toolCalls; its instruction to use recorded findings cannot be satisfied for the omitted final finding.",
+      "minimumFix": "Budget arguments separately so a long request cannot eliminate its receipt. Allocate the global budget newest-first and/or prioritize accepted findings and confirmed mutations, preserving the existing bounded size and explicit omissions. Do not expand to a new context framework.",
+      "tests": [
+        "preserves a short confirmed receipt when request arguments are large",
+        "keeps the final accepted finding after many large exploratory receipts"
+      ],
+      "rawLog": "tmp/agent-runtime-review-2026-09-21/final-runtime-cross-probe.log",
+      "status": "resolved",
+      "resolution": "Summary allocates the16k view newest-first; generic arguments have a400-character limit and note_finding arguments1000, separately reserving receipt space. Original long-argument and latest-finding probes now bothPASS.",
+      "resolvedEvidence": "tmp/agent-runtime-review-2026-09-21/final-runtime-cross-resolved.log"
+    },
+    {
+      "id": "R05-FINAL-PCV-01",
+      "priority": 2,
+      "title": "Cancellation between tools leaves confirmed partial batch evidence unrecorded",
+      "file": "src/agent/runtime/AgentRuntime.ts",
+      "function": "#processToolCalls",
+      "trigger": "Model requests2code.read calls. First returns a success receipt; onToolCall then cancels, so next tool is correctly skipped.",
+      "observed": "Runtime returns1confirmed toolCalls receipt and abort_signal, but grounding ledger remains invalid-no-evidence with toolCallDelta0 and evidenceToolCallDelta0. Round outcome recording sits only after the full loop and early cancellation return skips it.",
+      "minimumFix": "Record actual per-tool deltas immediately after confirmed outcome/finding recording, or use a single finally flush tracking actual processed count. Never use requested activeCalls.length for a partially completed batch. Preserve prior observations and do not run the second call.",
+      "test": "records confirmed evidence before cancellation ends the rest of a tool batch",
+      "rawLog": "tmp/agent-runtime-review-2026-09-21/final-pcv-cancel-probe.log",
+      "status": "resolved",
+      "resolution": "Each completed tool receipt immediately records its successful evidence/tool/finding deltas. Counters advance from actual receipts, so cancellation before the second requested tool preserves the first evidence count1. Original interrupted-batch probe nowPASS.",
+      "resolvedEvidence": "tmp/agent-runtime-review-2026-09-21/final-runtime-cross-resolved.log"
+    }
+  ],
+  "positiveVerification": {
+    "independent": "The exact original final-runtime-cross/root-loop-cross/cancel probes were rerun without changing assertions:2files12tests allPASS,exit0.",
+    "usage": "Real delayed cancelled summary returns stopped receipt snapshot, a second execute uses new accumulator, releasing old usage111/222/333/444 cannot change new9/4/3/2 accumulator or fresh reply.",
+    "tracker": "Real ExplorationTracker/STRATEGY_ANALYST terminal grace retains first-empty retry and second-empty exit despite naked maxIterations1.",
+    "rootLogsRead": [
+      "tmp/agent-runtime-review-2026-09-21/summary-rework-green.log:7pass14skipped",
+      "tmp/agent-runtime-review-2026-09-21/pcv-green.log:4files57pass",
+      "tmp/agent-runtime-review-2026-09-21/final-summary-pcv-green.log:AgentRuntime28testsPASS"
+    ],
+    "pcvBoundary": "Readonly ledger resolution is observation-only; current accepted status stays toolSucceeded&&recorded&&activeContext. No new authority/write/gate added."
+  },
+  "validation": {
+    "command": "PATH=\"$PWD/tmp/npm-cache/_npx/52027bd8fc0022aa/node_modules/.bin:$PATH\" node node_modules/vitest/vitest.mjs run --config tmp/agent-runtime-review-2026-09-21/final-runtime-cross-probe.config.ts",
+    "result": "2files12tests allPASS,exit0",
+    "additionalCommand": "same command -t \"confirmed evidence before cancellation\"",
+    "additionalResult": "1RED11skipped,exit1",
+    "probes": "tmp/agent-runtime-review-2026-09-21/final-runtime-cross-probe.test.ts",
+    "scope": "Only controlled providers, existing Runtime/Evidence/Tracker code and fake clock. No real model, tool filesystem writes, or network.",
+    "priorResult": "2files,9PASS2RED,exit1",
+    "finalRawLog": "tmp/agent-runtime-review-2026-09-21/final-runtime-cross-resolved.log",
+    "sourceHashStability": "The4recorded source hashes matched before and after the focused run."
+  },
+  "lowRiskCleanup": "The obsolete requested-evidenceFunctionCallCount scan was removed from the recorder; actual per-tool evidenceToolCallDelta remains the observation source.",
+  "noCommitReason": "Read-only review; only ignored tmp probes/reports written.",
+  "nextStep": "Root owns fullcheck and commit/final ledger. No open P1/P2 findings remain in this bounded reviewed summary/PCV scope; this does not claim an unrun full-repository check passed.",
+  "openFindings": []
+}

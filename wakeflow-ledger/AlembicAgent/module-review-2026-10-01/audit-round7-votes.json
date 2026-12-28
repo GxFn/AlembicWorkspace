@@ -1,0 +1,295 @@
+{
+ "generated": "2026-10-21",
+ "note": "第七轮审计（0b65fde、c64c3de、42c0cdb、a195d61），按收敛口径执行。",
+ "audits": [
+  {
+   "key": "L6-P16r6",
+   "commit": "0b65fde",
+   "verdict": "defect",
+   "summary": "结论：主张的根因已经消除，但本提交新引入了一个低严重度的行为缺陷，另有一处违反日志规则，因此判为 defect（两条都是 low）。\n\n1) 主张是否修好。r5 第一条确认主张的根因是：terminal 语义回退靠措辞匹配，ls / git status 会完成带文件目标的阅读步骤。本提交改用文件目标门槛，这个根因确实消除了。\n- 原主张列出的 12 种写法配 ls / git status，在 0b65fde 上全部保持 [pending,pending] 并计入计划外，父提交上都是 done。这 12 种是：node visitor、git hooks、Node 18、docker container、Swift async、bundle split、go routine、make 目标、grep 搜索、jest.config.js、curl、python async。\n- 路径片段（src/cli/commands.ts、src/runner/run.ts）、“run loop”散文、裸“命令/终端”子串，也都被门槛挡住。\n- 完整后果链（偏离被“计划耗尽”保持吞掉、周期回顾把没读过的文件列为已完成）在这些写法上已不再出现，第 8 轮能正常给出“计划偏差检查”。\n\nr5 第二条主张（注释与行为不符）大部分已修正：ARGUMENT/STANDALONE 两个名单的注释和 terminal 规则注释都如实写出了“紧跟任意 ASCII 词就算命令宾语”和已知的过宽命中。仍有两处措辞未改，但不影响正确性判断，所以不单列为 issue：\n- 第 295 行注释仍说按字面转义了 '-'，实际没有转义（主张第 5 点，功能上无影响）。\n- 模块头第 21-22 行“无关终端命令一律计入计划外”说得过满。实测有两种情况不成立：门槛跳过阅读步骤后，ls 会顺延完成后面的“运行单元测试确认基线”；引号关键词 `exec`、`command`、`action` 会匹配到参数 JSON 的键名。\n\n2) 新缺陷（issues 第 1 条）：新增的 `\\bgit\\s*(?:工作区|仓库)?\\s*(?:状态|status\\b)` 分支没有锚定“查看/检查”这类动作。结果是 ls 会完成“理解 git 状态机实现”“分析 git 仓库状态同步流程”这类步骤，它们在父提交上是 pending。r5 那条后果链在这类写法上原样复现，而提交说明却称这个分支 narrow。\n\n3) 规则（issues 第 2 条）：被执行对象豁免会静默剔除文件目标，没有任何诊断；同文件里的门槛拦截和技术名排除都有日志。本包遗留的误完成（“阅读并运行 scripts/check.sh 理解检查逻辑”配 ls 仍为 done，完整链路也复现）正好全部走这条无日志的路径。豁免本身已在提交说明中披露，按已接受的取舍处理。其余规则项检查通过：没有 catch、as any 或 throw，花括号齐全，注释为简体中文，门槛日志不含原始命令，biome 通过。\n\n4) 测试：新增用例在父提交代码上 22 条失败，正好是新增的那些，不是自证式测试。断言走真实的 ActiveContext/PlanTracker，检查步骤状态、计划外计数、连击和偏差提示文本，没有复述实现。HEAD 快照 quick 检查通过，相关 6 个测试文件全部通过。日志测试的 not.toContain('\"ls\"') 能抓住泄露 JSON 参数的情况，强度够用。\n\n5) 范围与公开面：只改了包内两个文件。新增的常量和函数都是模块内部的，没有新增导出，public-api-boundary lint 通过，15 个出口和 451 个绑定的冻结公开面不受影响。包没有用户决定（decision=null）；实施者对包说明里两处内部冲突（“目录目标”对“同 read/outline 口径”，“只有 read/outline 能完成”对“r5 正例全部通过”）的处理有记录，也合理。\n\n6) 范围外但真实的问题（未计入本提交）：\n- 策略 1 关键词按子串匹配含键名的参数 JSON，可绕过门槛。\n- 目录目标和白名单外扩展名（.txt、.log）不受门槛约束。\n- graph、code.search、code.structure 的语义回退照样会命中路径片段，例如 graph.overview 能完成“阅读 src/graph/index.ts”，属于同类后果链，但原 P16 决策让它们保持软信号。\n- 命令步骤完成后，之后的任意 terminal 命令都算续做。\n\n7) 跨仓库：宿主注入了 sandboxExecutor，所以行为变化会体现在宿主扫描的计划提示里；宿主和 Core 都没有代码引用这部分，不需要修改。",
+   "leadsTriage": [
+    {
+     "lead": "复查 nonBlocking[0]：被执行对象豁免留下窄口子，“阅读并运行 scripts/check.sh 理解检查逻辑”“Read and run ./scripts/check.sh to understand it”配 ls 仍是 [done,pending]",
+     "disposition": "accepted-tradeoff",
+     "note": "实测成立，另外几种写法也复现：“Read how CI runs scripts/verify.sh and what it checks”“阅读执行 bash scripts/release.sh 的发布步骤”“理解执行 node src/server.ts 时的启动流程”。完整链路也照样复现：偏离被吞、周期回顾列为已完成。不过包说明同时要求“只有对应文件的 read/outline 能完成”和“r5 正例全部继续通过”，两条互相冲突。实施者的取舍是：只要“运行/执行”直接带出的被执行对象属于豁免。这一点已写进提交说明（Executed objects of run/exec ... are exempt per occurrence）和代码注释，所以算已接受的取舍。这条路径没有诊断日志，作为 issue 第 2 条单独举报。"
+    },
+    {
+     "lead": "复查 nonBlocking[1]：策略 1 关键词按子串匹配 JSON 序列化后的参数（含键名 action/exec/command），可绕过门槛",
+     "disposition": "out-of-scope-real",
+     "note": "实测：关键词为 \"command\" 的“阅读 \"command\" 分发逻辑 src/cli.ts”配 ls、关键词 `exec` 的步骤配 ls、关键词 \"action\" 的步骤配 git status，在 0b65fde 和父提交上都是 [done,pending]。原因是 argsStr = JSON.stringify(readToolObservation(...).params)，里面带有 action:'exec' 和 command 键。问题早于本提交存在，属于显式关键词策略，不是本包要收紧的语义回退，应另开包处理（只匹配参数值并加词边界）。"
+    },
+    {
+     "lead": "复查 nonBlocking[2] / 实施者 notes 2)：目录目标不受门槛约束（“阅读 src/cli 目录下的命令解析模块”配 ls 仍是 done）",
+     "disposition": "out-of-scope-real",
+     "note": "实测成立，父提交行为相同。包说明一边写“文件或目录目标”，一边要求“与 read/outline 硬门槛同一口径”，而该口径只认带扩展名的文件，两者冲突。实施者按括号里的口径实现，没有越出范围。是否把目录目标纳入门槛需要控制器另定口径。同类的还有不在扩展名白名单里的单文件名，例如“阅读 commands.txt 了解命令列表”“阅读 build.log 中的命令输出”配 ls 也是 done。"
+    },
+    {
+     "lead": "复查 nonBlocking[3]：新增 git 状态分支过宽，“理解 git 状态机实现”会被 ls 完成",
+     "disposition": "defect-claimed",
+     "note": "已在 issues 第 1 条举证。这是本提交新引入的误完成，父提交上为 pending；在这类写法上，r5 主张的整条后果链（偏离被吞、周期回顾列为已完成）可以原样复现。"
+    },
+    {
+     "lead": "复查 nonBlocking[4]：命令步骤完成后，之后的任意 terminal 命令都算续做，偏离不触发",
+     "disposition": "out-of-scope-real",
+     "note": "续做语义早于本提交存在。相关观察：门槛跳过阅读步骤后会继续往后匹配。计划“1. 阅读 src/cli/commands.ts / 2. 运行单元测试确认基线 / 3. 总结”配 ls，在 0b65fde 上结果是 [pending,done,pending]，在父提交上是 [done,pending,pending]。误完成从阅读步骤转到了命令步骤，原因是 terminal 语义回退本来就不看命令内容。这一处有门槛日志（matched step ... instead），不属于本包范围。"
+    },
+    {
+     "lead": "复查 nonBlocking[5]：豁免分支没有日志",
+     "disposition": "defect-claimed",
+     "note": "已在 issues 第 2 条举证（违反仓库日志规则，同文件内的技术名排除和门槛拦截都有诊断）。"
+    },
+    {
+     "lead": "复查 nonBlocking[6]：区段会吞掉无空格、靠 ASCII 标点连接的后续文件（“运行 ./scripts/check.sh,src/report.ts”配 ls 结果为 done）",
+     "disposition": "accepted-tradeoff",
+     "note": "实测成立。这与注释写明的“区段延伸到该宾语所在的 ASCII token 结束”一致，写法也很刻意，影响很小。"
+    },
+    {
+     "lead": "复查 nonBlocking[7]：门槛诊断没有按步骤去重，每次 terminal 动作都会记一条",
+     "disposition": "not-real",
+     "note": "实测 3 次 terminal 动作产生 3 条日志，每次匹配只记一条，且是 debug 级别。每次被拦的步骤和最终落到的步骤可能不同，所以逐次记录本来就合理，不算缺陷。"
+    },
+    {
+     "lead": "复查 nonBlocking[8]：日志测试里 not.toContain('\"ls\"') 断言太弱",
+     "disposition": "not-real",
+     "note": "如果日志泄露 argsStr（JSON 形式为 \"command\":\"ls\"），这条断言会失败，所以它能抓住最可能的回归。只泄露不带引号的命令时抓不到，这属于测试强度问题，不影响正确性判断。"
+    },
+    {
+     "lead": "复查 nonBlocking[9]：召回下降，“运行 pytest tests/test_x.py 确认”配 pytest 变为 pending",
+     "disposition": "accepted-tradeoff",
+     "note": "实测成立，和包说明一致，提交说明也写了（steps naming files in command args lose terminal-fallback recall）。点名该文件的命令仍能经策略 2 完成。"
+    },
+    {
+     "lead": "复查 nonBlocking[10]：模块头新增的那条说明可能被误读为适用于所有工具",
+     "disposition": "not-real",
+     "note": "这条说明的开头是“terminal.exec 的语义回退……”，适用范围在上下文里已经说清楚。另外，同一句的“无关终端命令一律计入计划外”，在顺延匹配到命令步骤和关键词这两种情况下说得过满，只是注释措辞问题，已写进 summary。"
+    },
+    {
+     "lead": "实施者 notes[0]：提交流程记录（锁、快照日志、工作树干净）",
+     "disposition": "not-real",
+     "note": "只是流程事实，没有涉及缺陷的内容。"
+    },
+    {
+     "lead": "实施者 notes 1)：显式关键词子串匹配（CamelCase/引号词，例如 grep AgentRuntime 能完成阅读 AgentRuntime.ts 的步骤）",
+     "disposition": "out-of-scope-real",
+     "note": "实测“阅读 src/runtime/AgentRuntime.ts 的主循环”配 `grep -rn AgentRuntime src` 是 done，父提交相同。与复查 nonBlocking[1] 是同一个根因（策略 1 的宽松匹配），不在本包范围内。"
+    },
+    {
+     "lead": "实施者 notes 3)：没有文件目标的步骤仍有措辞层面的过宽命中（“理解 run loop 的退出条件”被任意 terminal 完成）",
+     "disposition": "accepted-tradeoff",
+     "note": "实测父提交和本提交都是 done。包和注释都明确：措辞不再承担保护阅读步骤的职责，计划进度只是建议性信号。新增的 git 状态分支例外，它是本提交新引入的，见 issues 第 1 条。"
+    },
+    {
+     "lead": "实施者 notes 4)：code.read 的“查看”规则会让任意 read 完成“查看 git 状态”",
+     "disposition": "out-of-scope-real",
+     "note": "实测父提交和本提交都是 done。这是 code.read 语义规则原有的行为，与本包无关。"
+    },
+    {
+     "lead": "实施者 notes 5)：graph/search/structure 等非 terminal 工具同样会命中路径片段",
+     "disposition": "out-of-scope-real",
+     "note": "实测父提交和本提交相同：graph.overview 完成“阅读 src/graph/index.ts 的导出”，code.search 完成“阅读 src/search/index.ts 的排序”，code.structure 完成“阅读 src/project/config.ts 了解项目结构”，都是 [done,pending]。这与本包修的是同一类后果链（阅读步骤被非阅读动作完成），但原 P16 决策（L6-P16r3 C017）明确让非 read 工具的文件目标保持软信号，本包按包说明只处理 terminal，所以不在范围内，需要控制器决定是否把门槛推广到这些工具。"
+    },
+    {
+     "lead": "实施者 notes 解释取舍：保留策略 2 的显式点名命中（sed -n 1,80p src/cli.ts、git log -- src/auth.ts）",
+     "disposition": "accepted-tradeoff",
+     "note": "点名该文件不属于语义回退，也符合包说明“只有对应文件的动作能完成”的本意，测试也覆盖了。"
+    },
+    {
+     "lead": "提交说明：称新增的是 'a narrow terminal branch'，并说 comments now list known over-broad matches",
+     "disposition": "accepted-tradeoff",
+     "note": "提交说明：git 状态分支实际会命中“git 状态机”“git 仓库状态同步”“git status 输出解析”，并不窄，注释列出的过宽清单里也没有它。按本轮口径，提交说明与实测不符只在台账补记；对应的行为缺陷见 issues 第 1 条。"
+    }
+   ],
+   "claims": [
+    {
+     "severity": "low",
+     "file": "src/agent/context/exploration/PlanTracker.ts",
+     "claim": "本提交在 terminal 规则里新加的分支 `\\bgit\\s*(?:工作区|仓库)?\\s*(?:状态|status\\b)`（第 375 行）没有锚定“查看/检查”这类动作，所以任意 terminal 命令（如 ls）都会完成“理解 git 状态机实现”“分析 git 仓库状态同步流程”“阅读 git 状态管理逻辑”“Read how the parser handles git status output”这类不带文件目标、也不是查看状态的步骤。这些步骤在父提交上保持 pending，是本提交新引入的误完成。这条分支被提交说明称为 narrow，第 360-363 行“已知仍会过宽命中”的清单也没有列出它。包说明只允许 terminal 完成“语义上就是执行命令、运行测试、查看状态”的步骤，这些写法不在其内。更关键的是，r5 主张描述的整条后果链在这类写法上原样出现：步骤被误标完成、之后的真实偏离被“计划耗尽”保持吞掉、周期回顾把没做过的步骤列为已完成。",
+     "evidence": "复现方法：git archive 0b65fde 和 0b65fde^ 到 AlembicAgent/tmp/audit-p16r6-x/{new,parent}/AlembicAgent，软链 node_modules 和 AlembicCore。把探针放进 test/ 后执行 `PROBE_OUT=<f> npx vitest run --maxWorkers=1 test/zz-audit-r6-probe.test.ts`。探针走真实的 ActiveContext.setPlan/startRound/recordToolCall 和 PlanTracker.updatePlanProgress/checkPlanning，所用探针为 <scratchpad>\n(a) 单动作场景：计划“1. <步骤> / 2. 阅读 src/server.ts”，只执行一次 terminal.exec `ls`。在 0b65fde 上，以下四条都是 [done,pending]，unplanned=0：“理解 git 状态机实现”“分析 git 仓库状态同步流程”“阅读 git 状态管理逻辑”“Read how the parser handles git status output”。在 0b65fde^ 上都是 [pending,pending]。\n(b) 完整链路：计划为“获取项目概览和目录结构 / 理解 git 状态机实现 / 搜索错误处理和重试模式 / 总结分析发现”，第 2 轮 structure，第 3 轮 ls，第 4 轮 search retry，第 5-8 轮读 src/a~d.ts。\n- 0b65fde：第 3 轮后为 [done,done,pending,pending]，最终 consecutiveOffPlan=0、unplannedActions=0，checkPlanning(6/7/8)=null，checkPlanning(9) 返回“📋 计划进度回顾 (第 9/24 轮)”。\n- 0b65fde^：第 3 轮后第 2 步仍是 pending，checkPlanning(8) 返回“📋 计划偏差检查 (第 8/24 轮)”。\n源码位置：`git show 0b65fde:src/agent/context/exploration/PlanTracker.ts | sed -n '355,378p'`。",
+     "status": "confirmed",
+     "votes": [
+      {
+       "refuted": false,
+       "reasoning": "结论：推翻不成立，主张在真实调用路径上成立。\n\n1. 调用链。在 0b65fde 上逐段核对了从工具调用到计划匹配的路径，terminal 动作确实会走到这条正则：\n   - 记录：AgentRuntime.ts:2132 调 tracker.updatePlanProgress(trace)；工具调用由 toolPipeline/observations.ts:113 的 trace.recordToolCall(call.name, call.args, ...) 写入，args 是模型给出的 {action:'exec', params:{command}}。\n   - 进入匹配：ExplorationTracker.updatePlanProgress(:744) 进入 PlanTracker.updatePlanProgress(:564)。readToolObservation 解出 action=exec。EXPLORATION_ACTIONS 里 terminal 的 exec 算探索动作。随后进 #findMatchingStep 的策略 3，即 matchesStepSemantics。\n   - 门槛不拦：新加的文件目标门槛只在 inspectionFileTargets 非空时生效，这些步骤没有文件目标，所以直接 return。\n   - 生产可达：terminal 在 ANALYST_TOOLS 里（insightAnalyst.ts:194）。checkPlanning 的生产调用方是 ExplorationTracker.ts:341。\n   - 源码位置：第 375 行确实是新增分支 `\\bgit\\s*(?:工作区|仓库)?\\s*(?:状态|status\\b)`，前面没有任何“查看/检查”这类动作锚定。第 360 行注释把它描述为“查看工作区状态”。第 361-363 行的已知过宽清单里没有它。提交说明称它是 “narrow terminal branch”。\n\n2. 实测。用 git archive 把 0b65fde 和 0b65fde^ 导出到 AlembicAgent/tmp/skeptic-r6-cc-71201/{new,parent}，软链 node_modules 和 AlembicCore，自己写探针，走真实的 ActiveContext.setPlan/startRound/recordToolCall 和 PlanTracker.updatePlanProgress/checkPlanning。用后已删除临时目录，git status 与开始时一致，只剩其他包的在途改动。\n   - 单动作场景：计划为“1. <步骤> / 2. 阅读 src/server.ts”，分别执行一次 ls、cat package.json、npm test。\n     - 0b65fde：下面这些步骤一律变成 [done,pending]，unplanned=0：“理解 git 状态机实现”“分析 git 仓库状态同步流程”“阅读 git 状态管理逻辑”“Read how the parser handles git status output”，另外“理解 gitStatus 解析器”“理解 Git 状态缓存”也一样。\n     - 0b65fde^：全部是 [pending,pending]，unplanned=1。\n     - 对照：“梳理状态机实现”在两个版本上都是 pending，说明误完成只来自新增的 git 分支。\n   - 完整链路：计划为“概览 / 理解 git 状态机实现 / 搜索重试 / 总结”，第 2 轮 structure，第 3 轮 ls，第 4 轮 search，第 5-8 轮读 src/a~d.ts。\n     - 0b65fde：第 3 轮后为 [done,done,pending,pending]。最终 unplannedActions=0、consecutiveOffPlan=0。第 6/7/8 轮 checkPlanning 都返回 null，第 9 轮返回“📋 计划进度回顾 (第 9/24 轮)”，被误完成的步骤会被列为已完成。\n     - 0b65fde^：第 3 轮后第 2 步仍是 pending。第 8 轮返回“📋 计划偏差检查 (第 8/24 轮)”。\n     - 这与主张描述的后果链一致：误完成之后，真实偏离被“计划耗尽”保持吞掉，周期回顾把没做过的步骤列为已完成。\n\n3. 包边界与授权。核对了 wakeflow-ledger 里 run15c-args.json 的 L6-P16r6 包说明，原文是“terminal 只能完成没有文件目标、语义上就是‘执行命令/运行测试/查看状态’的步骤”。正向保持只要求“查看 git 状态”仍可完成。在父提交上“查看 git 状态”其实是 pending，git 分支是为满足这条而新加的，但没有锚定查看动作，于是把“理解 git 状态机实现”“阅读 git 状态管理逻辑”这类理解或阅读步骤也纳入了。\n\n   checkpoint-2026-10-12.md:216 记载，复查已把“‘git 状态机’被 git 状态分支命中”列为留给第七轮审计判定的非阻塞项。总控判定只涉及目录目标，没有任何用户或总控决定把这类误完成接受为取舍。\n\n   提交里新增注释“过宽命中只落在无文件目标步骤上，计划进度只是建议性信号”，是对旧有过宽分支的说明。它不能为本提交新引入、又未披露的回退开脱：这些步骤在父提交上是 pending，本提交才变成 done。\n\n4. 严重度判断（我的看法，不是总控判定）：低。影响只在 analyst 运行时的 planning nudge 内容，不涉及 API 或数据。但缺陷是真实的，由本提交引入，并且在生产调用路径上可达。"
+      },
+      {
+       "refuted": false,
+       "reasoning": "I could not refute the claim. I reproduced it independently, and every claimed fact holds.\n\nWhat I checked:\n1. Source. `git show 0b65fde` shows the commit adds `'|\\\\bgit\\\\s*(?:工作区|仓库)?\\\\s*(?:状态|status\\\\b)'` to the terminal.exec rule in SEMANTIC_STEP_RULES. Line 375 is confirmed. The branch is not tied to any verb such as 查看/检查, so any description containing \"git 状态\", \"git 仓库状态\" or \"git status\" matches it. The parent's terminal rule had no git/status branch at all. None of the commit's later changes touch PlanTracker.ts (`git log 0b65fde..HEAD` for that file is empty).\n2. Gate. The new file-target gate only blocks steps that have inspection file targets. Descriptions like \"理解 git 状态机实现\" have no file target, so the gate does not stop them and strategy 3 completes them directly.\n3. Comments and tests. Comment lines 360-363 call this branch \"查看工作区状态\", and the \"已知仍会过宽命中\" list does not mention it. The commit message calls it \"a narrow terminal branch\". The tests only add the positive case \"查看 git 状态\" and have no negative case such as \"git 状态机\".\n4. Package scope. The L6-P16r6 package text in workflows/run15c-args.json says terminal may only complete steps \"没有文件目标、语义上就是‘执行命令/运行测试/查看状态’\". Checkpoint line 216 also records \"‘git 状态机’被 git 状态分支命中\" as a non-blocking item left for round 7 to judge, which means the reviewers had already seen this behavior.\n\nMy own reproduction (separate from the claimant's probe):\n- I ran `git archive 0b65fde` and `0b65fde^` into AlembicAgent/tmp/skeptic-p16r6-gitstatus/{new,parent}, symlinked node_modules and AlembicCore, and wrote a one-off vitest probe. It goes through the real ActiveContext.setPlan/startRound/recordToolCall and PlanTracker.updatePlanProgress/checkPlanning. I deleted the directory afterwards, and the tracked working tree is unchanged.\n- Single-action case. Plan \"1. <step> / 2. 阅读 src/server.ts\", one terminal.exec of `ls`, `npm test` or `cat package.json`.\n  - On 0b65fde, these steps all end as [done,pending] with unplanned=0 and consecutiveOffPlan=0: \"理解 git 状态机实现\", \"分析 git 仓库状态同步流程\", \"阅读 git 状态管理逻辑\", \"Read how the parser handles git status output\", and one I added, \"理解 Git 状态缓存的失效策略\".\n  - On 0b65fde^, all of them are [pending,pending] with unplanned=1.\n  - Control: \"理解状态机实现\" (no \"git\") stays pending on both commits, so the new branch alone causes the change.\n- Full chain (the claimant's plan and action sequence).\n  - On 0b65fde, after round 3 the state is [done,done,pending,pending] and ends as [done,done,done,pending] with unplanned=0 and consecutiveOffPlan=0. checkPlanning returns null for rounds 6/7/8 and the round-9 \"📋 计划进度回顾\" under \"✅ 已完成\" lists \"理解 git 状态机实现\", even though only `ls` was run.\n  - On 0b65fde^, step 2 is still pending after round 3. Round 8 returns \"📋 计划偏差检查 … 已连续 3 轮偏离 … 计划外行为: 4 次\", with the step under \"未完成\".\n\nConclusion: the regression is real and new in this commit. A no-file-target reading/understanding step that only contains the phrase \"git 状态\"/\"git status\" is now completed by any terminal command. That goes beyond what the package allows, it is missing from the known-over-broad list, and the full consequence chain from r5 (false completion, deviation swallowed by plan-exhausted hold, review listing an undone step as completed) appears unchanged. Severity is low, because plan progress is an advisory signal and the phrasing is fairly niche, but the defect claim itself stands."
+      }
+     ]
+    },
+    {
+     "severity": "low",
+     "file": "src/agent/context/exploration/PlanTracker.ts",
+     "claim": "被执行对象豁免这条分叉路径没有任何日志或诊断，违反仓库规则“任何跳过、短路都必须打印诊断”。触发条件是：步骤有 extractFileTargets 口径的文件目标，但这些目标全部落在 EXECUTED_OBJECT_SPAN_RE 区段内，被 inspectionFileTargets（第 989-1007 行）静默剔除。此时第 903-905 行直接让 terminal 语义回退完成步骤。同一文件里，门槛拦截路径有 #noteTerminalFileTargetGate，同类的技术名排除有 #noteTechNameExclusion（第 932-941 行），唯独这条豁免路径没有。而本包留下的残余误完成正好都走这条路径，例如“阅读并运行 scripts/check.sh 理解检查逻辑”被 ls 完成，所以事后回放偏离判断时完全看不出它来自豁免。",
+     "evidence": "复现方法同上一条的探针（log counts 用例）。用 vi.spyOn(Logger.getInstance(),'debug') 监听日志，计划“1. 阅读并运行 scripts/check.sh 理解检查逻辑 / 2. 阅读 src/server.ts”，执行一次 terminal.exec `ls`。在 0b65fde 上结果为 [done,pending]，这次调用期间 debug 调用列表 exemptLogs=[]，一条日志都没有。作为对照，被门槛拦下的“阅读 src/hooks/index.ts 理解执行 git hooks 的流程”每次 terminal 动作都会记一条 'semantic fallback blocked by file-target gate'。完整链路（结构 / 本步骤 / 搜索 / 总结，第 3 轮 ls）在 0b65fde 上同样表现为 consecutiveOffPlan=0，checkPlanning(9) 返回“计划进度回顾”，不会触发偏差检查。代码位置：`git show 0b65fde:src/agent/context/exploration/PlanTracker.ts | sed -n '895,911p;983,1007p'`。",
+     "status": "confirmed",
+     "votes": [
+      {
+       "refuted": false,
+       "reasoning": "结论：主张的核心成立，属于低严重度的诊断缺口，未能推翻。但主张里有一处说法过头，需要更正。\n\n实际验证了什么：\n1. 读了 git show 0b65fde 的完整 diff 和提交说明，又读了 0b65fde 版 PlanTracker.ts 第 375-395、590-720、815-1007 行。看到的情况：策略 3 在 terminal 下调用 inspectionFileTargets(step.description)。如果文件目标全部落在 EXECUTED_OBJECT_SPAN_RE 区段内（第 1000-1002 行的 continue），返回空数组，于是走 `if (inspectionTargets.length === 0) return finish(step)`。这时 gated 为空，finish 不会调用 #noteTerminalFileTargetGate，这条路径上也没有别的 logPlanDiagnostic。\n2. 真实调用链：AgentRuntime.ts:2132 调用 tracker.updatePlanProgress，经 ExplorationTracker.updatePlanProgress（第 744-765 行）进入 PlanTracker.updatePlanProgress，再到 #findMatchingStep。ExplorationTracker 只在 skippedFailed/NonExploration 大于 0 时记日志，updatePlanProgress 只对 continued、exhaustedHeld、completedPlanOffPlan 记日志。普通的“完成步骤”在整条链上都没有日志。\n3. 实测：用 git archive 0b65fde 解到 tmp 下的临时目录，写了一次性 vitest，同时监听 Logger 的 debug/info/warn/error 四个方法：\n   - “1. 阅读并运行 scripts/check.sh 理解检查逻辑 / 2. 阅读 src/server.ts”跑 terminal.exec ls，结果为 [done,pending]，consecutiveOffPlan=0，日志 []。\n   - 换成 ExplorationTracker.resolve({source:'system',strategy:'analyst'}) 走真实委托路径，同样是 [done,pending]，日志 []。\n   - 对照组“阅读 src/hooks/index.ts 理解执行 git hooks 的流程”跑 ls，结果为 [pending,pending]，并且有一条 debug：'terminal.exec semantic fallback blocked by file-target gate ...'。\n   所以在真实路径上，豁免分支确实没有任何诊断。\n4. 同类先例：#noteTechNameExclusion 来自提交 0ed0a4c（审阅包 L6-P16r3）。它记的正是“某 token 被排除出文件目标，导致硬门槛不再作用于它”。被执行对象豁免的结构与它相同：把出现位置排除出待检视目标，terminal 门槛因此不生效。却没有对应的诊断。另外，豁免是实施者在包说明之外加的放宽：包说明写的是“与 read/outline 硬门槛同一口径”。复查已登记的窄洞（ls 完成“阅读并运行 scripts/check.sh”）也正好走这条静默分支。按仓库规则“跳过、短路必须打印诊断，便于回放”，这算成立的缺口。run15c 复查的非阻塞项里也列了“豁免分支无诊断日志”。\n\n为什么没能推翻：\n- 我试过的反驳点一：豁免分支的结果和父提交 0b65fde^ 完全相同。我在父提交快照上跑了同一个探针，也是 [done,pending]、日志 []。和无文件目标的“运行单元测试”被 npm test 完成一样，属于原有的静默语义回退。提交说明也把日志口径限定为 gate-changed matches。\n- 但这只说明“结果没变”，不能说明“这个分叉可以不记”。豁免本身是新代码里的启发式判定，而且已知有漏洞，正是回放时最需要看到的那一类分叉。\n\n需要更正的部分：\n- “同一文件里唯独这条豁免路径没有日志”不成立。#findMatchingStep 里还有几条分支同样不记日志：read/outline 硬门槛的 continue、总结步骤的 continue、整批读取失败时的 return null，以及所有常规完成。所以这个文件并没有“每个分叉都记日志”的惯例。\n- 严重度应定为 low：只是可观测性缺口，不改变匹配结果，不影响正确性。\n\n其他说明：临时目录 tmp/skeptic-0b65fde-exemptlog 和 tmp/skeptic-0b65fde-exemptlog-parent 已删除。没有改动任何受 git 跟踪的文件，也没有做任何 git 写操作。"
+      },
+      {
+       "refuted": false,
+       "reasoning": "我没能推翻这条主张，它可以按原样复现。\n\n实际验证内容：\n1) 读了 git show 0b65fde 的 PlanTracker.ts。PlanTracker 在 0b65fde 之后到 HEAD 没有提交改动，工作树也没有改它，所以在途的 run12b 改动不影响结论。被引的行号都对得上：\n   - 第 901-905 行：terminal 下先算 inspectionTargets，结果为空就直接 return finish(step)，finish 只在 gated 非空时记日志。\n   - 第 989-1007 行：inspectionFileTargets 在第 1001-1003 行用 continue 剔除落在 EXECUTED_OBJECT_SPAN_RE 区段里的文件目标，这里没有任何日志。\n   - 第 931-941 行：#noteTechNameExclusion 处理的是同类的“把 token 排除出文件目标、让硬门槛不作用于它”，它会记一条 debug。\n2) 用 git archive 0b65fde 在 scratchpad 建了纯快照，旁边用符号链接接上 AlembicCore 和 node_modules，写了一次性探针 zz-probe-exempt.test.ts。探针对 Logger 的 debug/info/warn/error/log/trace 全部 spy，然后用 vitest 单独跑。4 个用例都通过，输出如下：\n   - 豁免用例。计划为“1. 阅读并运行 scripts/check.sh 理解检查逻辑 / 2. 阅读 src/server.ts”，执行一次 terminal.exec ls。结果 statuses=[done,pending]，consecutiveOffPlan=0，unplannedActions=0，期间所有日志级别都是空的 []。\n   - 门槛对照。计划为“阅读 src/hooks/index.ts 理解执行 git hooks 的流程”，同样执行 ls。结果 [pending,pending]，并且恰好有一条 debug：'semantic fallback blocked by file-target gate ... no step matched this action'。\n   - 基线。“运行单元测试”这类没有文件目标的步骤被 ls 完成时也没有日志，说明普通语义回退本来就不记日志。\n   - 完整链路。计划为结构 / 本步骤 / 搜索 / 总结，第 3 轮执行 ls。第 3 轮后状态为 [done,done,pending,pending]，consecutiveOffPlan=0。之后第 4 轮搜索、第 5-7 轮读 3 个无关文件，结果 consecutiveOffPlan 一直是 0。checkPlanning(8) 返回 null。checkPlanning(9) 返回“📋 计划进度回顾”，并把“阅读并运行 scripts/check.sh 理解检查逻辑”列为已完成。全程只有 exhaustedHeld 诊断和 ActiveContext 的授权日志，没有任何一条能看出第 2 步是靠被执行对象豁免完成的。\n3) 判断：\n   - 豁免确实会改变门槛的决策：如果没有它，该步骤会被门槛拦下并记日志。它也属于仓库规则明列的“跳过/短路”分叉。\n   - 同一文件里，同类的技术名排除有专门诊断，这里却没有，形成不一致。\n   - 可能的反驳是：豁免只是回到提交前的普通语义回退行为，而普通回退本来就不记日志。但这挡不住主张：提交说明自称“a debug log records gate-changed matches”，而豁免正是门槛内部决定“不拦”的分支。何况这里被完成的是一个带阅读意图、带文件目标的步骤，执行的却只是无关的 ls，事后回放确实看不出原因。\n   - 另外，第 2 条中的完整链路输出也和源码注释“这条规则的过宽命中只会落在没有文件目标的步骤上”相矛盾。\n   - 这是诊断缺失，严重度偏低，但主张描述的行为可以真实触发，证据也属实。\n4) 探针快照目录已删除；git status 与开始时一致，没有动任何受跟踪的文件，也没有做任何 git 写操作。"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "key": "L4-P34r6",
+   "commit": "c64c3de",
+   "verdict": "sound",
+   "summary": "结论：sound。c64c3de 的主张要求补齐两件事：8be39e6 漏掉的 overview 测试覆盖，以及 overview 的披露。这两件都已真正落地。\n\n源码方面，graph.ts 只在 handle() 的 overview 分支前加了 5 行简体中文注释，过滤注释后 diff 为空，运行时行为没有变化，也就不可能引入新的行为缺陷。公开面没有变化：quick 快照里 public-api-boundary 仍为 15 个出口，没有改导出。\n\n测试方面，新增 describe 'graph.overview failure shares the query failure contract' 共 8 个用例，覆盖以下内容：\n- 4 种不可打印的拒绝值；\n- 同步抛出时的完整文案和完整诊断数组；\n- 普通错误对照组；\n- 读取中取消；\n- 经 ToolRouterAdapter 时 envelope 的 warnings。\n\n把 graph.ts 换回 8be39e6 之前（684f9b6）的版本后，其中 6 个用例变红。另做了两处只影响 overview 的变异（把 getOverview 标成 legacy、overview 不带 path），8 个用例全部变红。说明这些测试不是自证式的，断言针对的是可观察的输出。query 侧的辅助函数只是提到外层 describe，用 -w 比较后 query 用例的断言内容没有变化。\n\n我用 12 个对抗探针在 c64c3de 上试过，没有构造出 overview 失败口径与 query 不一致的输入，涉及双层不可打印原因、原因里注入键、Symbol.toPrimitive、resolve 已撤销的 Proxy、以不可打印的 reason 取消、同步抛出经 adapter 等情形。包说明写的是“带 legacy 痕迹”，实施者钉住的是“不记 LEGACY”。这与 kernel 读取表、宿主端口事实以及审计两票的结论一致，不算偏离。规则方面：没有新增 catch、as any 或非 Error 的源码 throw，花括号齐全，注释为简体中文。对 ../Alembic 和 ../AlembicCore 没有可见影响。\n\n不进 issues 的问题（按本轮口径写在这里）：\n1. graph.ts:223-227 的注释说 overview 失败文案总带 path=projectGraph.getOverview，但取消先于首次读取时没有 path。探针 P2 得到的是 'Graph overview aborted: aborted'。属于注释措辞问题，行为正确。\n2. 测试块注释说“父提交上 overview … 只剩 'Graph overview failed: …'”，这也不准确。c64c3de 的父提交 0b65fde 已含 8be39e6 的修复，这里指的其实是 684f9b6。另外，getter 抛出无原型对象时，旧行为是 handle() 直接拒绝，而不是 'Graph overview failed'。\n3. overview 上 Symbol message 的变化（旧为 'Graph overview failed: Cannot convert a Symbol value to a string'，新为 'Graph overview error: Symbol(…) (path=…)'）没有专门用例。共享代码由 query 侧的 Symbol 用例守护，属于纯覆盖缺口。\n\n提交说明补记段漏写了 Symbol message 和 handle() 拒绝两种旧行为，已按“提交说明”口径记在 leadsTriage。台账补记已在 checkpoint-2026-10-12.md 第 217、219 行落地。\n\n范围外但真实的问题仍是那一条：端口属性 getter 抛出不可打印的值时，handle() 外层 catch 的 String(err) 会让 handle() 拒绝，adapter 兜底为 tool_handler_threw。父提交上的行为相同，不属于 I23，建议另立包处理。",
+   "leadsTriage": [
+    {
+     "lead": "复查 nonBlocking#1：graph.ts:223-227 新注释称 overview 失败文案总带 (path=projectGraph.getOverview)，但取消先于首次读取时没有 path",
+     "disposition": "accepted-tradeoff",
+     "note": "注释确实不精确。探针 P2 用预先 abort 的信号调用 overview，得到 'Graph overview aborted: aborted'，不带 path，与 query 侧已钉住的“取消先于读取不留痕”一致。行为本身正确，只是注释措辞问题，不影响正确性判断。按本轮口径不写进 issues，已写进 summary。"
+    },
+    {
+     "lead": "复查 nonBlocking#2：overview 和 query 都没有 timeout 状态的测试",
+     "disposition": "not-real",
+     "note": "readGraph 调 runOperation 时只传 { abortSignal: ctx.abortSignal }，没有 timeoutMs，timeout 取 Infinity，永远不会触发。外部 abort 即使 reason 是 TimeoutError，runOperation 也一律记为 aborted（operation.ts 的 abort 回调）。所以 graph 的 timeout 分支在 query 和 overview 上都到不了，不存在可测的行为缺口。"
+    },
+    {
+     "lead": "复查 nonBlocking#3 与实施者 notes 的“可见行为变化”段：台账补记尚未执行；提交说明照抄了补记段",
+     "disposition": "accepted-tradeoff",
+     "note": "一是台账补记：checkpoint-2026-10-12.md 第 217、219 行已补记 8be39e6 漏写的 overview 变化，这一点已经不成立。二是提交说明：c64c3de 的补记段只写了“从 'Graph overview failed: <字符串化错误>' 变为 …”，与实测不完全相符。在 684f9b6 的 graph.ts 上跑探针：getter 抛出无原型对象时，旧行为是 handle() 直接拒绝（O2：rejected 'Cannot convert object to primitive value'），经 adapter 是 'Tool execution error (graph.overview): …' 加 tool_handler_threw，而不是 'Graph overview failed'。message 为 Symbol 的 Error 在 overview 上也有可见变化：旧为 'Graph overview failed: Cannot convert a Symbol value to a string'（O1），新为 'Graph overview error: Symbol(sym) (path=projectGraph.getOverview)'（P1），补记段没写。按本轮口径这属于提交说明问题，只在台账补记。"
+    },
+    {
+     "lead": "复查 nonBlocking#4 与实施者 notes#3 范围外发现之一：handle() 外层 catch 的 String(err) 仍会抛错",
+     "disposition": "out-of-scope-real",
+     "note": "探针 P5 在 c64c3de 上复现：projectGraph.getOverview 是一个抛出 Object.create(null) 的 getter 时，handle() 以 TypeError 'Cannot convert object to primitive value' 拒绝。经 ToolRouterAdapter 时兜底为 'Tool execution error (graph.overview): …'，并带 tool_handler_threw。父提交上的行为相同，不是本提交引入的回归。这时还没有调用任何读取器，不属于 I23，建议另立包。"
+    },
+    {
+     "lead": "复查 nonBlocking#4 与实施者 notes 范围外发现之二：诊断码 GRAPH_QUERY_UNPRINTABLE_ERROR 带 QUERY 前缀，overview 也在用",
+     "disposition": "accepted-tradeoff",
+     "note": "改名属于公开诊断码变化，需要另行决定。本包按 query 口径沿用，并在 graph.ts:225 注明。../Alembic 和 ../AlembicCore 里 grep GRAPH_QUERY_ 都没有命中，沿用不影响任何消费者。"
+    },
+    {
+     "lead": "实施者 notes#1：工作树里有其他包的在途改动，本包没有碰；git show --stat 只有两个文件",
+     "disposition": "not-real",
+     "note": "git show c64c3de --stat 只有 graph.ts（+5 行，全部是注释）和测试文件。审计结束时 git status 与会话开始时完全一致。这是过程记录，不是缺陷。"
+    },
+    {
+     "lead": "实施者 notes：包文件集里的 knowledge/queries.ts 未改动",
+     "disposition": "not-real",
+     "note": "本条主张只涉及 graph.overview，queries.ts 与之无关，不改是正确的。"
+    },
+    {
+     "lead": "实施者 notes 和复查 reviewSummary 中回答用户“为什么会出现韩文”的部分",
+     "disposition": "not-real",
+     "note": "本包不涉及韩文。韩文来自 684f9b6 和 742b7b5（L6-P3）。用户已决定不再追韩文正反句（台账第 218 行），这里不作为缺陷。"
+    },
+    {
+     "lead": "自查：包说明要求“钉住其失败结果带 legacy 痕迹”，实施者却钉住了“不记 GRAPH_QUERY_LEGACY_READER”，是否偏离包说明",
+     "disposition": "not-real",
+     "note": "GRAPH_QUERY_HOST_READERS（kernel/registry.ts:468-517）里没有 overview 条目，getOverview 由 handle() 用 legacy=false 直接构造。宿主 ../Alembic/lib/tools/ProjectGraphPorts.ts:187/420 提供 getOverview，它是生产端口。包说明同时写了“与 query 同一口径”，query 的非 legacy 主读取器失败时同样不记 LEGACY。审计两票也都写明“getOverview 不是 legacy 读取器，所以没有 LEGACY 诊断”。实施者的解读与证据一致。"
+    }
+   ],
+   "claims": []
+  },
+  {
+   "key": "L4-P12r6",
+   "commit": "42c0cdb",
+   "verdict": "defect",
+   "summary": "结论：主张 1 只修好了一部分，判定为 defect，严重度 low。\n\n**主张 1：修好了一部分**\n- 修好的部分：审计列出的两类输入，即 name getter 抛错的 Error、getPrototypeOf trap 抛错的 Proxy，现在都正确整体回落为 unreadable-tag:unknown，审计记 success。新测试在 42c0cdb^ 上会失败（RED），在 42c0cdb 上通过。\n- 没修好的部分：errorNameOf 和 safeToken 会把宿主给的非字符串 name 原样返回，这个值在 922 行的模板字面量里还会再强转一次，而这一步在 try 外面。宿主让 name 返回一个有状态的对象（toString 或 Symbol.toPrimitive 第二次调用时抛错），exit 0 的执行就仍会被改判为 '[exit 1]\\n<宿主异常消息>'，带 terminal_execution_failed 和 executor-threw。如果第二次强转返回非法文本，这段文本会绕过 safeToken，进入诊断和 warn。我在公开入口实测复现了这两种情况，最小修法是让 errorNameOf 只接受 string 类型的 name。\n\n**主张 2：成立**\n无字段普通对象保持静默、每个字段只读一次，这两条契约现在已有测试钉住。四类变异（去掉 Object 静默；sandboxed、fallbackUsed、degradeReason 重复读取）都会让测试失败。这些钉子测试在旧代码上本来就通过，这是有意为之。\n\n**仓库规则**\n- catch 都写成 (nameErr: unknown)，没有 as any，测试只抛出 Error，花括号齐全，注释用简体中文。\n- 回落路径由调用方的 terminal_executor_result_normalized 诊断和 warn 留痕。\n- 唯一的规则偏差是 unknown 标记有歧义，我归为已接受的取舍。\n\n**范围**\n- 只改了包内两个文件，新增函数是模块私有的，没有新增或改动 export，公开面不受影响。\n- 包说明里没有新的用户决定，改法与审计给出的最小修法一致。\n\n**跨仓库影响**\n宿主 Alembic 的 SandboxExecutorBridge 总是返回带 sandboxed 和 fallbackUsed 字段的普通对象，走不到无字段或标签分支。AlembicCore 不消费这条路径。所以对宿主和 Core 都没有可见影响。\n\n**线索**\n- 范围外线索已实测成立：压缩器、执行器抛 Proxy，以及 stdout getter 抛错。其中压缩器抛 Proxy 时，本应回落的压缩失败会整体变成执行失败，还被错误归类为 executor-threw。建议另开包统一修 errorNameOf。\n- 提交说明与实测不符的地方按本轮口径记为 accepted-tradeoff。\n\n**清理**\n临时快照 tmp/audit7-42c0cdb 已删除，没有修改任何受跟踪文件，也没有做 git 写操作。",
+   "leadsTriage": [
+    {
+     "lead": "nonBlocking[0]：unreadableTagErrorName 读不出类名时记 'unknown'，safeToken 遇到不合法类名时也返回 'unknown'，两种情况在日志里都是 unreadable-tag:unknown，分不出来",
+     "disposition": "accepted-tradeoff",
+     "note": "这是审计给出的最小修法，契约一致。日志能看出触发条件（标签 getter 抛错）和走的路径（整体回落），只是“类名为什么不可用”这一层细分合并了，不影响结果判定。要加强可以改用单独的标记。"
+    },
+    {
+     "lead": "nonBlocking[1] 和 notes 的范围外发现：terminal.ts 还有三处 errorNameOf 没加守卫（422 executor-threw、999 审计 sink、1142 压缩器）；normalizeExecutorResult 和 normalizeTerminalDiagnostics 读字段时没防 getter 抛错",
+     "disposition": "out-of-scope-real",
+     "note": "实测成立，用 post 快照探针 zz-audit7-lead.test.ts 跑过。压缩器抛出 getPrototypeOf trap 会抛错的 Proxy 时，结果是 data=\"[exit 1]\\nproto boom HOST-SECRET\"、terminal_execution_failed、审计 failure:executor-threw:error，原本应走的回落路径（压缩失败退回原文）整体变成执行失败，还被错误归类为 executor-threw；同一位置抛普通 Error 时能正确回落，记 terminal_compressor_failed、审计 success。stdout getter 抛错时 data=\"[exit 1]\\nstdout boom HOST-SECRET\"。执行器抛同样的 Proxy 时 data=\"[exit 1]\\nproto boom HOST-SECRET\"。issues 里报的“非字符串 name 被二次强转”这一根因同样存在于这些调用点。建议另开包统一修 errorNameOf/safeToken，确保它们只返回字符串，并对抛错免疫。"
+    },
+    {
+     "lead": "nonBlocking[2]：biome 对 test/runtime-terminal-safety.test.ts:682 报 noTemplateCurlyInString 警告",
+     "disposition": "not-real",
+     "note": "42c0cdb^ 上同一处已有这条警告（681 行），本提交加了一行 import，行号后移到 682，不是本提交引入的，也不是行为缺陷。biome 对两个包文件的检查结果是 0 error、1 warning。"
+    },
+    {
+     "lead": "notes[0]：流程记录，包括锁、stat 只有两个包文件、工作树里其他包的在途改动，以及用户问的“为什么会出现韩文”",
+     "disposition": "not-real",
+     "note": "git show --stat 42c0cdb 确认只改了 terminal.ts 和 runtime-terminal-safety.test.ts，工作树里的在途改动（脱敏、证据台账）不属于本提交。韩文来自另一个包 L6-P3r5，和本包无关；按本轮口径，不追“韩文正反两句被判为同一条”的问题。"
+    },
+    {
+     "lead": "提交说明（及 notes[1] 的“可见行为变化”）称“宿主异常消息不再进入模型可见文本、诊断或日志”“其余输入的行为不变”",
+     "disposition": "accepted-tradeoff",
+     "note": "提交说明与实测不完全相符。第一，输入 A 和 I（name 是有状态的对象）下，宿主异常消息仍然进入模型可见的 data；输入 B 下宿主文本进入诊断和 warn。第二，name 为 Symbol、或 toString 第一次强转就抛错的 Error，也从改判失败变成了整体回落，可见行为变化清单没有列出这种情况（这一变化本身是改进）。按本轮口径只在台账补记，对应的行为缺陷已经写进 issues。"
+    }
+   ],
+   "claims": [
+    {
+     "severity": "low",
+     "file": "src/tools/runtime/handlers/terminal.ts",
+     "claim": "主张 (1) 的根因只消除了一部分。unreadableTagErrorName（934-943 行）用 try 包住了 errorNameOf(err)，但 errorNameOf（626-628 行）对 Error 直接返回 safeToken(err.name)，而 safeToken 只用 SAFE_TOKEN_RE.test(value) 做检查（test 内部会把值强转成字符串），然后把原值原样返回，没有确认它是 string。宿主可以让 name 返回一个对象，这个对象的 toString 或 Symbol.toPrimitive 第一次返回 'Error'，第二次抛错。第一次强转发生在 try 里的正则检查，能通过；第二次强转发生在 describeFieldlessDiagnostics catch 块里的模板字面量 `unreadable-tag:${...}`（922 行），已经在 try 外面。第二个异常于是从同一个 catch 冒出去，现象和主张描述的一样：exit 0 的执行被改判为 '[exit 1]\\n<宿主异常消息>'，带 terminal_execution_failed，审计记 failure:executor-threw:error。同一根因还有另一个表现：第二次强转如果返回带空格等非法字符的宿主文本，这段文本会绕过 safeToken 的字符集限制，直接进入 terminal_executor_result_normalized 的诊断消息和 warn 日志。",
+     "evidence": "复现步骤：git archive 42c0cdb^ 和 42c0cdb，分别解到 tmp/audit7-42c0cdb/{pre,post}/AlembicAgent，软链 AlembicCore 和 node_modules。写一次性探针 test/zz-audit7-probe.test.ts，走公开入口 new ToolRouter().parseToolCall('terminal',{action:'exec',params:{command:'npm test'}}) 加 router.execute。sandboxExecutor.exec 返回 {stdout:'ok',stderr:'',exitCode:0,diagnostics:{get [Symbol.toStringTag](){throw thrown()}}}，runtime.terminalIntent={network:'none'}，auditSink 收集审计。运行：PROBE_OUT=<file> npx vitest run --maxWorkers=1 test/zz-audit7-probe.test.ts。在 post（42c0cdb）上的结果：\n- 输入 A：thrown = 一个 Error，name 由 getter 返回对象 {toString(){第 1 次返回 'Error'，第 2 次 throw new Error('second boom HOST-SECRET')}}。结果 data=\"[exit 1]\\nsecond boom HOST-SECRET\"，codes=[terminal_execution_failed]，audit=failure:executor-threw:error。\n- 输入 I：name 是 {[Symbol.toPrimitive]()，第 1 次返回 'Error'，第 2 次抛 'prim boom HOST-SECRET'}。结果 data=\"[exit 1]\\nprim boom HOST-SECRET\"，其余同 A。\n- 输入 B：toString 第 1 次返回 'Error'，第 2 次返回 'HOST SECRET leaked text'。诊断消息和 warn 都是 'diagnostics=unreadable-tag:HOST SECRET leaked text; ...'，绕过了 safeToken。\n对照组在 post 上都正确整体回落为 unreadable-tag:unknown，审计为 success：本包修的 name getter 抛错、Proxy getPrototypeOf 抛错，以及 Symbol 类型的 name。\n修法建议：errorNameOf 先把 name 读成 unknown，用 typeof === 'string' 判断后再走 safeToken，非字符串时回退到 describeType；或者在 unreadableTagErrorName 的 try 里拼出最终字符串。新测试只覆盖了抛错 getter 和 Proxy 两种输入，没有覆盖非字符串的 name。",
+     "status": "confirmed",
+     "votes": [
+      {
+       "refuted": false,
+       "reasoning": "没能推翻。这个主张在真实的公开调用链上能复现。\n\n我实际验证了下面几件事：\n1. 读源码。git show 42c0cdb 的结果是：describeFieldlessDiagnostics 的 catch 改成返回 `unreadable-tag:${unreadableTagErrorName(err)}`（922 行）；unreadableTagErrorName（934-943 行）用 try 只包住了 errorNameOf(err) 这一步。errorNameOf（626-628 行）对 Error 直接返回 safeToken(err.name)，safeToken（621-623 行）只做 SAFE_TOKEN_RE.test(value)，test 内部会对值做一次 ToString，然后把原值原样返回，没有 typeof 判断。所以 name 是对象时，第一次 ToString 发生在 try 里面，第二次发生在 922 行的模板字面量里，已经在 try 外面。git diff 42c0cdb HEAD 显示 terminal.ts 之后没有改动，HEAD 和被审提交是同一份代码。\n2. 实测。我用 git archive 把 42c0cdb^ 和 42c0cdb 分别解到 tmp/ 下的临时目录（tmp 被 git 忽略），软链 AlembicCore 和 node_modules，写了一次性探针，走公开入口 new ToolRouter().parseToolCall('terminal',{action:'exec',params:{command:'npm test'}}) 加 router.execute。宿主 sandboxExecutor.exec 返回 exit 0，diagnostics 的 Symbol.toStringTag getter 抛出构造好的值。42c0cdb 上的结果：\n   - 输入 A：Error 的 name 返回对象，它的 toString 第 1 次返回 'Error'、第 2 次抛 Error('second boom HOST-SECRET')。结果 data=\"[exit 1]\\nsecond boom HOST-SECRET\"，codes=[terminal_execution_failed]，audit 为 failure / executor-threw:error。和主张一致，宿主异常消息进了模型可见文本。\n   - 输入 I：用 Symbol.toPrimitive，第 2 次抛字符串。同样被改判为失败（terminal_execution_failed，audit 失败），但 data 是 \"[exit 1]\\nCommand failed\"，原因是抛出的不是 Error，消息没有回显。主张里写的 data 与此不符，应该是它的探针抛的是 Error。分类错误这一现象本身成立。\n   - 输入 B：toString 第 2 次返回 'HOST SECRET leaked text'。诊断消息和 warn 日志都是 'diagnostics=unreadable-tag:HOST SECRET leaked text; ...'，绕过了 safeToken 的字符集限制，和主张一致。\n   - 对照组（name getter 抛错、Symbol 类型的 name、普通 Error）在 42c0cdb 上都正确回落，分别记为 unreadable-tag:unknown、unknown、Error，审计为 success。在 42c0cdb^ 上，前两个对照组会被改判为失败，说明提交确实修好了它声明覆盖的输入；输入 A 和 B 修复前后的表现完全相同，说明提交没有覆盖这一类输入。\n3. 结论。这个提交自称修复根因“errorNameOf 自身可能再抛错”，并承诺“宿主异常消息不再进入模型可见文本、诊断或日志”。但对 name 不是字符串、ToString 结果前后不一致的宿主值，第二次强转在 try 外面，所以同一个承诺仍然会失效。触发条件和该提交自己的测试属于同一威胁模型（宿主对象带有恶意或异常的 getter），在真实调用路径上可达，不是理论推演。该提交的“范围外发现”只提到了另外三个调用点，没有提到这个函数内部的缺口。这不是新引入的回归，属于修复不完整。新增测试只覆盖了 name getter 抛错和 Proxy 两种输入，没有非字符串 name 的用例。\n\n临时目录 tmp/skeptic-42c0cdb-callchain 已删除。工作树只剩原有的 run12b 在途改动，没有修改任何受 git 跟踪的文件。"
+      },
+      {
+       "refuted": false,
+       "reasoning": "我试着推翻这条主张，没有成功，它能实际复现。\n\n一、读源码。看的是 42c0cdb 的 src/tools/runtime/handlers/terminal.ts。HEAD 和工作树相对 42c0cdb 都没有改过这个文件：git log 42c0cdb..HEAD 为空，git diff HEAD 也为空。\n- safeToken（621 行）是 `SAFE_TOKEN_RE.test(value) ? value : 'unknown'`。RegExp.prototype.test 内部对参数做一次 ToString，检查通过后原样返回原值，不保证返回的是 string。\n- errorNameOf（626 行）对 Error 直接把 err.name 交给 safeToken。\n- unreadableTagErrorName（934-943 行）的 try 只包住 errorNameOf(err) 这一次调用。\n- 922 行的模板字面量 `unreadable-tag:${...}` 会对返回值做第二次 ToString。这一步在 describeFieldlessDiagnostics 的 catch 块里，已经出了 unreadableTagErrorName 的 try。因此第二次强转抛出的异常会冒出去。\n\n二、实测。用 git archive 42c0cdb 解到仓库内被 git 忽略的 tmp/skeptic-42c0cdb-name，软链 AlembicCore 和 node_modules。写一次性探针，走公开入口：new ToolRouter().parseToolCall('terminal',{action:'exec',params:{command:'npm test'}}) 加 router.execute。executor 返回 {stdout:'ok',stderr:'',exitCode:0,diagnostics:{get [Symbol.toStringTag](){throw thrown()}}}，runtime.terminalIntent={network:'none'}，auditSink 收集审计。用 npx vitest run --maxWorkers=1 运行，结果如下：\n- A：Error 的 name getter 返回一个对象，它的 toString 第 1 次返回 'Error'，第 2 次抛错。结果 data=\"[exit 1]\\nsecond boom HOST-SECRET\"，codes=[terminal_execution_failed]，audit 为 failure / executor-threw:error。exit 0 的执行被改判为失败，宿主异常消息进入模型可见文本。\n- I：改用 Symbol.toPrimitive，第 2 次抛错。结果 data=\"[exit 1]\\nprim boom HOST-SECRET\"，其余同 A。\n- B：toString 第 2 次返回 'HOST SECRET leaked text'。诊断消息和 warn 日志里都出现 'diagnostics=unreadable-tag:HOST SECRET leaked text; ...'，宿主文本绕过了 safeToken 的字符集限制，audit 为 success。\n- 对照组：普通 Error 记 unreadable-tag:Error；name getter 抛错和 Symbol 类型的 name 都正确回落为 unreadable-tag:unknown，audit 为 success。Symbol 能回落，是因为它在 test 的 ToString 阶段就在 try 里抛错了。\n\n三、结论。这个提交声称修复后“宿主异常消息不再进入模型可见文本、诊断或日志”，第二个异常不再冒泡。它防的是同一类恶意宿主对象：抛错的 getter、抛错的 Proxy trap。而有状态的 toString 或 toPrimitive 照样能在 try 外触发第二次强转，现象和提交声称修掉的完全一样。所以主张成立：根因只消除了一部分，新增测试也没有覆盖非字符串的 name。\n\n临时目录已删除，没有修改任何受 git 跟踪的文件。"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "key": "L3-P6f",
+   "commit": "a195d61",
+   "verdict": "sound",
+   "summary": "结论：sound。a195d61 真正补上了 L3-P6e 确认的测试缺口。它只新增了 test/knowledge-review-queue-limit.test.ts 里的 5 个用例和文件头注释，没有删除行，没有改 src、docs、package.json，公开面仍是 15 个精确出口，也没有混入 run12b 的在途改动。\n\n1）主张根因：父提交的 18 个用例在 M1（删掉 id tie-break）、M3（undated 不计数）、M4（负数当作有 deadline）下全部通过，我复现了。换上新用例后，这三个变异都被杀死。我额外加的 9 个变异也全部被杀死，包括 localeCompare、numeric 比较、tie-break 只在一组生效、undated 映射成 0、undated 只按切片计数、raw>=0。我找不到提交后仍能让这三条规则被悄悄破坏而测试通过的改法。唯一的残留是 clamped 路径上的 tie-break 没有单独用例，但排序函数是共用的，不影响判断。\n\n2）规则：新增代码没有 catch、as any 或 throw，if 都带花括号，注释是简体中文。本包没有新增运行时分支，所以没有新增日志的要求。biome 无问题，新增段没有类型错误。\n\n3）测试质量：期望值是手写的常量序列（大小写混排、'entry-10' 和 'entry-9'、组内倒序、负数和 0 混排），不是照抄实现算出来的。undated 计数用 \\bundated=(\\d+)\\b 精确抽取，避免把 13 误认成 1。这些用例在提交前的源码上会通过，因为本包是只补测试；RED 证据来自变异，这是包性质决定的，可以接受。\n\n4）范围：严格按包说明执行，只补测试。用户决定（默认 limit 和带内诊断）没有被改动。\n\n5）跨仓：本提交只动测试，对宿主和 Core 没有可见影响。Alembic 的 HTTP staging-review-queue 直接调 Core，MainToolAvailability 只核对操作名。\n\n需要总控注意（范围外但真实，未计为本提交的缺陷）：本提交按包说明钉住的规则“负 deadline 视为无 deadline、排最后”，和 Core checkAndPromote 的语义冲突。Core 只把 0 当作永远 waiting，负数会被当作已到期，下一次 sweep 就晋级。探针证实：缺省切片会把 deadline=-5 的条目切掉，同时把 deadline=1 的条目排在第一，而 Core 会在同一轮把两者一起晋级。这个行为来自 b35e15a，只有损坏数据会触发，属于 low。但新用例 (c) 正好把与 Core 对齐的写法判为失败，把这个取舍冻结了。建议由总控或用户决定负 deadline 应该排最前还是排最后，再考虑开文档小包。提交说明里“非数值/非有限的 deadline 只可能来自其他宿主端口”不够严谨（Infinity 可以从 Core 透传），但行为一致，按口径只算提交说明问题。",
+   "leadsTriage": [
+    {
+     "lead": "nonBlocking[0]：按标准 RED 步骤只跑 test/knowledge-review-queue-limit.test.ts 结果是 PASS（23 passed），没有失败",
+     "disposition": "accepted-tradeoff",
+     "note": "本包只补测试，源码与 b35e15a 相同，所以 RED 只能靠变异来证明。我复现了：把父提交 a195d61~1 的测试文件放进 a195d61 快照，分别做 M1（删掉 id tie-break）、M3（undated += 0）、M4（raw > 0 改成 raw !== 0），每次都是 18 passed，说明原来的缺口确实存在；换成新测试文件后，三个变异都被杀死。"
+    },
+    {
+     "lead": "nonBlocking[1]：实施者报告的变异结果（M1 失败 3、M2 失败 5、M3 失败 3、M4 失败 3、M5 localeCompare 失败 1、M6 undated→0 失败 4）",
+     "disposition": "not-real",
+     "note": "这是证据，不是缺陷。我在 git archive a195d61 的快照里逐个复现，数字完全一致。另外加了 6 个变异，也全部被杀死：M7 负数不计入 undated（失败 3）、M8 tie-break 只在 undated 组生效（失败 2）、M9 tie-break 只在 dated 组生效（失败 2）、M10 undated 只按切片后的条目计数（失败 2）、M11 raw >= 0（失败 5）、M12 localeCompare numeric（失败 1）。"
+    },
+    {
+     "lead": "nonBlocking[2]：clamped 路径的 warn 用例里，两条 undated 条目的物理行序本来就是 id 序，所以没覆盖 clamped 路径上的 tie-break",
+     "disposition": "accepted-tradeoff",
+     "note": "属实。但 orderByStagingDeadline 由缺省路径和 clamped 路径共用（management.ts:305，projectReviewQueueResult 在 mode 分支之前调用它），排序没有只属于 clamped 的分支。M1/M2/M5 都已被其他新用例杀死，不影响对正确性的判断。"
+    },
+    {
+     "lead": "nonBlocking[3] / notes：docs/strict-production.md 只写了“无deadline的条目排最后”，没写负数或非有限的 deadline 也按无 deadline 处理",
+     "disposition": "out-of-scope-real",
+     "note": "文档确实没写（docs/strict-production.md:32）。更要紧的是规则本身：“负 deadline 视为无 deadline、排最后”和 Core 的语义冲突。Core StagingManager.checkAndPromote 先做 `e.stagingDeadline || 0`（StagingManager.ts:148），只有 deadline===0 才永远 waiting（:161），负数会因为 `now < deadline` 不成立被当成已到期；只要 autoApprovable，下一次 sweep 就会晋级。所以在 Core 眼里，负 deadline 是最急的条目，而 management.ts 注释给出的排最后理由（deadline=0 永远不晋级）对负数不成立。我用临时探针复现过（Core 真实 StagingManager，假仓储，共 52 条：'neg' 为 -5，'tiny' 为 1，另有 50 条未来 deadline）：review-queue 缺省切片返回 50 条，第一条是 tiny，neg 被切掉；随后 checkAndPromote 晋级了 ['neg:-5','tiny:1']。也就是说，Core 下一轮会晋级的损坏条目没有出现在复核切片里。新用例 (c) 正好把 Core 对齐的写法（M4：raw !== 0）判为失败，等于把这个取舍冻结了。不过包说明（run16b-args.json L3-P6f 的 note）明确要求让“负 deadline 视为无 deadline”成立，实施者是照包执行；行为本身在 b35e15a 就已存在，只有损坏的 frontmatter 或 DB 数据会触发，属于 low。建议总控或用户先决定负 deadline 应该排在哪里，再决定要不要开文档小包，不要先在文档里把它固定下来。"
+    },
+    {
+     "lead": "nonBlocking[4] / notes：非数值、NaN 或缺失的 stagingDeadline 没有单独的用例；提交说明称这类输入“只可能来自其他宿主端口”",
+     "disposition": "accepted-tradeoff",
+     "note": "Core listReviewQueue 用 `e.stagingDeadline || 0`（StagingManager.ts:281），null、undefined、NaN 都会被归成 0，已经被 deadline=0 的用例覆盖。提交说明这句不够严谨：Infinity 是真值，能从 Core 原样透传（比如 frontmatter 里写 .inf）。但 numberValue（input.ts:306-307）会把它当作无 deadline，和 Core 的处理一致（now < Infinity，永远 waiting），所以行为没问题。按本轮口径，这只算提交说明不准确。"
+    },
+    {
+     "lead": "notes[0]：工作区里有包外的未提交改动（evidence/Redaction 等 run12b 文件）",
+     "disposition": "not-real",
+     "note": "git show a195d61 --name-status 只列出 M test/knowledge-review-queue-limit.test.ts，run12b 的在途改动没有混进被审提交。审计开始和结束时工作区状态相同。"
+    },
+    {
+     "lead": "notes[1]：关于韩文出现在仓库里的解释",
+     "disposition": "not-real",
+     "note": "和本提交无关：a195d61 的 diff 里韩文码位数为 0。按本轮口径，韩文记忆去重不报为缺陷。"
+    },
+    {
+     "lead": "notes：可见行为变化为“无”（只新增测试和文件头注释）",
+     "disposition": "not-real",
+     "note": "已核实：a195d61 只改了一个测试文件，没有删除任何行（195 行新增），git diff a195d61~1 a195d61 -- src package.json docs 输出为空，公开面仍是 15 exact exports，与说明一致。"
+    }
+   ],
+   "claims": []
+  }
+ ]
+}

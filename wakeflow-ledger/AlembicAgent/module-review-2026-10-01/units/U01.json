@@ -1,0 +1,407 @@
+{
+  "unitId": "U01",
+  "moduleSummary": "L1-shared 是全仓最底层的厂商无关叶子模块（8 个文件、517 行），被 agent/ai/tools 三层共同依赖，自身只依赖 node:fs/node:path，无反向依赖，分层正确，均不在公开面冻结清单内（公开 estimateTokens 来自 tools/kernel/registry，不是本单元）。operation/observers/concurrency 三个生命周期原语实现稳健，上一轮修复（超长 timer 分段、父 signal reason 透传、小数并发、观察者失败隔离）均已在当前代码中生效。本轮确认的主要问题：①runOperation 超时时以无 reason 方式 abort，内层 signal.reason 是 AbortError，而 terminal/code 处理器靠 reason.name==='TimeoutError' 区分超时，导致仓内所有运行/阶段期限下的工具回执被归为 aborted；②packageAssets 唯一用途是定位 SOUL.md，但 Agent 包根没有 SOUL.md、files 也不打包，宿主不传 soulPath，Conversation 人格在生产中永远静默缺失；③structuredOutput 的失败路径完全无日志、完整但有坏元素的数组被当成“截断”静默丢尾、正则回退路径为平方复杂度（实测 130KB 同步阻塞约 1.9s）；④stableStringify 对 Date/类实例/toJSON 折叠为 {}，Map 用区域相关排序，属于下一个调用方会踩的契约漂移。其余为低风险的路径误拒、截断无标记、注释漂移、裸 catch 与测试缺口。",
+  "files": [
+    {
+      "path": "src/shared/concurrency.ts",
+      "lines": 33,
+      "readCompletely": true,
+      "responsibility": "提供进程内 FIFO 并发闸门 createLimit：拥有活跃计数与等待队列；不拥有取消、超时、重试或排队诊断（由调用方在任务体内检查 signal）。",
+      "interface": [
+        {
+          "name": "LimitFunction",
+          "kind": "type",
+          "contract": "<T>(task: () => T | Promise<T>) => Promise<T>；返回 task 的结果或其同步/异步抛错，任务结束（成功或失败）都释放槽位。"
+        },
+        {
+          "name": "createLimit",
+          "kind": "function",
+          "contract": "createLimit(concurrency: number): LimitFunction；concurrency 非正整数时同步抛 RangeError；同时最多运行 concurrency 个任务，超额按 FIFO 排队；无取消接口，已排队任务不会因调用方取消而出队。"
+        }
+      ],
+      "consumers": [
+        "src/agent/strategies/FanOutStrategy.ts:90（每个 tier 的维度并发上限，任务体内先检查 signal.aborted）",
+        "src/agent/coordination/AgentRunCoordinator.ts:83（子运行并发上限，任务体内检查 shouldAbort/failures）",
+        "宿主 ../Alembic/lib、../Alembic/bin：无直接使用"
+      ],
+      "dependencies": [],
+      "failureHandling": "task 同步抛错经 Promise.resolve().then(task) 转为拒绝；finally 中释放槽位并启动下一个；无超时/取消，取消语义完全由调用方任务体承担。",
+      "testCoverage": "test/shared-ai-utils.test.ts:96 只覆盖非法 concurrency 的 RangeError；FIFO 顺序、峰值并发、失败释放槽位没有直接单测，仅经 FanOut/AgentRunCoordinator 相关测试间接覆盖。",
+      "layerFit": "合适：纯通用原语，放在 shared 正确。注意与 src/ai/shared/concurrency.ts（resolveConcurrency 配置解析）同名不同职责，以及 AgentRunCoordinator.ts:274 的私有 resolveConcurrency。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/shared/observers.ts",
+      "lines": 34,
+      "readCompletely": true,
+      "responsibility": "隔离观察者/诊断回调的同步抛错与异步拒绝，保证诊断失败不会升级为业务失败或未处理拒绝；不决定是否记录错误内容（由 onFailure 决定），不重放副作用。",
+      "interface": [
+        {
+          "name": "isThenable",
+          "kind": "function",
+          "contract": "isThenable(value: unknown): value is PromiseLike<unknown>；对象或函数且 then 为函数时返回 true；then getter 抛错会向上抛（在 observeSafely 内被捕获）。"
+        },
+        {
+          "name": "observeSafely",
+          "kind": "function",
+          "contract": "observeSafely(operation, onFailure): void；同步执行 operation，同步抛错或返回 thenable 的拒绝都交给 onFailure；onFailure 自身的同步抛错与异步拒绝被吞掉且不递归；不返回 operation 的结果，调用方无法 await。"
+        }
+      ],
+      "consumers": [
+        "src/ai/AiProvider.ts、src/ai/gateway/LLMGateway.ts、src/ai/transport/LLMTransport.ts、src/ai/shared/{reliability,concurrency,schemaValidation}.ts、src/ai/management/ProviderUsageTracker.ts、src/ai/AiProviderManager.ts（日志/用量/清理回调隔离）",
+        "src/agent/runtime/{AgentRuntime,AgentEventBus,HookSystem}.ts、src/agent/memory/*、src/agent/context/*、src/agent/evidence/*、src/agent/evaluation/*、src/agent/service/*（诊断与钩子隔离）",
+        "src/tools/runtime/handlers/{code,knowledge/*}.ts、src/tools/catalog/schemaQuery.ts、src/tools/runtime/compressor/OutputCompressor.ts",
+        "src/shared/structuredOutput.ts:55,197（onLog 隔离）",
+        "宿主 ../Alembic/lib、../Alembic/bin：无直接使用"
+      ],
+      "dependencies": [],
+      "failureHandling": "两层 try/catch：operation 失败→report(onFailure)；onFailure 失败→静默丢弃（有中文注释说明不可递归）。异步拒绝用 Promise.resolve(result).catch 消费，不产生 unhandledRejection。",
+      "testCoverage": "无直接单测；仅经 test/shared-ai-utils.test.ts 中 structuredOutput 的同步/异步观察者失败用例与 test/hook-system.test.ts 等间接覆盖。then getter 抛错、onFailure 抛错/拒绝的分支未直接验证。",
+      "layerFit": "合适：观察隔离是全层通用原语。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/shared/operation.ts",
+      "lines": 86,
+      "readCompletely": true,
+      "responsibility": "管理单次异步操作的生命周期：先确定终态（ok/timeout/aborted/error）再向内传播取消，清理 timer 与 listener；不拥有默认期限、重试、熔断或结果解释策略。",
+      "interface": [
+        {
+          "name": "OperationOptions",
+          "kind": "interface",
+          "contract": "{ abortSignal?: AbortSignal | null; timeoutMs?: number }；timeoutMs 缺省为 Infinity，<=0 视为已超时，NaN/非数字返回 error。"
+        },
+        {
+          "name": "OperationResult",
+          "kind": "type",
+          "contract": "{status:'ok', value} | {status:'timeout'|'aborted'|'error', error?}；aborted/timeout 不携带 reason，error 携带原始抛出值。"
+        },
+        {
+          "name": "runOperation",
+          "kind": "function",
+          "contract": "runOperation(operation(signal), options): Promise<OperationResult<T>>；从不拒绝；预先取消返回 aborted 且不启动 operation；超时/父取消后先 resolve 终态再 abort 内层 controller（父取消透传 reason，超时 abort 不带 reason）；迟到的成功/失败被忽略；超长期限按 32 位上限分段计时。"
+        }
+      ],
+      "consumers": [
+        "src/ai/transport/LLMTransport.ts:372（单次 HTTP/SDK 请求期限，timeout→ETIMEDOUT，aborted→LLM abort error）",
+        "src/agent/runtime/AgentRuntime.ts:369（整次执行期限，timeout→AgentExecutionTimeoutError）",
+        "src/agent/strategies/pipeline/attempt.ts:105、src/agent/strategies/PipelineStrategy.ts:734（阶段 attempt/评估期限）",
+        "src/agent/runtime/AgentEventBus.ts:187、src/agent/service/AgentService.ts:93、src/agent/memory/MemoryReadPolicy.ts:62",
+        "src/tools/runtime/handlers/{graph.ts:101,submitEvidenceExpansion.ts:390,knowledge/queries.ts,knowledge/management.ts,knowledge/submissionResult.ts:45}",
+        "宿主 ../Alembic/lib、../Alembic/bin：无直接使用"
+      ],
+      "dependencies": [],
+      "failureHandling": "单一 settled 标志保证首个终态胜出；operation 抛错→error；超时/父取消→先 resolve 再 controller.abort；finally 清理当前分段 timer 与父 signal listener。不打日志，诊断由调用方负责。",
+      "testCoverage": "test/shared-ai-utils.test.ts:13-95 覆盖超长期限分段、父 reason 透传与清理、超时优先于合作式 resolve、预取消/已过期不启动；未覆盖超时时内层 signal.reason 的类型（见 U01-F1）。",
+      "layerFit": "合适：通用生命周期原语，被三层共享。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/shared/packageAssets.ts",
+      "lines": 35,
+      "readCompletely": true,
+      "responsibility": "在模块加载时向上查找 name 为 @alembic/agent 的 package.json，导出 Agent 包根 PACKAGE_ROOT，供本包自带的提示/人格资源定位；不拥有用户项目根或宿主包根。",
+      "interface": [
+        {
+          "name": "PACKAGE_ROOT",
+          "kind": "const",
+          "contract": "string；模块导入时同步计算，最多向上 10 级；找不到时在 import 阶段抛 Error，会让导入 tools/runtime toolsets 的整条链失败。"
+        }
+      ],
+      "consumers": [
+        "src/tools/runtime/toolsets/Conversation.ts:37（拼接 SOUL.md 默认路径）",
+        "宿主 ../Alembic/lib/shared/package-assets.ts 有同名但独立的宿主实现，不消费本文件"
+      ],
+      "dependencies": [
+        "node:fs",
+        "node:path"
+      ],
+      "failureHandling": "逐级读取 package.json，JSON 解析失败用裸 catch 静默跳过；找不到包根时 import 期抛错。",
+      "testCoverage": "无专用测试；仅 test/llm-input-layering.test.ts 经真实 Conversation 导入/构造间接触达；没有任何测试断言 SOUL 内容实际注入。",
+      "layerFit": "放在 shared 可以接受，但当前唯一消费者是 tools 层 Conversation，且它定位的资源在本包中并不存在（见 U01-F2）。",
+      "verdict": "needs-fix"
+    },
+    {
+      "path": "src/shared/projectPath.ts",
+      "lines": 55,
+      "readCompletely": true,
+      "responsibility": "Agent 文件端口的项目根约束：先做词法包含检查，再按 realpath（含最近已存在祖先）检查 symlink 解析后的位置，拒绝悬空 symlink；不提供原子性的 TOCTOU 防护（属于 IO/宿主边界）。",
+      "interface": [
+        {
+          "name": "resolveProjectPath",
+          "kind": "function",
+          "contract": "resolveProjectPath(projectRoot, filePath, allowMissing=false): {absolute, relative}；absolute 为 realpath 后的实际路径，relative 相对 realRoot（根自身为 ''）；越界抛 Error('Access denied: path is outside project root')；allowMissing 时缺失尾段按最近存在祖先校验，悬空 symlink 抛 'unresolved symbolic link'；其它 fs 错误（ENOTDIR、根不存在）原样抛出。"
+        }
+      ],
+      "consumers": [
+        "src/tools/runtime/handlers/code.ts:552,1006,1007,1333（读/搜/结构/写路径约束）",
+        "src/tools/runtime/handlers/terminal.ts:340（cwd 约束，返回 realpath 后的 cwd）",
+        "src/tools/runtime/handlers/submitEvidenceExpansion.ts:92、src/tools/runtime/handlers/recipeAuthoringGate.ts:98、src/tools/runtime/handlers/knowledge/sources.ts:41",
+        "src/agent/evaluation/MiningJudge.ts:99、src/agent/evaluation/analysisArtifact.ts:296（证据片段读取）",
+        "宿主 ../Alembic/lib、../Alembic/bin：无直接使用"
+      ],
+      "dependencies": [
+        "node:fs",
+        "node:path"
+      ],
+      "failureHandling": "所有拒绝都以 Error 抛出，由调用方转成工具失败/跳过；不打日志（调用方负责）。",
+      "testCoverage": "间接覆盖：test/tool-runtime-contract.test.ts:1071-1160（symlink 出界、经 symlink 新建文件、symlinked checkout 相对路径）、test/mining-eval-harness.test.ts:217、test/runtime-terminal-safety.test.ts、test/llm-input-correctness.test.ts:293。缺口：悬空 symlink + allowMissing 分支、符号链接根下传入真实绝对路径的行为无测试。",
+      "layerFit": "合适：tools 与 agent/evaluation 共用，放 shared 防止各自实现漂移。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/shared/serialization.ts",
+      "lines": 21,
+      "readCompletely": true,
+      "responsibility": "为会话缓存/比较生成稳定字符串键：对象键排序、数组保序，附带 Set/Map 支持；明确不用于 Core 权威收据哈希。",
+      "interface": [
+        {
+          "name": "stableStringify",
+          "kind": "function",
+          "contract": "stableStringify(value: unknown): string；原语走 JSON.stringify（undefined/函数/symbol 实际返回 undefined，违反 string 注解）；对象只取自有可枚举键且忽略 toJSON；Set 按默认字符串序排序、Map 按 localeCompare 排序后都序列化成数组；循环引用栈溢出、BigInt 抛 TypeError。"
+        }
+      ],
+      "consumers": [
+        "src/agent/memory/SessionStore.ts:651,697（搜索/读文件缓存键，参数来自模型 JSON）",
+        "src/agent/runtime/toolPipeline/duplicateCache.ts:135（重复调用缓存键）",
+        "src/agent/runtime/toolPipeline/accessGates.ts:29（工具参数字节数度量）",
+        "src/agent/context/exploration/SignalDetector.ts:205（工具+参数指纹去重）",
+        "src/agent/strategies/pipeline/attempt.ts:46（比较 args+result 对齐观察记录）",
+        "src/ai/transport/sdkContext.ts:39（先 JSON 往返再稳定排序后 sha256）",
+        "宿主 ../Alembic/lib、../Alembic/bin：无直接使用"
+      ],
+      "dependencies": [],
+      "failureHandling": "无显式处理；循环/BigInt 抛错由调用方 catch（attempt.ts、accessGates.ts 有 catch）。",
+      "testCoverage": "无直接单测；经 test/memory-context.test.ts、test/runtime-efficiency.test.ts、test/agent-lifecycle.test.ts 间接覆盖。非普通对象、undefined、Set/Map 语义均未测。",
+      "layerFit": "合适；但 src/agent/runtime/PcvNodeEvidenceRecorder.ts:1600 有一份私有的同名重复实现。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/shared/structuredOutput.ts",
+      "lines": 211,
+      "readCompletely": true,
+      "responsibility": "从模型自由文本中容错提取 JSON（首个开符到最后一个闭符、字符串感知的尾逗号修复），以及截断数组回收（字符深度追踪 + 正则回退）；不做 schema 校验（schema 路径由 ai/shared/schemaValidation 只接受完整 JSON）。",
+      "interface": [
+        {
+          "name": "StructuredLogFn",
+          "kind": "type",
+          "contract": "(level: string, message: string) => void；只作观察，失败被 observeSafely 隔离。"
+        },
+        {
+          "name": "extractJSON",
+          "kind": "function",
+          "contract": "extractJSON(text, openChar='{', closeChar='}', onLog?): unknown；成功返回解析值；openChar 为 '[' 且常规解析失败时进入截断回收并可能返回部分数组；其它失败一律返回 null，且不调用 onLog。"
+        },
+        {
+          "name": "repairTruncatedArray",
+          "kind": "function",
+          "contract": "repairTruncatedArray(text, onLog?): unknown[] | null；返回最后一个能闭合解析的非空前缀数组，成功时 warn 日志；失败返回 null 且无日志。"
+        }
+      ],
+      "consumers": [
+        "src/ai/shared/structuredOutput.ts（兼容再导出）",
+        "src/ai/gateway/LLMGateway.ts:220（chatStructured 无 schema 路径）",
+        "src/ai/AiProvider.ts:566（AiProvider.extractJSON 公开方法；chatWithStructuredOutput、summarize 经此解析）",
+        "src/agent/tasks/AgentTaskHandlers.ts:278（Guard 修复建议，openChar '['，经 chatWithStructuredOutput）",
+        "src/tools/runtime/handlers/submitEvidenceExpansion.ts:335（风格修复子调用解析对象）",
+        "宿主 ../Alembic/lib、../Alembic/bin：无直接使用"
+      ],
+      "dependencies": [
+        "src/shared/observers.ts"
+      ],
+      "failureHandling": "解析失败用裸 catch 吞掉并降级到修复/返回 null；修复成功打 warn；所有 null 结果无日志；onLog 失败被隔离。",
+      "testCoverage": "test/shared-ai-utils.test.ts:109-190 覆盖干净对象、围栏、尾逗号、字符串内容保留、截断回收、观察者同步/异步失败；test/structured-output-validation.test.ts 覆盖 schema 路径。缺口：前后文含花括号/方括号、完整但含坏元素的数组、大输入性能、失败日志。",
+      "layerFit": "合适：AI 与 tools 共用，放 shared 避免 tools 依赖 ai 内部；ai/shared/structuredOutput 仅为兼容再导出。",
+      "verdict": "needs-fix"
+    },
+    {
+      "path": "src/shared/tokenUtils.ts",
+      "lines": 42,
+      "readCompletely": true,
+      "responsibility": "提供两种 token 近似估算（CJK 加权逐码点、长度/3.5 快速估算）和按加权口径的 Unicode 安全截断（后缀计入预算）；不拥有真实 tokenizer。",
+      "interface": [
+        {
+          "name": "estimateTokens",
+          "kind": "function",
+          "contract": "estimateTokens(text): number；码点 >0x2E80 计 0.5，其余 0.25，向上取整；空串为 0。"
+        },
+        {
+          "name": "estimateTokensFast",
+          "kind": "function",
+          "contract": "estimateTokensFast(text): number；ceil(UTF-16 长度/3.5)。"
+        },
+        {
+          "name": "truncateToTokenBudget",
+          "kind": "function",
+          "contract": "truncateToTokenBudget(text, tokenBudget, suffix?): string；不超预算或预算为 Infinity 原样返回；否则二分求最长码点前缀 + 后缀；后缀本身超预算时不加后缀；NaN/-Infinity 预算按 0 处理返回空串。"
+        }
+      ],
+      "consumers": [
+        "src/agent/memory/{MemoryPrompt.ts:71,MemoryCoordinator.ts:309,368,SessionStore.ts:585,MemoryRetriever.ts,ActiveContext.ts}（记忆预算估算与裁剪）",
+        "src/agent/context/ConversationStore.ts:329,378（对话历史预算与尾消息截断）",
+        "src/agent/context/ContextWindow.ts:856-865（estimateTokensFast，压缩阈值）",
+        "src/agent/runtime/LLMInputMeasurement.ts:50（输入测量诊断）",
+        "宿主 ../Alembic/lib、../Alembic/bin：无直接使用"
+      ],
+      "dependencies": [],
+      "failureHandling": "纯函数，无错误路径；截断不打日志，由调用方决定是否记录。",
+      "testCoverage": "test/memory-context.test.ts（本机 better-sqlite3 环境问题导致部分失败）、test/ActiveContext.test.ts:348,439 断言输出不超预算；无直接单测覆盖后缀放不下时的无标记截断与非数值预算。",
+      "layerFit": "合适；但仓内另有 tools/kernel/registry.ts:344 的 length/4 估算器（公开面导出），三种口径并存。",
+      "verdict": "minor-issues"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U01-F1",
+      "file": "src/shared/operation.ts",
+      "line": 57,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "runOperation 超时以无 reason 方式 abort，工具处理器把仓内所有期限超时误判为 aborted",
+      "evidence": "operation.ts:57 `finish({ status: 'timeout' }, true);` → :43-45 `if (cancel) { controller.abort(reason); }`，超时分支 reason 为 undefined，内层 signal.reason 变为 DOMException AbortError（本地探针：runOperation(..., {timeoutMs:20}) 后 seen.reason.name === 'AbortError'）。而 src/tools/runtime/handlers/terminal.ts:231 与 code.ts:299 用 `signal.reason instanceof Error && signal.reason.name === 'TimeoutError' ? 'timeout' : 'aborted'` 区分超时；src 内没有任何 TimeoutError 生产者。",
+      "failureScenario": "AgentRuntime.ts:369 用 runOperation 施加整次执行期限，attempt.ts:105/PipelineStrategy 施加阶段期限，内层 signal 经 reactLoop → toolPipeline/runtimeBridge.ts:83 成为工具 ctx.abortSignal。当期限到达时正在运行的 terminal 命令或 code.search 被取消，回执 status 记为 'aborted' 而不是 'timeout'；上层同时记录 runtime_timeout，工具层与运行层对同一事件给出相互矛盾的终态，排查超时预算与区分用户取消都被误导。",
+      "suggestedFix": "在超时分支传入与 AbortSignal.timeout 一致的原因：`finish({ status: 'timeout' }, true, new DOMException('Operation deadline exceeded', 'TimeoutError'))`，并在 test/shared-ai-utils.test.ts 增加断言内层 signal.reason.name === 'TimeoutError'。OperationResult 形状与公开面不变；宿主可见变化是工具回执在期限超时时由 aborted 改为 timeout（更正确）。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U01-F2",
+      "file": "src/shared/packageAssets.ts",
+      "line": 35,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "PACKAGE_ROOT 只用于定位 SOUL.md，但 Agent 包内不存在也不打包该文件，Conversation 人格在生产中永远静默缺失",
+      "evidence": "packageAssets.ts:35 `export const PACKAGE_ROOT = findAlembicPackageRoot();`；唯一消费者 Conversation.ts:37-44 `const soulPath = opts.soulPath || path.resolve(PACKAGE_ROOT, 'SOUL.md'); try { this.#soulContent = fs.existsSync(soulPath) ? ... : null; } catch { this.#soulContent = null; }`。AlembicAgent 根目录无 SOUL.md，package.json files 仅 dist/README；AgentRuntimeBuilder.ts:116-121 `#getCapabilityOpts()` 只传 container/projectBriefing/projectRoot，不传 soulPath；宿主 ../Alembic 根有 SOUL.md，但 lib/bin 无任何 SOUL/soulPath 引用；AlembicDashboard 文案宣称 Conversation 带 “SOUL.md 人格”。",
+      "failureScenario": "宿主经 AgentRuntimeBuilder 创建 conversation 能力 → soulPath 解析到 <AlembicAgent>/SOUL.md（不存在）→ #soulContent=null → buildContext 不注入人格段，且没有任何日志或诊断事件。用户对话始终缺少宿主仓库维护的 AI Identity，与 Dashboard 描述不符，且无从定位。同时该模块在 import 期找不到包根会直接抛错，使一个可选资源能阻断整个 tools/runtime 导入。",
+      "suggestedFix": "依赖用户决定人格资源归属（③单宿主假设相关，跨仓）：方案 A 由宿主经 AgentRuntimeBuilder sharedOpts 传入 soulPath（Agent 侧只需在 #getCapabilityOpts 透传，属于新增可选字段，不改公开导出名）；方案 B 把 SOUL.md 放入 Agent 包并加入 files。无论哪种，Conversation 在 SOUL 缺失/读取失败时都应打一条可定位的 info/warn 诊断（含解析来源 default|option，不含内容）；PACKAGE_ROOT 可改为惰性求值以免 import 期抛错（导出种类由 const 变函数属于 public-api 外的内部变更，因 PACKAGE_ROOT 不在冻结清单内）。",
+      "confidence": "high",
+      "scope": "cross-repo"
+    },
+    {
+      "id": "U01-F3",
+      "file": "src/shared/structuredOutput.ts",
+      "line": 70,
+      "severity": "medium",
+      "category": "observability",
+      "title": "extractJSON 所有失败路径返回 null 但不调用 onLog，上层降级为空结果时无任何诊断",
+      "evidence": "structuredOutput.ts:42-45 `if (start === -1) { return null; }`、:61-63 `} catch { // 常规解析失败，尝试截断修复 }`、:70 `return null;`，以及 repairTruncatedArray:122 `return null;` 都不调用 onLog。调用方 LLMGateway.ts:220-226 `const value = extractJSON(...); return validate(value) ? value : null;`、AiProvider.ts:255 同样直接返回；AiProvider.summarize（AiProvider.ts:121-125）在 null 时回退为 `{ title: '', description: '' }`。对比 schema 路径 schemaValidation.ts:39-44 会打 `[structured-output] parse_failed`。",
+      "failureScenario": "模型在 JSON 后附带说明文字（如 `{\"a\":1}\\n说明：字段 {a} 表示数量`，本地探针返回 null 且 logs 为空）或前置含方括号的说明（`建议如下 [见下]:\\n[{\"a\":1}]` → null）。chatStructured/summarize 静默返回 null 或空摘要，Guard 建议被 `|| []` 吞掉；运维只能看到“结果为空”，无法区分模型未返回 JSON、边界定位失败还是修复失败，违反仓库“降级必须有日志”的规则。",
+      "suggestedFix": "在每个 null 出口调用 observeSafely(() => onLog?.('warn', `[extractJSON] parse_failed reason=no_open_char|boundary_invalid|repair_failed open=${openChar} length=${text.length}`))，不输出模型原文。返回值与公开方法 AiProvider.extractJSON 签名不变，宿主只多看到 warn 日志。可选增强（另行决定）：对象路径在首尾边界失败时再做一次平衡括号扫描。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U01-F4",
+      "file": "src/shared/structuredOutput.ts",
+      "line": 181,
+      "severity": "medium",
+      "category": "performance",
+      "title": "截断数组的正则回退对每个候选位置做整段尾逗号修复与 JSON.parse，平方复杂度同步阻塞事件循环",
+      "evidence": "structuredOutput.ts:174-186 收集所有 `}` 候选后 `for (let i = candidates.length - 1; i >= 0; i--) { const result = tryRepairAt(text, candidates[i], onLog); ...}`；tryRepairAt:192 每次 `stripTrailingCommas(`${text.slice(0, endPos + 1)}]`)`（逐字符 `result += char` 且每个逗号跑正则）再 JSON.parse。本地探针：1500 个元素、首个元素含未转义引号、末尾截断的 130,870 字符数组，extractJSON 同步耗时 1926ms 并最终返回 null。",
+      "failureScenario": "AiProvider._gatewayChatWithStructuredOutput 默认 maxTokens 32768（约 100KB+ 输出），openChar '[' 的调用（AgentTaskHandlers.ts:278 Guard 建议）在模型于早期元素的代码片段里写出未转义引号（正是策略 2 注释所针对的情形）且输出被截断时，进入正则回退；数千候选逐个失败，宿主 daemon 事件循环被同步阻塞数秒，期间其它请求、取消与心跳都无法处理，最后仍返回 null。",
+      "suggestedFix": "限制回退尝试次数（如只尝试最后 N=32 个候选或总解析字节上限），超限时打 warn 日志 `[extractJSON] repair_budget_exhausted candidates=… length=…` 后返回 null；stripTrailingCommas 改为按片段 slice/数组 join 并用字符比较代替逐字符正则。成功路径结果不变，不改变公开面。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U01-F5",
+      "file": "src/shared/structuredOutput.ts",
+      "line": 67,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "完整但含坏元素的数组被当作“截断”回收，静默丢弃坏元素之后的有效项且日志误称截断",
+      "evidence": "structuredOutput.ts:49-68：当 `end > start` 常规解析失败后仍执行 `if (openChar === '[') { return repairTruncatedArray(text.slice(start), onLog); }`；tryRepairAt:201 日志固定为 `Repaired truncated JSON array: recovered ${result.length} items from truncated response`。本地探针：`[{\"v\":\"1\"},{\"v\":\"say \"hi\"\"},{\"v\":\"3\"}]` 返回 `[{\"v\":\"1\"}]`，日志为 “recovered 1 items from truncated response”。",
+      "failureScenario": "模型返回结构完整的数组（有闭合 `]`）但第 2 项 fixExample 中有未转义引号：调用方拿到只含第 1 项的数组，第 3 项及之后的有效建议被丢弃；日志声称“响应被截断”，引导排查方向去调大 maxTokens，而真实原因是模型输出格式错误；调用方也无法得知结果是部分的。",
+      "suggestedFix": "把 `end > start` 作为原因传入修复路径，日志区分 `reason=malformed_complete` 与 `reason=truncated`，并带上 recoveredItems 与丢弃的字符数；是否在 malformed_complete 时继续回收（还是返回 null）属于解析策略变更，需要调用方确认。仅改日志不影响返回值与公开面。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U01-F6",
+      "file": "src/shared/serialization.ts",
+      "line": 18,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "stableStringify 把 Date/类实例/带 toJSON 的对象都折叠成 {}，Map 用区域相关排序，‘稳定键’契约对非普通对象不成立",
+      "evidence": "serialization.ts:18-20 `const record = value as Record<string, unknown>; const keys = Object.keys(record).sort();` 忽略 toJSON 与原型；:13-15 Map 用 `String(left).localeCompare(String(right))`（默认区域，158f9b1 已把其它仓内哈希排序固定为 'en'）；:9-10 Set 与 :12-16 Map 序列化结果与普通数组同形；:4 原语 undefined 返回 undefined，使 `{a: undefined}` 产生非 JSON 的 `{\"a\":undefined}`。本地探针：stableStringify({d:new Date(1)}) === stableStringify({d:new Date(2)}) 为 true；stableStringify(new Set([1])) === stableStringify([1]) 为 true。",
+      "failureScenario": "当前调用方的参数都来自模型 JSON，尚未触发；但 attempt.ts:46 已在比较工具 result，若某个处理器返回含 Date 或类实例的数据（如 Core 实体的时间戳），两条不同观察会被判为相同，导致 envelope 配对错位；任何下一个用它做缓存键的调用方（SessionStore 风格）传入 Date/URL 字段会产生错误缓存命中，返回过期结果。",
+      "suggestedFix": "在对象分支先处理 `typeof value.toJSON === 'function'`；对非普通原型（非 Object.prototype/null）要么抛 TypeError 要么输出带类型标签的形式；对象中 undefined 值按 JSON 语义跳过；Set/Map 加类型标签并改用码元序比较（`a < b ? -1 : a > b ? 1 : 0`）。只影响进程内会话缓存键（sdkContext 已先做 JSON 往返，不受影响），不改公开面；如担心缓存身份变化，可先只补 toJSON 与原型拒绝。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U01-F7",
+      "file": "src/shared/projectPath.ts",
+      "line": 15,
+      "severity": "low",
+      "category": "correctness",
+      "title": "项目根为 symlink 时，词法预检查拒绝指向根内真实位置的绝对路径（包括本函数自己返回的 absolute）",
+      "evidence": "projectPath.ts:13-15 `const lexicalRoot = path.resolve(projectRoot); const requested = path.resolve(lexicalRoot, filePath); assertContained(lexicalRoot, requested);` 在 realpath 检查（:21-22）之前执行；而成功时返回的是 realpath 后的 `absolute`。本地探针：root=fx/link（→fx/real），传入 fx/real/src/a.ts 的绝对路径抛 'Access denied: path is outside project root'，传入 'src/a.ts' 则成功并返回 fx/real/src/a.ts。",
+      "failureScenario": "宿主以 symlink 路径作为 projectRoot（如符号链接的 checkout），terminal.ts:340 返回 realpath 后的 cwd；模型在下一次调用时把这个 cwd 或真实绝对文件路径传回，code.read/terminal 被误拒为越界，表现为“路径在项目外”的错误提示，模型反复重试。方向是安全的误拒，不会放行越界。",
+      "suggestedFix": "词法检查失败时不立即抛错，改为继续走 realpath 分支，只要 realpath（或最近存在祖先）落在 realRoot 内即放行；realpath 包含检查本来就是权威约束，安全性不降低。宿主可见变化为减少误拒，不改公开面。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U01-F8",
+      "file": "src/shared/tokenUtils.ts",
+      "line": 29,
+      "severity": "low",
+      "category": "correctness",
+      "title": "预算小于截断说明本身时静默去掉截断标记，被截内容对模型看起来是完整的",
+      "evidence": "tokenUtils.ts:29 `const footer = estimateTokens(suffix) <= budget ? suffix : '';`，默认 suffix '\\n…(truncated due to budget)' 约 7 token；:28 非有限预算（NaN）按 0 处理返回空串，均无任何信号。",
+      "failureScenario": "ConversationStore.ts:375-378 在 `remaining` 只剩几 token 时对最近一条消息执行 truncateToTokenBudget(messages[i].content, remaining)，返回的是 1-6 token 的残片且没有截断标记，模型会把半句话当成完整的用户/助手消息；若上游预算计算出 NaN，整段记忆被静默清空。",
+      "suggestedFix": "后缀放不下时改用最短标记（如 '…'，1 token）或直接返回空串而不是无标记残片；NaN 预算视为调用错误抛 RangeError 或至少由调用方记录诊断。返回类型不变，不涉及公开面；会让极小预算下的输出更短，需要同步调整 ActiveContext/memory 测试的期望。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U01-F9",
+      "file": "src/shared/structuredOutput.ts",
+      "line": 8,
+      "severity": "low",
+      "category": "doc-drift",
+      "title": "文件头注释仍声称“去 markdown 围栏”且“逐字迁移、不改变任何解析策略”，与当前实现相反",
+      "evidence": "structuredOutput.ts:8 `本模块把这套「去 markdown 围栏 → 定位边界 → 容错解析 → 截断修复」逻辑抽成`、:13-14 `行为等价：从 AiProvider.extractJSON / _repairTruncatedArray 系列逐字迁移，不改变任何解析策略`；但 :41 明确 `只截取 JSON 外层边界；全局删除围栏会破坏 markdown 等字符串字段中的原始内容`，:74 起的 stripTrailingCommas 是新的字符串感知策略。LLMGateway.ts:202 也重复了“去 markdown 围栏”描述。",
+      "failureScenario": "维护者按注释以为存在围栏剥离步骤或以为与旧 AiProvider 行为逐字等价，可能在别处重复实现围栏剥离（破坏字符串内容）或据此判断回归，导致误修。",
+      "suggestedFix": "更新文件头为当前策略：首开符/末闭符边界 → 字符串感知尾逗号修复 → 数组截断回收；删除“逐字迁移、不改变策略”的说法；同步修正 LLMGateway.ts:202 注释。纯注释改动。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U01-F10",
+      "file": "src/shared/packageAssets.ts",
+      "line": 22,
+      "severity": "low",
+      "category": "repo-rule",
+      "title": "裸 catch {} 吞掉 package.json 解析失败，违反 catch (err: unknown) 规则且无诊断",
+      "evidence": "packageAssets.ts:22-24 `} catch { // Continue walking ancestors. }`；同单元 structuredOutput.ts:61 `} catch {` 与 :207 `} catch {` 也是无绑定、无日志的降级分支（其中 :61 的降级路径已在 U01-F3 中要求补日志）。",
+      "failureScenario": "部署目录中某级祖先 package.json 损坏或权限异常（EACCES）时被静默跳过，最终只看到“Could not locate package root”而不知道是哪一级、什么原因；与仓库规则“catch 使用 catch (err: unknown) + 类型守卫、跳过需有日志”不一致。",
+      "suggestedFix": "改为 `catch (err: unknown)`，对非 SyntaxError 的错误（如 EACCES）保留并在最终抛出的 Error 的 cause 中携带最后一次失败原因；structuredOutput 的两处改为带绑定的 catch 并按 U01-F3 记录原因。不改行为与公开面。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U01-F11",
+      "file": "src/shared/concurrency.ts",
+      "line": 19,
+      "severity": "low",
+      "category": "test-gap",
+      "title": "共享原语缺少直接单测：createLimit 峰值/FIFO/失败释放、observeSafely 分支、stableStringify 语义、悬空 symlink 分支",
+      "evidence": "test/shared-ai-utils.test.ts:96-107 只测 createLimit 的非法参数；全仓 test/ 中无 observeSafely/isThenable/stableStringify 的直接引用（rg 无结果）；projectPath.ts:28-30 `lstatSync(ancestor); throw new Error('Access denied: unresolved symbolic link');` 的悬空 symlink 分支在 test/ 中无对应断言（rg 'unresolved symbolic' 无结果）。",
+      "failureScenario": "这些原语被 40+ 个文件依赖，若后续改动让 createLimit 在任务拒绝时不释放槽位（FanOut 会永久挂起）、observeSafely 的 onFailure 抛错逃逸、或悬空 symlink 被当作可创建路径放行（写到项目外），现有测试不会失败。",
+      "suggestedFix": "在 test/shared-ai-utils.test.ts 增加：createLimit 峰值并发=limit、FIFO 顺序、任务同步抛错/拒绝后队列继续；observeSafely 的 then getter 抛错、onFailure 同步抛错与异步拒绝不产生 unhandledRejection；stableStringify 键序无关性；resolveProjectPath(allowMissing) 对悬空 symlink 抛 unresolved symbolic link。仅新增测试。",
+      "confidence": "high",
+      "scope": "module"
+    }
+  ],
+  "crossFileNotes": [
+    "三套 token 估算口径并存：shared/tokenUtils.estimateTokens（CJK 0.5/其它 0.25，记忆与 LLM 输入测量）、shared/tokenUtils.estimateTokensFast（长度/3.5，ContextWindow 压缩阈值）、tools/kernel/registry.ts:344 estimateTokens（长度/4，工具回执 tokensEstimate 与 router.ts:442 maxOutputTokens 截断，且经 @alembic/agent/tools/runtime 公开导出）。纯中文 4000 字符文本三者分别约 2000/1143/1000 token，工具输出上限与上下文压缩对 CJK 内容系统性低估。上一轮台账记为有意的不同近似；若要统一需单独的兼容证据，且工具侧估算器属于公开面（②公开面收窄决定）。",
+      "src/agent/runtime/PcvNodeEvidenceRecorder.ts:1600-1612 有私有 stableStringify（无 Map/Set 分支）用于 sha1 shortHash，与 shared/serialization.ts 重复；修 U01-F6 时应一并评估是否改为复用 shared 版本（会改变其 shortHash 输出，需确认是否有持久化依赖）。",
+      "同名不同职责：src/shared/concurrency.ts（createLimit 闸门）、src/ai/shared/concurrency.ts（resolveConcurrency 解析 provider 并发配置）、src/agent/coordination/AgentRunCoordinator.ts:274 私有 resolveConcurrency（解析计划并发）。命名易混淆，建议后者改名为 resolveChildConcurrency 或注释说明。",
+      "src/ai/shared/structuredOutput.ts 只是兼容再导出；LLMGateway.ts 与 AiProvider.ts 通过 ai/shared 路径导入，submitEvidenceExpansion.ts 直接用 #shared 路径。兼容层的唯一理由是保留旧 AI 导入入口；若②公开面收窄确认 AiProvider.extractJSON 之外不存在外部消费者，可让 ai 层直接导入 #shared 并删除再导出（需按删除规则提供扫描证据）。",
+      "导入写法不一致：同一 shared 模块既有 '#shared/xxx.js' 子路径导入（多数），也有相对路径（FanOutStrategy.ts:1、AgentRunCoordinator.ts:1、LLMTransport.ts:16-17、MiningJudge.ts:4、Conversation.ts:7、ConversationStore.ts:31、ContextWindow.ts:30）。layer-contract 两种都能识别，但统一写法可减少 lint 白名单维护。",
+      "取消原因约定分裂：shared/operation 在父取消时透传 reason、超时时不带 reason（U01-F1），而 terminal.ts:231/code.ts:299 依赖 DOMException TimeoutError 约定，AgentEventBus.ts:217 直接 reject signal.reason。建议以 operation.ts 作为唯一约定源，明确 timeout→TimeoutError、父取消→原 reason。",
+      "U01-F2 与宿主 ../Alembic/SOUL.md、Core isOwnDevRepo（以 SOUL.md 作为开发仓标记）相关；人格资源归属需要用户/宿主侧决定，Agent 侧单独修改无法闭环。"
+  ]
+}

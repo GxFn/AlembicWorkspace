@@ -1,0 +1,36 @@
+{
+  "verdicts": [
+    {
+      "findingId": "U43-F7",
+      "verdict": "confirmed",
+      "reasoning": "属实。producerFindings.ts:8-9 用 /[[(]unverified:/i 判定，同时命中台账校验失败标记 `[unverified: …]` 与无台账分支 memory.ts:169 的 `(unverified: no evidence ledger in this run)`。而 memory.ts:127-130 注释及 ExplorationTracker.ts:373-376、ExplorationStrategies.ts:131-135 均把无台账（verified=undefined）视为“已核实/不参与判定”，计入配额。同一条发现在探索配额侧算已核实，在 Producer 投影侧被归入“未核实线索”，两侧语义分裂。loopLedger.ts:26-33 在缺少 _dimensionMeta/_dimensionScopeId 时 dimensionId 为 null，台账不开。当前 generate/scan/module-mining 生产路径都带维度作用域，所以没有触发，影响限于下一个无作用域调用方，维持 low。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "producerFindings 只认台账校验失败标记（只匹配 `[unverified:`，不匹配 `(unverified:`）。更稳的做法是：note_finding 落库时携带结构化 verified: boolean|undefined，投影按 verified===false 判定，不再解析自由文本。同时把 memory.ts 无台账分支的措辞改成不含 `unverified:` 的说法（例如 `(no evidence ledger: refs not validated)`），并补一条无台账发现进入已确认区的用例。不改公开导出名或种类。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U43-F8",
+      "verdict": "confirmed",
+      "reasoning": "属实。insightProducer.ts:103 把整份清单标题写成“不满足必被拒”，:108 写祈使动词“否则 DO_CLAUSE_NON_IMPERATIVE”。但按 Core styleWaiver.ts:16-23，_NON_IMPERATIVE 后缀、CONTENT_CONTRAST_MISSING、STAGE3_* 长度/标题类都是软规则；authoring.ts:309-327 在违规全为软规则时转成 reasoning.styleAdvisories 放行。GenerateProduce.ts:61 的片段也写着“建议——不阻断提交”。系统提示与实际门禁及另一段提示的口径相反。有一点需要说明：软违规与硬违规同时出现时，软违规仍会随拒绝消息一并返回，所以单看风格项并非“必拒”。这是纯文案修改。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "把 PRODUCER_SYSTEM_PROMPT 中的清单拆成两组。硬门（不满足即拒）：来源带行号、rule/pattern 至少 3 个文件、coreCode 逐字、graphRefs 不可编造、STOP 规则。风格建议（不阻断，作为 style advisory 记录）：doClause 祈使动词、dontClause 以 Do not 开头、对比示例、长度。口径与 GenerateProduce.ts:61 保持一致。只改常量字符串的值，不改名称和种类；如有快照或字符串断言的测试，同步更新。",
+      "behaviorChange": "visible"
+    },
+    {
+      "findingId": "U43-F9",
+      "verdict": "confirmed",
+      "reasoning": "PRODUCER_TOOLS 与 buildProducerPrompt 的情况属实：src 内无消费方，../Alembic/lib、bin 无引用，唯一引用是 test/contract-surface.test.ts:173 的类型断言；两者都在签名清单中（:1270、:1306）。PRODUCER_TOOLS 含 'code'，与系统提示“不要调用 code.read”以及 GenerateProduce 的真实白名单漂移；buildProducerPrompt(v1) 不渲染结构化发现。有一处需要修正原描述：scanPrompts.ts:104 的 `export default` 不在公开面。prompts/index.ts:22 用的是 `export *`，不再导出 default，签名清单中也没有 default 条目；仓内两个消费方（AgentStageFactoryRegistry、ScanAgentRun）都用命名导入。因此该默认导出可以作为模块内死导出直接删除，不依赖公开面决定。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "scanPrompts 的 default 导出可以本地直接删除，不属于公开面变更。PRODUCER_TOOLS 与 buildProducerPrompt 依赖待用户决定事项②（公开面收窄）。若决定收窄，删除这两项，同步 config/agent-public-api-signatures.json 和 contract-surface 测试。若决定保留，给两者标 @deprecated：PRODUCER_TOOLS 改为与 GenerateProduce allowedTools 对齐（去掉 code，或从该白名单派生）；buildProducerPrompt 注明不适用于结构化发现契约，并指向 buildProducerPromptV2。宿主生产代码不使用这两项。",
+      "behaviorChange": "public-api"
+    },
+    {
+      "findingId": "U43-F10",
+      "verdict": "confirmed",
+      "reasoning": "属实。insightProducer.ts:551-553 的文档注释写“不再注入大段代码正文、Producer 不再补读源码”。但实现 :613-621 对每条目的前 3 个片段注入不超过 220 字符的逐字代码，作为“可复制 coreCode”，函数内注释本身也说明这是为了避免 SNIPPET_MISMATCH。该函数还被 stageBuilders.ts:250 的 scan Producer 复用，scanPrompts.ts:47 明确允许 code.read 补读。文件头 :15“被 PipelineStrategy 的 bootstrap preset 直接引用”也已过时。纯注释漂移，不影响运行。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "改写 buildCodeContextSection 的 JSDoc：说明它把非文档条目渲染为 path:start-end 可复制引用（文档类和无行号条目降为背景文件），并在 1600 字符预算内为每个条目最多 3 个片段注入不超过 220 字符的逐字前缀，供 coreCode 照抄；冷启动 insight 与 scan 共用，是否允许补读源码由各自系统提示决定。同时更新文件头的引用方描述（insightProducer 的 v2 构建器与 evaluation/stageBuilders）。只改注释。",
+      "behaviorChange": "none"
+    }
+  ]
+}

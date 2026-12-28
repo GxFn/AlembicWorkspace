@@ -1,0 +1,513 @@
+{
+  "unitId": "U13",
+  "moduleSummary": "L4-tools-runtime 的终端输出压缩子模块：OutputCompressor 按命令前缀把 terminal.exec 的 stdout 交给 8 个专用 parser（git status/diff/log、test、lint、grep、tree、package），stderr 原样保留，不确定格式走 ANSI 清理加重复行折叠，最后按 tokenBudget*4 字符头尾截断。唯一生产调用链为 ../Alembic/lib/tools/ToolContextFactory.ts 构造 OutputCompressor 注入 ToolContext.compressor，再由 src/tools/runtime/handlers/terminal.ts compressOutput 调用。上一轮 R04 已修掉大量“部分解析冒充完整”问题，失败时回退原文的总体策略是对的。当前主要问题有三类：(1) 不论原文是否超出预算都优先用 parser 摘要，git diff 正文、ESLint 默认 stylish 明细、pytest/mocha 失败名都会在预算内被无提示地丢掉；(2) 几处 parser 在常见真实格式下给出错误事实：默认 git status 把 deleted 报成 modified，' A'（intent-to-add）产出空字符串，带符号链接的 ls -la 被当作 find 路径打乱，git diff --stat 丢掉逐文件行，npm 单一级别漏洞行被丢；(3) 压缩预算与 router 的 action.maxOutputTokens 不一致，生产中截断两次。parsers 及 cleanOutput/truncateOutput 是冻结公开面的一部分，但宿主只用 OutputCompressor。",
+  "files": [
+    {
+      "path": "src/tools/runtime/compressor/OutputCompressor.ts",
+      "readCompletely": true,
+      "lines": 154,
+      "responsibility": "终端输出压缩的入口和流水线：延迟加载 8 个 parser，按命令正则选 parser，复合命令走降级，按 terminal 的 [stderr] 标记把 stdout 与 stderr 分开（stderr 原样保留），parser 结果为 null 或抛错时回退到 cleanOutput，最后按字符预算截断。它不执行命令，也不决定 tokenBudget 从哪来。",
+      "interface": [
+        {
+          "name": "OutputCompressor",
+          "kind": "class（公开：@alembic/agent 根入口与 tools/runtime 子路径）",
+          "contract": "compress(raw, {command?, tokenBudget?=4000}): Promise<string>。空 raw 原样返回；先 await 幂等的 parser 加载（单个模块加载失败只记 warn，不抛错），再走 compressSync。不支持取消，不抛错（parser 异常回退到 generic 路径）。"
+        },
+        {
+          "name": "OutputCompressor#compressSync",
+          "kind": "method",
+          "contract": "同步压缩，前提是 parser 已加载。在 compress() 之前调用时 parsers 为空数组，所有输出都会无日志地走 generic 路径。输出长度上界为 tokenBudget*4 个字符。"
+        }
+      ],
+      "consumers": [
+        "src/tools/runtime/compressor/index.ts（再导出）",
+        "src/tools/runtime/index.ts:42（export *，进入公开子路径 tools/runtime 与根 facade）",
+        "src/tools/runtime/handlers/terminal.ts:453-456（经 OutputCompressorLike 调用 compress(raw,{command,tokenBudget})）",
+        "../Alembic/lib/tools/ToolContextFactory.ts:11,104,120（宿主创建单例并注入 ToolContext.compressor，tokenBudget 默认 8000）"
+      ],
+      "dependencies": [
+        "@alembic/core/logging（Logger）",
+        "#shared/observers.js（observeSafely）",
+        "#tools/kernel/registry.js（CompressOpts 类型）",
+        "./strip.js（stripAnsi/cleanOutput/truncateOutput）",
+        "./parsers/*.js（动态 import）"
+      ],
+      "failureHandling": "parser 模块加载失败时记 warn（parser-load-unavailable），继续运行；复合命令、unrecognized-output、parser-error 都记 warn 后回退到 generic；catch 使用 err: unknown，但丢掉了错误本身。每个 parser 内部都有 try/catch 返回 null，所以这里的 parser-error 分支实际到不了。没有取消/超时语义（纯同步计算）。",
+      "testCoverage": "test/tool-output-compression.test.ts：stderr 保留、复合命令（&& ; |）降级、长单行头尾截断、并发首次初始化、经真实 ToolRouterAdapter→terminal 的端到端。缺口：预算内是否应保留原文（现有用例反而断言 git diff 只剩计数）、compressSync 未加载、parser-error 分类、与 router maxOutputTokens 的叠加截断（测试 budget=4000 正好与 action 上限相等，所以测不出来）。",
+      "layerFit": "合适：tools/runtime 内的工具输出后处理，只依赖 shared 与 core/logging。",
+      "verdict": "needs-fix"
+    },
+    {
+      "path": "src/tools/runtime/compressor/index.ts",
+      "readCompletely": true,
+      "lines": 3,
+      "responsibility": "compressor 子模块的 barrel：再导出 OutputCompressor、8 个 parse* 别名、cleanOutput、truncateOutput。stripAnsi/collapseRepeats 不导出（terminal.ts 直接从 strip.js 引入 stripAnsi）。",
+      "interface": [
+        {
+          "name": "OutputCompressor / parse*Output x8 / cleanOutput / truncateOutput",
+          "kind": "re-export",
+          "contract": "冻结公开面（config/agent-public-api-signatures.json 中各出现于 2 个子路径）。"
+        }
+      ],
+      "consumers": [
+        "src/tools/runtime/index.ts:42（export *）",
+        "test/tool-output-compression.test.ts（经 runtime/index 导入）"
+      ],
+      "dependencies": [
+        "./OutputCompressor.js",
+        "./parsers/index.js",
+        "./strip.js"
+      ],
+      "failureHandling": "无运行时逻辑。",
+      "testCoverage": "tool-output-compression.test.ts 的 exports output compressor and parser utilities 覆盖了部分符号。",
+      "layerFit": "合适。宿主只用 OutputCompressor，其余 10 个值导出是否保留取决于待决定事项②（公开面收窄）。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/tools/runtime/compressor/strip.ts",
+      "readCompletely": true,
+      "lines": 82,
+      "responsibility": "纯文本清理工具：去 ANSI CSI 序列、折叠连续重复行、按字符预算做头 80%/尾 20% 截断（标记计入预算，并避免留下孤立的 UTF-16 代理半字），以及组合函数 cleanOutput。",
+      "interface": [
+        {
+          "name": "stripAnsi",
+          "kind": "function",
+          "contract": "(text)=>string，只去 CSI/单字符 ESC 序列，不处理 OSC（如 ESC]8 超链接）。"
+        },
+        {
+          "name": "collapseRepeats",
+          "kind": "function",
+          "contract": "(text, threshold=3)=>string。连续相同行保留第一行，多出的 N 行（N>=threshold）替换成一行 '  (repeated N times)'；这行标记与原文无法区分。"
+        },
+        {
+          "name": "truncateOutput",
+          "kind": "function（公开）",
+          "contract": "(text, maxChars)=>string，结果长度 <= floor(maxChars)；NaN/0 返回空串；预算不够放标记时返回前缀加省略号。"
+        },
+        {
+          "name": "cleanOutput",
+          "kind": "function（公开）",
+          "contract": "stripAnsi 后接 collapseRepeats。"
+        }
+      ],
+      "consumers": [
+        "src/tools/runtime/compressor/OutputCompressor.ts（cleanOutput/stripAnsi/truncateOutput）",
+        "src/tools/runtime/handlers/terminal.ts:29（stripAnsi，用于 137 部分输出与 compressor 缺失时）",
+        "宿主 ../Alembic/lib 与 bin 无直接使用"
+      ],
+      "dependencies": [],
+      "failureHandling": "纯函数，无异常路径。",
+      "testCoverage": "tool-output-compression.test.ts 覆盖 truncateOutput 在 0/1/8/24/160 预算下的上界和长单行头尾；collapseRepeats 与 stripAnsi 没有直接用例。",
+      "layerFit": "合适；也可下沉到 shared，但目前只有 tools 使用。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/tools/runtime/compressor/parsers/GitDiffParser.ts",
+      "readCompletely": true,
+      "lines": 138,
+      "responsibility": "把统一 diff 解析成“N files changed, +A/-R”加逐文件计数，按 hunk 头声明的行数校验完整性；纯 --stat 输出时只返回汇总行。不保留 diff 正文。",
+      "interface": [
+        {
+          "name": "parse（公开别名 parseGitDiffOutput）",
+          "kind": "function",
+          "contract": "(raw)=>string|null。不完整、二进制或仅模式变更的补丁返回 null；从不抛错（内部 catch 返回 null）。"
+        }
+      ],
+      "consumers": [
+        "OutputCompressor 动态 import（命令匹配 /^git\\s+diff/）",
+        "parsers/index.ts 再导出（宿主无使用）"
+      ],
+      "dependencies": [],
+      "failureHandling": "格式不符返回 null，交由 OutputCompressor 回退原文；异常被吞掉并返回 null。",
+      "testCoverage": "tool-output-compression.test.ts 的 git diff facts：hunk 内 +++/--- 计数、不完整/二进制回退。没有 --stat、新文件或纯重命名的用例。",
+      "layerFit": "合适。",
+      "verdict": "needs-fix"
+    },
+    {
+      "path": "src/tools/runtime/compressor/parsers/GitLogParser.ts",
+      "readCompletely": true,
+      "lines": 161,
+      "responsibility": "解析 git log 的完整格式（commit/Author/Date/缩进正文）以及 oneline、自定义 hash-date-author 格式，最多展示 20 条并报告精确的省略数。只保留正文首行。",
+      "interface": [
+        {
+          "name": "parse（公开别名 parseGitLogOutput）",
+          "kind": "function",
+          "contract": "(raw)=>string|null。完整格式的元信息缺失、--graph、--stat/-p 或 SHA-256 仓库的 64 位 hash 都返回 null；不抛错。"
+        }
+      ],
+      "consumers": [
+        "OutputCompressor 动态 import（/^git\\s+log/）",
+        "parsers/index.ts 再导出"
+      ],
+      "dependencies": [],
+      "failureHandling": "格式不符返回 null；异常被吞掉并返回 null。",
+      "testCoverage": "缩进正文里的 commit/Author 不被当作标题、20 条上限的省略提示、不完整条目回退。",
+      "layerFit": "合适。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/tools/runtime/compressor/parsers/GitStatusParser.ts",
+      "readCompletely": true,
+      "lines": 198,
+      "responsibility": "把 porcelain v1 / short 格式与默认人类可读的 git status 输出归类到 conflicted/staged/modified/deleted/renamed/untracked/copied/typechanged/ignored 各桶；含 NUL 的输出或未知行一律回退。分支与 ahead/behind 信息不保留。",
+      "interface": [
+        {
+          "name": "parse（公开别名 parseGitStatusOutput）",
+          "kind": "function",
+          "contract": "(raw)=>string|null。porcelain 优先，失败再试 human 格式；只要有一行匹配就返回非 null，即使格式化后是空串。"
+        }
+      ],
+      "consumers": [
+        "OutputCompressor 动态 import（/^git\\s+status/）",
+        "parsers/index.ts 再导出；test 直接调用 parseGitStatusOutput"
+      ],
+      "dependencies": [],
+      "failureHandling": "未知行返回 null；异常被吞掉并返回 null。",
+      "testCoverage": "C/T/ignored、footer 不算作文件、未知行回退、7 种冲突码、human 的 modified。没有覆盖 human 格式下的 deleted/renamed/new file、' A'（intent-to-add），也没有分支信息相关用例。",
+      "layerFit": "合适。",
+      "verdict": "needs-fix"
+    },
+    {
+      "path": "src/tools/runtime/compressor/parsers/GrepParser.ts",
+      "readCompletely": true,
+      "lines": 134,
+      "responsibility": "解析 rg --json（要求以 summary 结尾，且 matched_lines 与去重后的匹配数一致）或 file:line:content 纯文本格式，最多展示 30 条，并给出总匹配数和文件数。",
+      "interface": [
+        {
+          "name": "parse（公开别名 parseGrepOutput）",
+          "kind": "function",
+          "contract": "(raw)=>string|null。JSON 与纯文本不交叉接管；遇到无行号、-c 计数或 -C 上下文行时返回 null。"
+        }
+      ],
+      "consumers": [
+        "OutputCompressor 动态 import（/^(rg|grep|ag|ack)\\b/）",
+        "parsers/index.ts 再导出"
+      ],
+      "dependencies": [],
+      "failureHandling": "坏行或未知行返回 null；JSON.parse 的异常在内部 catch 后返回 null。",
+      "testCoverage": "坏 JSON、缺 summary、未知行回退；完整 JSON 与纯文本摘要。",
+      "layerFit": "合适。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/tools/runtime/compressor/parsers/LintOutputParser.ts",
+      "readCompletely": true,
+      "lines": 181,
+      "responsibility": "依次尝试 ESLint、tsc、Biome 三种格式，统计 error/warning 并展示前 10 条 issue；Biome 出现 info 时回退原文。",
+      "interface": [
+        {
+          "name": "parse（公开别名 parseLintOutput）",
+          "kind": "function",
+          "contract": "(raw)=>string|null。ESLint 的 summary 优先于逐行计数；不抛错。"
+        }
+      ],
+      "consumers": [
+        "OutputCompressor 动态 import（/^(eslint|biome|tsc|npx\\s+tsc)\\b/）",
+        "parsers/index.ts 再导出"
+      ],
+      "dependencies": [],
+      "failureHandling": "无法识别时返回 null；异常被吞掉并返回 null。",
+      "testCoverage": "用单行 file:line:col 合成格式测了 ESLint、Biome、tsc 的 12+N 计数，以及 Biome info 回退。没有覆盖 ESLint 默认 stylish 格式（文件名独占一行），也没有真实 Biome 输出格式。",
+      "layerFit": "合适。",
+      "verdict": "needs-fix"
+    },
+    {
+      "path": "src/tools/runtime/compressor/parsers/PackageParser.ts",
+      "readCompletely": true,
+      "lines": 136,
+      "responsibility": "解析 npm 的 added/removed/changed 计数与 pnpm 的 Packages:+N -M（要求有完成标记），收集 WARN/deprecated 行，附带 npm 漏洞计数；出现 error 行或 yarn/bun 格式时回退原文。",
+      "interface": [
+        {
+          "name": "parse（公开别名 parsePackageOutput）",
+          "kind": "function",
+          "contract": "(raw)=>string|null。只要任一行像错误输出就返回 null；不抛错。"
+        }
+      ],
+      "consumers": [
+        "OutputCompressor 动态 import（/^(npm|pnpm|yarn|bun)\\s+(install|add|remove|update)\\b/）",
+        "parsers/index.ts 再导出"
+      ],
+      "dependencies": [],
+      "failureHandling": "失败行或未知格式返回 null；异常被吞掉并返回 null。",
+      "testCoverage": "yarn/npm ERR/pnpm ERR 回退，npm/pnpm 计数。没有覆盖漏洞摘要（单一级别格式）和 warning 计数。",
+      "layerFit": "合适。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/tools/runtime/compressor/parsers/TestOutputParser.ts",
+      "readCompletely": true,
+      "lines": 200,
+      "responsibility": "识别 vitest、jest、pytest、mocha 的单次运行摘要；多次运行、计数不一致、suite 级失败或 XPASS 时回退；并用正则从输出里提取失败块名和前 3 行详情。",
+      "interface": [
+        {
+          "name": "parse（公开别名 parseTestOutput）",
+          "kind": "function",
+          "contract": "(raw)=>string|null，输出为 'Tests: P passed, F failed, T total'，可能附带 [failures] 列表；不抛错。"
+        }
+      ],
+      "consumers": [
+        "OutputCompressor 动态 import（vitest|jest|mocha|pytest|npx vitest|npx jest|npm test|pnpm test）",
+        "parsers/index.ts 再导出"
+      ],
+      "dependencies": [],
+      "failureHandling": "摘要不完整或有冲突时返回 null；异常被吞掉并返回 null。",
+      "testCoverage": "多次运行、XPASS、suite 失败回退；单次 vitest 摘要；pytest 的 failed/error 计数。没有覆盖 pytest FAILED 行和 mocha 编号失败的提取，也没有 mocha pending。",
+      "layerFit": "合适。",
+      "verdict": "needs-fix"
+    },
+    {
+      "path": "src/tools/runtime/compressor/parsers/TreeParser.ts",
+      "readCompletely": true,
+      "lines": 214,
+      "responsibility": "把 tree、ls -R、find 的输出重建成按字母排序的两空格缩进目录树，并无提示地过滤 node_modules、.git、dist、coverage、.vscode 等 15 个名字。",
+      "interface": [
+        {
+          "name": "parse（公开别名 parseTreeOutput）",
+          "kind": "function",
+          "contract": "(raw)=>string|null。分派规则：含框线字符走 tree，有 'x:' 目录头走 ls -R，否则只要含 '/' 就走 find；无子节点的条目不带 '/' 后缀；不抛错。"
+        }
+      ],
+      "consumers": [
+        "OutputCompressor 动态 import（/^(ls|find|tree)\\b/）",
+        "parsers/index.ts 再导出"
+      ],
+      "dependencies": [],
+      "failureHandling": "格式不符返回 null；被忽略的目录静默丢弃，没有计数或标记；异常被吞掉并返回 null。",
+      "testCoverage": "tree/find/ls -R 三种格式的层级、损坏输出回退。没有覆盖 ls -l/-la/-p 被误判为 find 的情况，也没有忽略目录被丢弃的提示。",
+      "layerFit": "合适。",
+      "verdict": "needs-fix"
+    },
+    {
+      "path": "src/tools/runtime/compressor/parsers/index.ts",
+      "readCompletely": true,
+      "lines": 8,
+      "responsibility": "把 8 个 parser 的 parse 以 parse<Name>Output 别名再导出。OutputCompressor 并不经过它，而是直接动态 import 各文件。",
+      "interface": [
+        {
+          "name": "parseGitDiffOutput/parseGitLogOutput/parseGitStatusOutput/parseGrepOutput/parseLintOutput/parsePackageOutput/parseTestOutput/parseTreeOutput",
+          "kind": "re-export function",
+          "contract": "冻结公开面，(raw)=>string|null。"
+        }
+      ],
+      "consumers": [
+        "src/tools/runtime/compressor/index.ts（export *）",
+        "test/tool-output-compression.test.ts（parseGitStatusOutput）",
+        "宿主 ../Alembic/lib 与 bin 无使用"
+      ],
+      "dependencies": [
+        "./*Parser.js"
+      ],
+      "failureHandling": "无运行时逻辑。",
+      "testCoverage": "间接覆盖。",
+      "layerFit": "合适；这 8 个公开值没有宿主消费者，去留取决于待决定事项②。",
+      "verdict": "healthy"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U13-F1",
+      "file": "src/tools/runtime/compressor/OutputCompressor.ts",
+      "line": 130,
+      "severity": "high",
+      "category": "correctness",
+      "title": "预算充足时也用 parser 摘要替换原文，丢掉 diff 正文和 lint/test 明细，且不加任何“已摘要”提示",
+      "evidence": "OutputCompressor.ts:129-136 `const result = entry.parse(stdout); if (result !== null) { const combined = stderr ? `${result}\\n\\n${stderr}` : result; if (combined.length <= maxChars) { return combined; } ...`。只要命令匹配，就无条件采用 parser 结果，没有先比较 plain.length 与 maxChars。现有测试 test/tool-output-compression.test.ts:231 反而断言 `git diff` 只剩 `'1 files changed, +1/-1 lines\\n\\na.ts: +1/-1'`。",
+      "failureScenario": "宿主 tokenBudget=8000（ToolContextFactory.ts:123，即 32000 字符）。Agent 执行 `git diff src/a.ts`，补丁只有 300 字符，却只收到 'N files changed, +3/-1 lines / src/a.ts: +3/-1'，看不到改了什么，输出里也没有任何说明正文已被省略。ESLint 默认 stylish 输出只剩 '2 errors, 1 warnings'（见 F3）；pytest/mocha 只剩计数（见 F5）。Agent 以为自己拿到的是完整工具结果，可能据此下错结论或反复重跑。",
+      "suggestedFix": "在 compressSync 中先算 cleaned = cleanOutput(plain)：若 cleaned.length <= maxChars，直接返回原文（或只做 ANSI 清理）；只有超出预算时才调用专用 parser。parser 摘要的首行加 '[summarized by <parser>; raw <N> chars]' 标记，并对“预算内跳过 parser”打一条 debug 诊断。这会改变 terminal 工具对宿主可见的输出文本（预算内保留原文），不改变公开符号或签名；git diff facts 等断言需要相应更新。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U13-F2",
+      "file": "src/tools/runtime/compressor/parsers/GitStatusParser.ts",
+      "line": 122,
+      "severity": "high",
+      "category": "correctness",
+      "title": "默认（人类可读）git status 把 deleted/renamed/new file 一律归入 staged/modified，删除的文件被报告成“modified”",
+      "evidence": "GitStatusParser.ts:122-136 先用 `trimmed.match(/^(?:new file|modified|deleted|renamed|copied|typechange):\\s*(.+)$/)` 取出文件名，随后只按 section 分桶：`if (section === 'staged') { buckets.staged.push(file); } else if (section === 'modified') { buckets.modified.push(file); }`，变更类型在这一步丢失。porcelain 分支（55-79 行）却会把 D 放进 deleted、R 放进 renamed，两种格式的语义不一致。此外第 116 行只把 'On branch'/'Your branch' 当作可跳过的 footer，分支和 ahead/behind 信息被直接丢弃。",
+      "failureScenario": "Agent 执行默认的 `git status`（非 TTY 输出 '\\tdeleted:    src/old.ts'，位于 'Changes not staged for commit:' 下），得到 'modified(1): src/old.ts'；探针实测 staged 区的 'renamed: a.ts -> b.ts' 加 'deleted: c.ts' 输出为 'staged(2): a.ts -> b.ts, c.ts'。Agent 会认为 src/old.ts 仍然存在并去读取或编辑它；'Your branch is ahead of origin/main by 1 commit' 也被吞掉。",
+      "suggestedFix": "人类可读分支保留匹配到的变更类型：deleted 进 deleted 桶，renamed 进 renamed，copied 进 copied，typechange 进 typechanged，new file 进 staged，modified 按 section 进 staged 或 modified，与 porcelain 的分桶对齐；把 'On branch'/'HEAD detached'/'Your branch ...' 行作为首行 'branch: ...' 原样保留。会改变宿主可见的 git status 摘要文本，不改公开签名。补充 human deleted/renamed 的回归用例。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U13-F3",
+      "file": "src/tools/runtime/compressor/parsers/LintOutputParser.ts",
+      "line": 55,
+      "severity": "high",
+      "category": "correctness",
+      "title": "ESLint 默认 stylish 格式只剩计数，所有文件、行号和规则信息都丢失，也没有“更多未显示”的提示",
+      "evidence": "LintOutputParser.ts:22 `ESLINT_LINE_RE = /^\\s*(.+?):(\\d+):\\d+\\s+(error|warning).../` 要求同一行内有 file:line:col，而 stylish 格式中文件名独占一行，问题行是 '  1:5  error  msg  rule'，不匹配。55-60 行只要 ESLINT_SUMMARY_RE 命中（'✖ 3 problems (2 errors, 1 warning)'）就返回 `{errors, warnings, issues}`，此时 issues 为空；formatResult 149 行 `if (result.issues.length > 0)` 也就不会输出 'Top issues' 或 '... more issues not shown'。",
+      "failureScenario": "探针：'/abs/src/a.ts\\n  1:5  error  Unexpected var  no-var\\n  2:1  error  Missing semicolon  semi\\n\\n/abs/src/b.ts\\n  3:1  warning ...\\n\\n✖ 3 problems (2 errors, 1 warning)' 输出 '2 errors, 1 warnings'。Agent 执行 `eslint .`（stylish 是默认格式，输出到 stdout）后不知道哪个文件哪一行出错，无法修复，只能换命令重跑。",
+      "suggestedFix": "tryEslint 识别 stylish 结构：遇到不缩进的非空行记为当前文件，`^\\s+(\\d+):\\d+\\s+(error|warning)\\s+(.+?)\\s{2,}(\\S+)$` 记为该文件的 issue。若 summary 命中但 issues 为空、而原文中存在问题行，返回 null 回退原文，避免“只有计数没有明细”。宿主可见输出会变得更完整，公开签名不变。补充 stylish 格式用例。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U13-F4",
+      "file": "src/tools/runtime/compressor/parsers/GitStatusParser.ts",
+      "line": 69,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "porcelain 的工作区列 'A'（intent-to-add，' A'）不进任何桶，只有这一行时整个输出变成空字符串",
+      "evidence": "GitStatusParser.ts:69-79 的工作区列只处理 `wt === 'M' | 'D' | 'T' | 'C' | 'R'`，没有 'A'；但 42 行 `matched++` 已经计数。parse 184-186 行在 `if (porcelain) { return formatBuckets(porcelain); }` 时，formatBuckets 对空桶返回 ''（168 行），'' !== null，OutputCompressor 直接把它当作结果。",
+      "failureScenario": "`git add -N new.ts && git status --short` 的输出为 ' A new.ts'，探针得到 parse 结果 ''，terminal 工具最终返回空文本（无 stderr 时）。若同时还有 ' M b.ts'，则只报告 'modified(1): b.ts'，new.ts 静默消失。",
+      "suggestedFix": "工作区列 'A' 归入 staged 或新增的 intent-to-add 桶；同时给 parsePorcelain 加一条兜底：某行一个桶都没进时返回 null（回退原文），并让 parse 在 formatBuckets 结果为空串时返回 null。宿主可见文本会变化，公开签名不变。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U13-F5",
+      "file": "src/tools/runtime/compressor/parsers/TestOutputParser.ts",
+      "line": 33,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "失败块正则的终止条件在真实输出中几乎不成立，pytest 的 FAILED 行和 mocha 的编号失败从不会被提取，摘要里只剩计数",
+      "evidence": "TestOutputParser.ts:33-34 `FAIL_BLOCK_RE = /(?:FAIL|✕|✗|×|FAILED)\\s+(.+?)(?:\\n|\\r\\n)([\\s\\S]*?)(?=\\n(?:FAIL|...|Tests:|Test Suites:|$))/g` 没有 m 标志，`$` 只匹配输入末尾，而 terminal.combineOutput 会 trimEnd（terminal.ts:318），所以 '\\n$' 永远不成立。连续的单行 'FAILED x' 在第一个换行被 `(?:\\n)` 吃掉之后，lookahead 又要求再出现一个 '\\n'，因此同样不匹配。mocha 的 '  1) suite' 格式不在任何一个正则的覆盖范围内。",
+      "failureScenario": "探针：pytest 输出 '=== short test summary info ===\\nFAILED test_a.py::test_x - assert 1 == 2\\nFAILED test_a.py::test_y - KeyError\\n=== 2 failed, 2 passed in 0.1s ===' 得到 'Tests: 2 passed, 2 failed, 4 total'，没有任何失败名。mocha 输出（stdout）中的 '1) suite bad: AssertionError' 同样丢失。Agent 知道有 2 个失败，却不知道是哪 2 个。vitest/jest 的失败详情走 stderr，不受影响。",
+      "suggestedFix": "把失败提取改为逐行解析：pytest 用 `^FAILED (\\S+)(?: - (.*))?$`（m 标志），mocha 用 `^\\s+\\d+\\) (.+)$` 加后续缩进行；若 failed>0 却一条失败都没提取到，parse 返回 null 回退原文（或在摘要后附 '[failure details not extracted]'）。宿主可见文本会变化，公开签名不变。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U13-F6",
+      "file": "src/tools/runtime/compressor/parsers/TreeParser.ts",
+      "line": 111,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "只要输出含 '/' 就当作 find 路径解析：ls -la 带符号链接时整份列表被拆散并重排，ls -p 丢失目录标记",
+      "evidence": "TreeParser.ts:194-198 中，既没有框线字符也没有 'x:' 目录头的输出都交给 tryFindOutput；而 111 行 `if (!raw.includes('/')) { return null; }` 是唯一的格式门槛。119 行只拒绝缩进行、以 '/' 开头的行和 find/tree/ls 错误前缀，'total 16'、'drwxr-xr-x ...' 这类行都被当作路径，按 '/' 切分后再在 52 行 localeCompare 排序。",
+      "failureScenario": "探针：`ls -la` 输出含 'lrwxr-xr-x 1 u staff 12 Jan 1 link -> ../target'，结果变成 '-rw-r--r-- ... a.ts\\ndrwxr-xr-x ... .\\n...\\nlrwxr-xr-x ... link -> ../\\n  target\\ntotal 16'：行序打乱，符号链接目标被拆成一个假子节点。`ls -p` 输出 'a.ts\\nsrc/\\nlib/' 得到 'a.ts\\nlib\\nsrc'，目录的 '/' 标记被去掉，Agent 会把目录当成文件。",
+      "suggestedFix": "tryFindOutput 要求每一行都像路径：拒绝 `^[-dlcbps][rwxsStT-]{9}`、`^total \\d+$`、包含 ' -> ' 的行，遇到即返回 null；对以 '/' 结尾的条目保留目录标记（在 TreeNode 上加 isDir 标志，而不是仅凭 children.size 判断）。也可以把 ls（非 -R）从 tree pattern 中拿掉。宿主可见文本会变化，公开签名不变。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U13-F7",
+      "file": "src/tools/runtime/compressor/parsers/TreeParser.ts",
+      "line": 133,
+      "severity": "medium",
+      "category": "observability",
+      "title": "node_modules/dist/.vscode/coverage 等 15 个名字下的条目被静默过滤，没有计数也没有省略提示",
+      "evidence": "TreeParser.ts:6-22 定义 IGNORED_DIRS（包括 'dist'、'.vscode'、'.idea'、'coverage'、'.cache'）；133-135 行 `if (parts.some((p) => shouldIgnore(p))) { continue; }`、176-178 行在 ls -R 中做同样的过滤、36-38 行 insertPath 在 tree 中遇到忽略名直接 return；输出与日志都不提被丢掉的条目。",
+      "failureScenario": "Agent 执行 `find . -name '*.json'`，原始输出为 './package.json\\n./.vscode/settings.json\\n./dist/meta.json'，压缩后只剩 'package.json'。探针 './src/a.map\\n./dist/a.js.map\\n./.vscode/settings.json' 输出 'src/\\n  a.map'。Agent 会断定项目里没有 .vscode 配置、也没有 dist 产物，而这正是它要找的东西。",
+      "suggestedFix": "统计被过滤的条目数，在结果末尾追加 '(N entries under node_modules/dist/... omitted)'；或者在命令显式出现这些名字（如 `find dist`、`-path`）时不过滤。至少要让省略可见。宿主可见文本会变化，公开签名不变。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U13-F8",
+      "file": "src/tools/runtime/compressor/parsers/GitDiffParser.ts",
+      "line": 117,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "git diff --stat 只返回最后的汇总行，逐文件统计全部丢失",
+      "evidence": "GitDiffParser.ts:113-118 在 `files` 为 null 且不含 diff 头时 `const statLine = parseDiffStat(raw); return statLine ?? null;`；parseDiffStat（95-103 行）只返回匹配 STAT_LINE_RE 的那一行。",
+      "failureScenario": "探针：' src/a.ts | 3 ++-\\n src/b.ts | 1 +\\n 2 files changed, 3 insertions(+), 1 deletion(-)' 输出 '2 files changed, 3 insertions(+), 1 deletion(-)'。Agent 用 `git diff --stat main` 想看改了哪些文件，结果只拿到总数。--stat 本身已经很紧凑，这里的压缩纯属丢信息。",
+      "suggestedFix": "stat-only 时，若输出中存在 ` | ` 行，就保留全部 '<file> | N +-' 行（可截断到前 N 行并给出省略数），或者直接返回 null 交回原文。宿主可见文本会变化，公开签名不变。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U13-F9",
+      "file": "src/tools/runtime/compressor/OutputCompressor.ts",
+      "line": 114,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "压缩预算取自 ctx.tokenBudget（宿主为 8000），而 router 又按 terminal 的 maxOutputTokens=4000 截断一次；生产中两次截断，compressor 的预算形同虚设",
+      "evidence": "OutputCompressor.ts:114-115 `const tokenBudget = opts.tokenBudget ?? 4000; const maxChars = tokenBudget * 4;`；terminal.ts:456 传入 `tokenBudget: ctx.tokenBudget || 4000`；宿主 ToolContextFactory.ts:123 `tokenBudget: this.#deps.defaultTokenBudget ?? 8000`；registry.ts:256 terminal 的 `maxOutputTokens: 4000`；router.ts:254-255 `enforceOutputLimit(result, action.maxOutputTokens)` 再以 head 80%/tail 15% 切一次，且不处理代理半字。",
+      "failureScenario": "生产中输出 20000 字符的 generic 结果时，compressor 不截断（上限 32000），router 截成 12800 头加 2400 尾，用的是另一种标记。输出 40000 字符时，compressor 先截成 25.6k 头加 6.4k 尾，router 再截一次：compressor 保留的尾部（测试摘要、[stderr] 段常在末尾）大部分被切掉，最终文本里有两种截断标记，且 router 可能切出孤立的代理半字。测试中 budget 恰好为 4000，与 action 上限一致，所以测不出来。",
+      "suggestedFix": "在 terminal.ts 的 compressOutput 中把 tokenBudget 设为 min(ctx.tokenBudget, 该 action 的 maxOutputTokens)（经 ctx.toolRegistry?.terminal?.actions.exec?.maxOutputTokens，code.ts:160 已有同样写法），让 compressor 成为唯一实际起作用的截断。或者在 OutputCompressor 的契约里写明它不是最终预算。改动在 terminal.ts（同一模块的另一单元），宿主可见文本会变化，公开签名不变。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U13-F10",
+      "file": "src/tools/runtime/compressor/parsers/PackageParser.ts",
+      "line": 17,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "npm 单一级别的漏洞摘要（'2 moderate severity vulnerabilities'）不匹配，真有漏洞时信息被丢，0 漏洞时反而会报告",
+      "evidence": "PackageParser.ts:17 `NPM_AUDIT_RE = /(\\d+)\\s+vulnerabilit(?:y|ies)/` 要求数字紧挨着 vulnerabilit；43-47 行只有它命中时才往 extra 里放内容。npm 在只有一种严重级别时输出 'N <level> severity vulnerabilit(y|ies)'。",
+      "failureScenario": "探针：'added 3 packages in 1s\\n\\n2 moderate severity vulnerabilities\\n\\nTo address all issues, run:\\n  npm audit fix' 输出 'added 3 packages, removed 0, 0 warnings'，漏洞信息消失；而 'found 0 vulnerabilities' 会被报告为 '0 vulnerabilities'。Agent 据此误判依赖安装后是安全的。",
+      "suggestedFix": "把正则改为 `(\\d+)\\s+(?:(?:info|low|moderate|high|critical)\\s+severity\\s+)?vulnerabilit(?:y|ies)(?:\\s*\\([^)]*\\))?`；若原文有包含 'vulnerabilit' 的行未被识别，返回 null 回退原文。宿主可见文本会变化，公开签名不变。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U13-F11",
+      "file": "src/tools/runtime/compressor/parsers/TestOutputParser.ts",
+      "line": 133,
+      "severity": "low",
+      "category": "correctness",
+      "title": "mocha 的 pending 计数被忽略，total 只算 passing+failing",
+      "evidence": "TestOutputParser.ts:133-150 tryMocha 只读 passing/failing：`skipped: 0, total: passed + failed`；parse 190 行的一致性检查用的是自己算出来的 total，因此总能通过。",
+      "failureScenario": "探针：'3 passing (10ms)\\n1 pending\\n1 failing' 输出 'Tests: 3 passed, 1 failed, 4 total'，实际有 5 个测试；被跳过的用例对 Agent 不可见。",
+      "suggestedFix": "增加 `/(\\d+)\\s+pending/` 计入 skipped 与 total；formatResult 在 skipped>0 时显示 'S skipped'。宿主可见文本有小变化，公开签名不变。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U13-F12",
+      "file": "src/tools/runtime/compressor/OutputCompressor.ts",
+      "line": 139,
+      "severity": "low",
+      "category": "observability",
+      "title": "8 个 parser 内部都用 catch 吞掉异常并返回 null，OutputCompressor 的 parser-error 分支永远到不了；parser 缺陷会被记成 unrecognized-output，也不带错误信息",
+      "evidence": "OutputCompressor.ts:139-142 `} catch (err: unknown) { void err; reportFallback(entry.name, 'parser-error'); break; }`。但每个 parser 都自行兜底，例如 GitDiffParser.ts:134-137 `} catch (err: unknown) { void err; return null; }`（其余 7 个文件结构相同），于是异常落到 138 行 `reportFallback(entry.name, 'unrecognized-output')`。",
+      "failureScenario": "今后若某个 parser 引入 TypeError（例如对 undefined 调 .trim），每次调用都静默回退到 generic，日志只显示 'reason=unrecognized-output'，与格式不匹配无法区分，也没有 err.name/message，回归很难定位。",
+      "suggestedFix": "删掉各 parser 内部的 try/catch，让异常冒泡到 OutputCompressor 统一归类；在 reportFallback 中附上 `err instanceof Error ? err.name : typeof err`（不含原文，避免凭据外泄）。注意 parse* 是公开导出，删掉 catch 会让它们的契约从“从不抛错”变成“可能抛错”，属于 public-api 语义变化，需随待决定事项②一起定；保守做法是保留 catch，但通过模块级诊断回调上报 parser-error。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U13-F13",
+      "file": "src/tools/runtime/compressor/parsers/LintOutputParser.ts",
+      "line": 27,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "Biome 解析正则对应的格式不是 Biome 任何 reporter 的真实输出，tryBiome 在生产中实际上是死代码",
+      "evidence": "LintOutputParser.ts:27 `BIOME_DIAG_RE = /^(.+?):(\\d+):\\d+\\s+(error|warning|info)\\[(.+?)]\\s+(.+)$/`。Biome 默认的 pretty reporter 输出形如 'src/a.ts:1:5 lint/style/noVar FIXABLE ━━━'，严重级别在后续框线块里的 '✖'/'⚠' 行中，不在同一行。",
+      "failureScenario": "探针中真实形态的 Biome 输出得到 null，回退原文（结果是安全的）；但 `biome check .` 永远不会被压缩，106-144 行与现有用例只在测试自造的格式上成立，后续维护者会误以为 Biome 已经支持。",
+      "suggestedFix": "按 Biome 真实的 pretty 格式（'path:line:col rule' 标题行加 ✖/⚠ 严重级别行）重写 tryBiome，用真实输出作为 fixture；或者从 pattern 中删掉 biome、删除 tryBiome 及其用例。不影响公开签名。",
+      "confidence": "medium",
+      "scope": "local"
+    },
+    {
+      "id": "U13-F14",
+      "file": "src/tools/runtime/compressor/strip.ts",
+      "line": 31,
+      "severity": "low",
+      "category": "correctness",
+      "title": "generic 路径在预算内也会折叠重复行，插入的 '  (repeated N times)' 与原文内容无法区分",
+      "evidence": "OutputCompressor.ts:148 `const cleaned = cleanOutput(plain);` 在检查预算之前就执行；strip.ts:30-31 `if (repeatCount >= threshold) { result.push(`  (repeated ${repeatCount} times)`); }` 把 4 个以上连续相同行（包括空行）替换为一行带缩进的普通文本。",
+      "failureScenario": "Agent 执行 `cat config.yaml` 或 `sed -n 1,80p src/x.ts`，文件里有 4 个连续空行或重复的 '  }' 行，返回内容出现一行文件中并不存在的 '  (repeated 3 times)'。Agent 若据此构造精确匹配的编辑片段，就会编辑失败或写入错误内容。",
+      "suggestedFix": "预算内只做 stripAnsi，超预算时才 collapseRepeats；标记改成不易与内容混淆的形式，例如 '[… previous line repeated N more times]'。宿主可见文本会变化；cleanOutput 是公开函数，其行为变化需随待决定事项②评估，可只改 OutputCompressor 的调用顺序而不改 cleanOutput 本身。",
+      "confidence": "medium",
+      "scope": "local"
+    },
+    {
+      "id": "U13-F15",
+      "file": "src/tools/runtime/compressor/OutputCompressor.ts",
+      "line": 106,
+      "severity": "low",
+      "category": "observability",
+      "title": "公开的 compressSync 在 parser 未加载时静默走 generic 路径；而正常的空输出或干净输出每次都记一条 warn 级 fallback",
+      "evidence": "OutputCompressor.ts:102-106 注释写着“假设解析器已加载”，但没有任何检查或诊断：未加载时 `parsers` 为空，117 行的循环直接跳过。另一方面，138 行对 '[no output]'（terminal.ts:323 对空输出的占位）、干净的 `git status`、单列 `ls` 等正常输出都会调用 `reportFallback(entry.name, 'unrecognized-output')`，以 warn 级别（30-31 行）写日志。",
+      "failureScenario": "(a) 新调用方直接 `new OutputCompressor().compressSync(out, {command:'git status'})`，永远得不到专用解析，也没有任何日志说明原因。(b) Agent 在干净仓库里反复执行 `git status`、`git diff`（无改动时返回 '[no output]'），每次都产生 warn，掩盖了真正的 parser 故障信号。",
+      "suggestedFix": "compressSync 在 parserLoading 未完成时记一次 'parsers-not-loaded' 诊断（或同步触发 ensureParsers 并说明本次走 generic）；对 '[no output]' 和 stdout 为空的情况跳过 parser，不记 fallback；unrecognized-output 降为 debug/info，warn 只留给 parser-error 与 load 失败。不改变公开签名，只影响日志。",
+      "confidence": "high",
+      "scope": "local"
+    }
+  ],
+  "crossFileNotes": [
+    "根因汇总：F1（预算内仍用摘要）放大了 F2、F3、F5、F8 的影响。若采纳 F1“只在超预算时启用 parser”，F3/F5/F8 在常见小输出下的影响就会消失，但超预算场景仍需各 parser 修复，所以两边都要改。",
+    "terminal.ts:448-463 的 compressOutput 用 `catch {` 吞掉 compressor 抛出的异常且不记录任何诊断，违反“fallback 必须有日志”和 `catch (err: unknown)` 的仓库规则；该文件属于另一单元（handlers），在此记录。",
+    "预算重复：OutputCompressor 的 tokenBudget*4、router.enforceOutputLimit 的 maxOutputTokens*4（kernel estimateTokens 按 len/4 计）、shared/tokenUtils.estimateTokens（CJK 每字 0.5）三套 token 估算口径并存；terminal 输出先被 compressor 截一次，再被 router 截一次（F9）。建议由 terminal 把 action 上限传给 compressor，只保留一处截断。",
+    "StatusBuckets 的初始化在 GitStatusParser 的 parsePorcelain 与 parseHumanReadable 中重复（20-31 行、86-97 行），人类可读分支又没复用 porcelain 的分桶语义，正是 F2 的成因；可以抽出共享的 bucketFor(kind, section)。",
+    "每个 parser 都有相同的 `if (!raw || raw.trim().length === 0) return null` 与 `catch (err: unknown) { void err; return null; }` 外壳，与 OutputCompressor 的 try/catch 重复（F12）。",
+    "PackageParser 中 tryNpm 与 tryPnpm 的 WARN 行收集循环重复（36-41 行、67-76 行）；npm 分支不识别 deprecated 行，pnpm 分支识别，行为不一致。",
+    "公开面：compressor/index.ts 经 tools/runtime/index.ts:42 再导出 11 个值，宿主 ../Alembic/lib 只用 OutputCompressor。8 个 parse*Output 与 cleanOutput/truncateOutput 的去留属于待决定事项②（公开面收窄）。stripAnsi 没有公开导出，但 terminal.ts 直接从 strip.js 引用，可以保持现状。",
+    "kernel/registry.ts:38 的注释“输出 token 上限（超出由 compressor 截断）”与实际不符：maxOutputTokens 由 router.enforceOutputLimit 截断，compressor 并不读取它（属于 kernel 单元的注释漂移）。"
+  ]
+}

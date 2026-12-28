@@ -1,0 +1,27 @@
+{
+  "packages": [
+    {
+      "key": "W-SEC1",
+      "layer": "L4-tools-runtime",
+      "id": "P08",
+      "issueIds": [],
+      "title": "终端安全收紧：路径写法、反斜杠转义与未知 wrapper 承载的 DENIED_BINS，以及 sudo-rs/sudo.ws 等提权程序名",
+      "severity": "medium",
+      "category": "security",
+      "behaviorChange": "visible",
+      "files": [
+        "src/tools/runtime/handlers/terminalSafety.ts",
+        "test/runtime-terminal-safety.test.ts",
+        "test/terminal-safety-path-escape-wrappers.test.ts"
+      ],
+      "deps": [],
+      "decision": {
+        "recommendation": "安全收紧类修复，用户 2026-10-02 批准安全类全部修复。",
+        "agentSidePart": "总控判定（2026-10-23）：terminalSafety.ts 文件头写明“不在 EXEC_WRAPPERS 里的 wrapper 不求值，字面出现的 DENIED_BINS/eval 由 (a) 兜底”，实测路径写法与反斜杠转义的 DENIED_BINS 不被 (a) 命中，生产路径 terminal.exec 放行，属于与文档承诺不符的既有安全缺陷，按缺陷修复。",
+        "dependsOn": "无"
+      },
+      "note": "【接手说明（2026-10-26）】本包在 run28 已实施完成，独立复查因每周额度用尽未能进行，改动原样留在工作树，备份 tmp/review-patches/W-SEC1-wip.patch、W-SEC1-wip-new.tar（新文件清单 W-SEC1-wip.newfiles）。开工先 git status 与 git apply --check -R tmp/review-patches/W-SEC1-wip.patch 核对，不一致就从备份恢复；然后对照下列要求逐项自查并跑本包测试（runtime-terminal-safety 与 terminal-safety-path-escape-wrappers，以及在 HEAD 上的 RED 对照），全部满足就回报 implemented，不要为改而改；发现缺口才修。\n第八轮审计第四批（W2a-07 审计）在范围外线索中确认：生产路径 terminal.exec 的 checkTerminalCommandSafety 放行“未知 wrapper + 路径写法或反斜杠转义的 DENIED_BINS”，例如 'caffeinate /usr/bin/sudo -i'、'caffeinate \\\\sudo -i'、'arch -arm64 /usr/bin/sudo -i'、'flock /tmp/l /bin/dd if=/dev/zero of=/dev/disk2'、'caffeinate /sbin/shutdown -h now'、'strace /sbin/reboot'、'doas /usr/bin/passwd'、'unshare /sbin/mkfs.ext4 /dev/sda1'、'caffeinate /usr/bin/killall Finder'；不加 wrapper 的 'sudo-rs whoami'、'sudo.ws whoami' 也放行。这个缺口在 d8025c9 之前就存在。原因：(a) 的词边界正则 DENIED_NAME_PATTERN 只认名字前是行首、空白、; | & ( ) 或反引号（可带一个引号），不认 '/' 路径前缀与 '\\' 转义；normalizeBinName 只规整 basename、mkfs.* 与 GNU 前缀别名（terminalSafety.ts:1059 注释写明 '/sudo' 不算 (a) 命中，:2260 附近）。\n仓库规则照旧：catch (err: unknown) 加类型守卫，禁止 as any，只 throw Error，花括号，简体中文注释，每个 fallback/降级/跳过/重试/错误归类都有日志或诊断。公开出口与绑定数以 config/agent-public-api-signatures.json 当前值（15/415）为准，本包不得改变。先写 RED 再修，提交说明单独一段“可见行为变化”。本运行与“脱敏统一设计”只读工作流并行，不要改 src/agent/utils/Redaction.ts、src/agent/utils/redaction/、src/agent/evidence/、src/agent/runtime/processEvents.ts（脱敏重构将整体改写）。\n【要做的事】\n1. (a) 兜底认路径写法（任意目录前缀的 /…/sudo）与反斜杠转义（\\sudo、s\\udo 这类 shell 去引号后等于 DENIED_BIN 的写法），命中后沿用现有放行判定（只读取证命令的参数、查询类 wrapper 操作数、注释、已检查的嵌套命令串）；normalizeBinName 同步规整这些写法，使 (b) 在已知 wrapper 与命令位置上也能识别。\n2. 提权程序名补齐：sudo-rs、sudo.ws（及 doas、pkexec、run0 等若已在 DENIED_BINS 语义范围内的同类）按名字族识别，避免逐个枚举遗漏；写明判定口径。\n3. 误伤控制：只读查看与取证不得被拦，至少覆盖 'ls -l /usr/bin/sudo'、'which sudo'、'file /bin/dd'、'cat /etc/sudoers'、'grep -n sudo README.md'、'rg \"\\\\bsudo\\\\b\" src'、'man shutdown'、'git log -S sudo'、'echo \"use sudo\"'、注释里的 sudo；断言这些仍为 safe。\n4. RED：审计列出的全部形态与 30 种常见 wrapper（caffeinate、arch、flock、strace、ltrace、chroot、doas、pkexec、unshare、setsid、stdbuf、taskset、ionice、chrt、numactl、firejail、runuser、su -c 等）× 10 个目标（sudo、dd、shutdown、reboot、halt、passwd、killall、mkfs.*、eval 等）的组合在 HEAD 上判 safe、修后判 unsafe；拼写模糊（大小写、引号、转义位置）测试；性能：超长命令仍在 MAX_TERMINAL_COMMAND_LENGTH 内线性。\n5. 更新文件头注释，使“(a) 兜底”的承诺与实现一致；每个新增拦截分支记诊断（不含完整命令原文，只含命中的规范化名字与写法种类）。\n【可见行为变化】上述写法由放行改为拦截；只读查看与取证写法不变。"
+    }
+  ],
+  "maxRunning": 1
+}

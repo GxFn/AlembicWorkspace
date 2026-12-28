@@ -1,0 +1,393 @@
+{
+  "baseline": "5410711",
+  "scope": "R04 Agent-only main; 20 files/2880 baseline source lines fully read; no build/commit/neighbor or Wakeflow writes",
+  "files": [
+    {
+      "path": "src/tools/runtime/registry.ts",
+      "reviewed": true,
+      "coverage": "full-file",
+      "baselineLines": 944,
+      "role": "7个native工具及动作schema/handler/concurrency/cache/risk/maxOutputTokens的单源；轻量schema及维度submit变体",
+      "consumers": "router.ts:68,188；RuntimeCapabilityCatalog.ts:43；RuntimeCapability.ts:50；handlers/code.ts通过ctx.toolRegistry读read额度",
+      "disposition": "保留metadata与公开schema入口；维度submit参数变体移到实际共用parameters叶子，不再在wrapper内独立复制；limit maximum只是既有safeInteger业务/旧入口约束的显式声明。",
+      "findings": [
+        "R04-OUT-01",
+        "R04-SCHEMA-01"
+      ]
+    },
+    {
+      "path": "src/tools/runtime/router.ts",
+      "reviewed": true,
+      "coverage": "full-file",
+      "baselineLines": 502,
+      "role": "parse→浅shape验证→cap/runtime/host准入→全局exclusive和按tool single队列→handler→输出限制",
+      "consumers": "ToolRouterAdapter.ts:87,128,156；Main AgentModule.ts:53经adapter消费；公开native Router仍可直调",
+      "disposition": "调用声明快照固定，ctx/cap/availability保持live；浅手写schema验证替换为内部Ajv effective parameters；公开接口/调度释放语义保留。",
+      "findings": [
+        "R04-CALL-01",
+        "R04-OUT-01",
+        "R04-SCHEMA-01"
+      ]
+    },
+    {
+      "path": "src/tools/runtime/admission.ts",
+      "reviewed": true,
+      "coverage": "full-file",
+      "baselineLines": 32,
+      "role": "准入拒绝生成ToolResult/code/status和未开始写入事实",
+      "consumers": "router.ts:196,218；ToolRouterAdapter.ts准入分支",
+      "disposition": "保留统一拒绝回执，避免preflight和dequeue分叉；没有把异常推断成回滚。",
+      "findings": []
+    },
+    {
+      "path": "src/tools/runtime/availability.ts",
+      "reviewed": true,
+      "coverage": "full-file",
+      "baselineLines": 176,
+      "role": "只检查实际host方法，投影可用动作/枚举及unavailable原因",
+      "consumers": "ToolRouter.describeAvailability；Main ToolContextFactory.ts:131",
+      "disposition": "保留稀疏host约束与业务权限分层；不会execute服务或分配会话。已绑定原型方法可用，不能一律own-only。",
+      "findings": []
+    },
+    {
+      "path": "src/tools/runtime/selection.ts",
+      "reviewed": true,
+      "coverage": "full-file",
+      "baselineLines": 172,
+      "role": "动作选择、host约束验证、不可变registry view，克隆JSONschema并保留handler身份",
+      "consumers": "registry.ts:899；router.ts:219；RuntimeCapabilityCatalog.ts:44",
+      "disposition": "保留R03统一字符串列表校验和稀疏语义，不改global registry、真实handler或共享资源。",
+      "findings": []
+    },
+    {
+      "path": "src/tools/runtime/index.ts",
+      "reviewed": true,
+      "coverage": "full-file",
+      "baselineLines": 60,
+      "role": "@alembic/agent/tools/runtime公开出口",
+      "consumers": "Main AgentModule.ts:18；ToolContextFactory.ts:9；test/tool-runtime-contract.test.ts",
+      "disposition": "公开类型和值兼容面；未因本仓无直接消费删除。内部selection helper仍不通过该barrel公开。",
+      "findings": []
+    },
+    {
+      "path": "src/tools/runtime/adapter/RuntimeCapabilityCatalog.ts",
+      "reviewed": true,
+      "coverage": "full-file",
+      "baselineLines": 134,
+      "role": "同一registry view生成schemas及allowedTools；旧schema方法wrapper",
+      "consumers": "Main AgentModule.ts:33；AgentRuntime.ts:2286经queryToolSchemas",
+      "disposition": "保留内置schema不按model/lazy丢参数的语义；expandedCount/markExpanded/getManifest是现行catalog兼容，当前无证据允许删除。",
+      "findings": []
+    },
+    {
+      "path": "src/tools/runtime/adapter/ToolRouterAdapter.ts",
+      "reviewed": true,
+      "coverage": "full-file",
+      "baselineLines": 292,
+      "role": "ToolCallRequest/ToolRouterContract与native ParsedToolCall/ToolResult之间的host边界；context工厂、scope释放、回执投影",
+      "consumers": "Main AgentModule.ts:53；Agent toolPipeline/runtimeBridge.ts:38；Main HTTP ai.ts:624,676,696",
+      "disposition": "本轮修parent身份和explain取消；公开execute/executeChildCall及ToolContextProviderContract别名保留。parent消费者是DiagnosticsCollector/ActiveContext，当前未找到Agent/Main生产child调用者。",
+      "findings": [
+        "R04-PARENT-01",
+        "R04-EXPLAIN-01"
+      ]
+    },
+    {
+      "path": "src/tools/runtime/adapter/index.ts",
+      "reviewed": true,
+      "coverage": "full-file",
+      "baselineLines": 6,
+      "role": "adapter值及factory/provider类型公开出口",
+      "consumers": "runtime/index.ts:38；Main外部包imports",
+      "disposition": "有兼容消费边界，保留短barrel，勿把Main具体DI/factory搬入Agent。",
+      "findings": []
+    },
+    {
+      "path": "src/tools/runtime/toolsets/Capability.ts",
+      "reviewed": true,
+      "coverage": "full-file",
+      "baselineLines": 21,
+      "role": "能力基类：name/prompt/tools/buildContext及step hooks",
+      "consumers": "RuntimeCapability基类；AgentRuntime.ts:898,1814；SystemPromptBuilder.ts:109",
+      "disposition": "纯基础词汇与runtime tool permission层不同；同步hook合同未承诺async，本轮不改成新的observer框架。",
+      "findings": []
+    },
+    {
+      "path": "src/tools/runtime/toolsets/CapabilityRegistry.ts",
+      "reviewed": true,
+      "coverage": "full-file",
+      "baselineLines": 38,
+      "role": "name→Capability构造器注册、创建与覆盖扩展",
+      "consumers": "AgentRuntimeBuilder.ts:73；AgentRuntime.ts:2336；agent/index.ts:50公开",
+      "disposition": "注册表Map避免prototype键问题；所有default name与类name一致。register覆盖是现行扩展行为，不因全局可变就删。",
+      "findings": []
+    },
+    {
+      "path": "src/tools/runtime/toolsets/RuntimeCapability.ts",
+      "reviewed": true,
+      "coverage": "full-file",
+      "baselineLines": 72,
+      "role": "声明allowedTools与terminal allowlist，派生tools/prompt/toDef",
+      "consumers": "7个toolset派生类；AgentRuntime消费allowedTools；public toDef/native Router消费",
+      "disposition": "生成prompt复用normalizeToolActions；toDef保留公开native Router接入。不得把提示权限与有效运行schemas/host可用性混成一层。",
+      "findings": []
+    },
+    {
+      "path": "src/tools/runtime/toolsets/Conversation.ts",
+      "reviewed": true,
+      "coverage": "full-file",
+      "baselineLines": 112,
+      "role": "conversation权限、生产profile提示、可选SOUL/briefing/旧memory port注入、step cache通知",
+      "consumers": "CapabilityRegistry:14→chatPreset.ts:11→AgentRuntimeBuilder；SystemPromptBuilder:109",
+      "disposition": "保留业务组合。内部MemoryCoordinator是host窄兼容DTO，非同名AgentMemoryCoordinator class；buildPromptInjection在实际Agent类不存在，Main当前builder不注入该端口，尚无该组合生产闭环，记接口整理建议而非已证实生产bug。silent fallback当前不扩修。",
+      "findings": []
+    },
+    {
+      "path": "src/tools/runtime/toolsets/Evolution.ts",
+      "reviewed": true,
+      "coverage": "full-file",
+      "baselineLines": 71,
+      "role": "evolution动作空间及readonly terminal bins/subcommand提示",
+      "consumers": "CapabilityRegistry:20；evolutionPreset.ts:54；runtimeSafetyGate→checkTerminalCommandAllowlist",
+      "disposition": "终端规则在实际runtimeSafetyGate再次执行，native toDef也传allowlist；intent只是声明，Main sandbox仍拥有OS限制，不能宣称仅bins就证明测试脚本绝无副作用。",
+      "findings": []
+    },
+    {
+      "path": "src/tools/runtime/toolsets/GenerateAnalyze.ts",
+      "reviewed": true,
+      "coverage": "full-file",
+      "baselineLines": 51,
+      "role": "分析动作空间及结构化finding/evidence提示",
+      "consumers": "CapabilityRegistry:15；chatPreset/insightPreset/scan.profile；AgentStageFactoryRegistry:63",
+      "disposition": "需要code/terminal/graph及note_finding/evidence读取组合，不能仅提示保留工具空壳；实际可用性仍由host投影。",
+      "findings": []
+    },
+    {
+      "path": "src/tools/runtime/toolsets/GenerateProduce.ts",
+      "reviewed": true,
+      "coverage": "full-file",
+      "baselineLines": 85,
+      "role": "生产阶段知识提交/记忆/evidence工具集；strictColdStart选择无工具提案模式",
+      "consumers": "CapabilityRegistry:16；insightPreset.ts:110；relation.profile.ts:11；公开export",
+      "disposition": "严格无工具分支是公共可选能力，当前strict stage链有独立author/reviewer port；本轮不猜测把两者合并，不改业务深度/quality gate。",
+      "findings": []
+    },
+    {
+      "path": "src/tools/runtime/toolsets/ScanAnalyze.ts",
+      "reviewed": true,
+      "coverage": "full-file",
+      "baselineLines": 38,
+      "role": "增量分析权限及finding质量提示",
+      "consumers": "CapabilityRegistry:18；公开runtime/index.ts",
+      "disposition": "当前built-in scan stage使用code_analysis，scan_analyze仍可经公共Registry/create消费；未获retirement授权，不删除。",
+      "findings": []
+    },
+    {
+      "path": "src/tools/runtime/toolsets/ScanProduce.ts",
+      "reviewed": true,
+      "coverage": "full-file",
+      "baselineLines": 38,
+      "role": "扫描生产code.read/knowledge.submit/memory.recall，严格提案时空工具集",
+      "consumers": "CapabilityRegistry:17；AgentStageFactoryRegistry.ts:64 create(scan_production)",
+      "disposition": "有实际scan factory消费；与GenerateProduce有不同动作语义，不按小文件看似重复合并。",
+      "findings": []
+    },
+    {
+      "path": "src/tools/runtime/toolsets/System.ts",
+      "reviewed": true,
+      "coverage": "full-file",
+      "baselineLines": 23,
+      "role": "全功能code/terminal/graph/meta工具集",
+      "consumers": "CapabilityRegistry:19；AgentRuntimeBuilder.ts:111；public exports/可传capabilities覆盖",
+      "disposition": "公开可选择的system_interaction能力；保留写工具与host安全限制，不将其误等价Conversation。",
+      "findings": []
+    },
+    {
+      "path": "src/tools/runtime/toolsets/index.ts",
+      "reviewed": true,
+      "coverage": "full-file",
+      "baselineLines": 13,
+      "role": "7个具体类及RuntimeCapability导出",
+      "consumers": "runtime/index.ts；public callers",
+      "disposition": "保持公共命名和identity；无独立执行逻辑，无需新增层。",
+      "findings": []
+    }
+  ],
+  "findings": [
+    {
+      "id": "R04-PARENT-01",
+      "severity": "P2",
+      "status": "fixed",
+      "path": "src/tools/runtime/adapter/ToolRouterAdapter.ts",
+      "line": 91,
+      "issue": "executeChildCall和带parent的execute所有结果都丢parentCallId；下游现有诊断/ActiveContext无法建立父子关联。",
+      "evidence": "runtime-probe.json四终态父id缺席，factory成功路径实际看到parent；正式回归覆盖execute/executeChildCall×success/blocked/invalid/pre-aborted/host-error/timeout共12项先RED后GREEN。",
+      "change": "最外层execute捕获parent身份，内部流程完成后一次绑定；保留随机child callId和所有既有回执字段、错误/timeout/partial。",
+      "boundary": "未发现本仓或Main现用生产child-call发送方；这是真实公共入口兼容缺口，不声称已有线上child链事故。"
+    },
+    {
+      "id": "R04-EXPLAIN-01",
+      "severity": "P2",
+      "status": "fixed",
+      "path": "src/tools/runtime/adapter/ToolRouterAdapter.ts",
+      "line": 199,
+      "issue": "explain在host availability回调同步取消后仍允许；回调取消后throw则错误归discover。",
+      "evidence": "runtime-probe.json信号aborted但allowed:true，0context分配；2条正式入口RED→GREEN。",
+      "change": "宿主回调后和异常路径统一返回aborted decision；已取消不继续调用准入。"
+    },
+    {
+      "id": "R04-CALL-01",
+      "severity": "P2",
+      "status": "fixed",
+      "path": "src/tools/runtime/router.ts",
+      "line": 188,
+      "issue": "await slot之前捕获handler，之后又读取可变call.tool/action/params；改action并撤write权可让save handler借recall授权执行；queued nested data可被后续改写。",
+      "evidence": "native public router真实memory.save复现撤权后writes=1；真实knowledge.manage single队列第二项接收到改写后的id/title/tags。2条正式入口RED→GREEN。",
+      "change": "入场固定tool/action及structuredClone(params)，ctx/许可仍live，保留排队撤权。",
+      "boundary": "Main adapter未暴露parsed对象，当前未发现其产生该mutation；public native入口确实支持caller-owned parsed record。"
+    },
+    {
+      "id": "R04-OUT-01",
+      "severity": "P2",
+      "status": "assigned-to-provider_context",
+      "path": "src/tools/runtime/router.ts",
+      "line": 426,
+      "issue": "maxOutputTokens只约束string，code.search返回object后跳过动作上限。",
+      "evidence": "实际cached search→native handler→adapter输出60133chars/15034估计tokens，registry cap3000，无truncated warning。实际AgentRuntime→第二次fake provider工具消息5758chars，最终LLM已有limitToolResult；原始记录60083chars。",
+      "recommendation": "与code.search owner协调，在第一处搜索结果投影形成有界、明确partial的typed结果；不能将object直接stringify切坏JSON，不能修改缓存原件、造verbatim证据或改变已确认写身份。保留Runtime最终动态quota，不建第二框架。",
+      "owner": "provider_context与root决策；我未修改search/limiter。",
+      "evidenceNote": "raw search/quota probe对应5410711的六元cache key历史事实；owner正在改generation key与输出投影，不能把旧key探针直接重放新实现。其正式回归走真实临时文件rg。"
+    },
+    {
+      "id": "R04-SCHEMA-01",
+      "severity": "P2",
+      "status": "fixed",
+      "path": "src/tools/runtime/parameters.ts",
+      "line": 121,
+      "issue": "validateParams仅顶层required/type/enum，items和嵌套property规则未执行；非法plan可写sessionStore，非法memory tags可保存。",
+      "evidence": "schema-boundary-probe.json：meta.plan steps:[42]或nested id/action错误类型均schemaValid:false但admitted/recorded=true且save=1；memory.save tags混合类型亦保存。note_finding混合refs过滤后保存，空refs则handler正确拒绝。",
+      "recommendation": "shape规则应单源消费现有action schema，不复制Core业务validator、不coerce/removeAdditional/useDefaults；无additionalProperties:false处保留合法extra参数。",
+      "compatibilityBlocker": "已由root明确兼容政策解除：模型描述保持canonical refs必填，执行shape显式允许历史sources；不提前删除真实台账推导通路，不新增fallback。",
+      "notClaimed": "深层schema漏验不等于Core业务门已被绕过；minimum/minLength等不少由knowledge handler再次验证。",
+      "change": "新增内部runtime/parameters.ts，用已有Ajv验证effective参数schema；model/execution维度变体共享字段，执行兼容sources/refs其一但不推导证据，实际authoring/Core仍拥有真实性校验。",
+      "verification": "4条真实shape RED及1条schema内容变更RED已GREEN；合法额外字段保留；两个action复用$id无污染；static sources、ledger refs-only、真实ledger sources推导成功、无匹配sources及空refs零写拒绝共5项控制通过。",
+      "cache": "64个schema对象身份的LRU；比较序列化内容、区分base/dimension变体，每次编译独立Ajv。coerceTypes/useDefaults/removeAdditional=false；strictRequired仅关闭anyOf作用域lint，required实际验证保持。",
+      "safeIntegerClosure": "依root裁定，knowledge.manage.limit声明maximum:Number.MAX_SAFE_INTEGER，保留旧准入边界；真实explain/execute负例RED→GREEN，MAX_SAFE_INTEGER只作合法shape控制，无巨大查询。"
+    }
+  ],
+  "schemaKeywords": {
+    "present": {
+      "type": 146,
+      "required": 24,
+      "items": 18,
+      "enum": 6,
+      "default": 1,
+      "additionalProperties": 6,
+      "minLength": 1,
+      "minimum": 3,
+      "maximum": 2,
+      "minItems": 1
+    },
+    "businessOwner": "knowledge/input.ts、management输入、Core recipe gateway/production验证继续拥有业务真实性、permission、evidence新鲜度和状态转换。",
+    "evidenceVariantRefs": [
+      "src/tools/runtime/registry.ts:applyDimensionSubmitSchemaVariant",
+      "src/tools/runtime/handlers/knowledge/input.ts:175-185"
+    ],
+    "beforeChecked": "顶层action required/type/enum；number还检查finite、integer检查safe integer。",
+    "beforeNotRecursed": "items、nested properties/required/enum及minLength/minItems/minimum/maximum/additionalProperties。",
+    "afterChecked": "由Ajv读取现行action参数schema验证items/nested required/type/enum/min/max/minItems/additionalProperties；默认值不写回，未关闭额外属性的schema仍允许原合法extras。",
+    "integerCompatibilityNote": "已闭合：唯一知识队列limit schema增加maximum:Number.MAX_SAFE_INTEGER；标准Ajv因此保持旧安全整数提前拒绝，handler原safe-integer业务验证照旧。"
+  },
+  "verifiedRetained": [
+    "真实Main链：AgentModule singleton catalog→ToolContextFactory.getAvailability；singleton adapter→native router→handler；HTTP direct tools和runtimeBridge都消费同一adapter。",
+    "exclusive为全工具屏障，single按tool序列化，队列取消移除且release finally；拒绝/错误不使锁永久占用。",
+    "capability/runtime完整授权与host稀疏约束求交；排队后重查，native call快照不冻结权限。",
+    "registry view只克隆schema副本，保留handler，类型/barrel兼容出口未删除。",
+    "取消不声称外部已启动副作用回滚；未知不合作host不以释放锁假装执行结束。"
+  ],
+  "simplificationAdvice": [
+    "优先保持registry声明与effective schema projection单源；如提炼，只提取实际被generateLightweightSchemas和RuntimeCatalog共用的纯projection，避免7份工具小模块机械搬迁。",
+    "CapabilityRegistry是场景构造层，RuntimeCapabilityCatalog是动作schema层，名字类似但消费阶段不同，不应合并。",
+    "RuntimeCapability/Capability提供声明权限与生命周期hook，ScanProduce/GenerateProduce动作不同，不能因共有三行删除业务限制。",
+    "Conversation内部MemoryCoordinator窄port重复命名与旧buildPromptInjection值得后续明确消费方后收敛；Main当前未装配该端口，不在本轮猜测迁移。"
+  ],
+  "verification": {
+    "parentBaseline": "root报告12 suites/393 tests通过；未重复跑全套。",
+    "child": {
+      "red": "tmp/agent-tool-runtime-review-2026-09-21/child-identity-red.log (12 failures)",
+      "green": "tmp/agent-tool-runtime-review-2026-09-21/child-identity-green.log (12 pass)"
+    },
+    "explain": {
+      "red": "tmp/agent-tool-runtime-review-2026-09-21/explain-cancel-red.log (2 failures)",
+      "green": "tmp/agent-tool-runtime-review-2026-09-21/explain-cancel-green.log (2 pass)"
+    },
+    "snapshot": {
+      "red": "tmp/agent-tool-runtime-review-2026-09-21/call-snapshot-red.log (2 failures)",
+      "green": "tmp/agent-tool-runtime-review-2026-09-21/call-snapshot-green.log (2 pass)"
+    },
+    "finalOwned": "tmp/agent-tool-runtime-review-2026-09-21/scope-compatibility-green.log (3 suites/131 pass)",
+    "command": "tmp/npm-cache/_npx/52027bd8fc0022aa/node_modules/.bin/node node_modules/vitest/vitest.mjs run test/tool-runtime-contract.test.ts test/tool-availability.test.ts test/DimensionSchemaVariant.test.ts",
+    "lint": "parameters-lint.log:6 owned files checked, no fixes/warnings; diff --check exit0",
+    "diffCheck": "git diff --check for 4 owned files exit0",
+    "probes": [
+      "runtime-probe.mjs/json",
+      "schema-boundary-probe.mjs/json",
+      "llm-quota-probe.mjs/json"
+    ],
+    "probeCommand": "node --experimental-transform-types --conditions=alembic-dev tmp/agent-tool-runtime-review-2026-09-21/<probe>.mjs",
+    "probeHarnessNote": "LLM probe首次把chatWithTools的prompt首参当messages；已按真实opts.messages修正并重跑，旧结果保留llm-quota-probe.harness-error.json，不计产品缺陷。",
+    "noCommitReason": "父任务要求不提交、不build，root统一全检和最终提交。",
+    "parameterShape": {
+      "red": "parameter-shape-red.log:4 failed/1 control passed",
+      "cacheRed": "parameter-cache-red.log:1 failed",
+      "compatibilityBaseline": "parameter-compatibility-baseline.log:5 passed",
+      "green": "parameters-green.log:3 suites/127 passed",
+      "safeIntegerRed": "parameter-safe-integer-red.log:1 failed；同例在parameters-green.log已通过"
+    },
+    "scopeCorrection": {
+      "red": "scope-compatibility-red.log",
+      "green": "scope-compatibility-green.log",
+      "format": "scope-format.log"
+    }
+  },
+  "selfReview": {
+    "spec": "20原文件全文审阅；授权4行为闭环及本轮引入scope枚举回归纠正。DimensionSchemaVariant只强化既有canonical枚举断言，未新增重叠套件。",
+    "quality": "执行接受Core历史scope别名，model仅描述canonical形式；真实提交表统一走Adapter+ledger+原authoring/Core门+受控production port。",
+    "pending": "search输出由provider_context实际owner处理，我仅留基线probe事实，不声称已验证其最终patch。无build/提交，统一types/全检由root负责。"
+  },
+  "frozenFiles": {
+    "src/tools/runtime/parameters.ts": "3b03063503175f18883bd69daca3814476c623a373469ab99fa46f155b2f5236",
+    "src/tools/runtime/router.ts": "172bc8e57ddf281e3e6ffb9d777b34099b750846e09e8f02b8fa6450db75f73a",
+    "src/tools/runtime/registry.ts": "132a8c0de9c65d2d328ebbcb6e43405ef2991903298202cbc87473c1cd47aa94",
+    "src/tools/runtime/adapter/ToolRouterAdapter.ts": "a0466273e17ee9be0dc534bde57e6c71be7a6a757b10ff4d336f55098252094b",
+    "test/tool-runtime-contract.test.ts": "50cc5b1cb57e03ddf29ae16866135e5f726cf23b06a1e6d2964f3aab3991443a",
+    "test/tool-availability.test.ts": "c733d34d9945d394adf16dac370155469210c4dc1f7fdfa32d1c1822ec52ba1c",
+    "test/DimensionSchemaVariant.test.ts": "a0e4d007e36bfdf14ff07b10a8646dbe7c36f7e344ef78b492787c16c63cbf7b"
+  },
+  "additionalImplementationFiles": [
+    {
+      "path": "src/tools/runtime/parameters.ts",
+      "reviewed": true,
+      "role": "有效工具参数schema、共享维度提交参数变体及有界Ajv编译缓存；由registry公开wrapper与router执行实际消费。",
+      "publicSurface": "只内部模块导出，无package/barrel新增值；不依赖AI模块，不复制Core业务validator。"
+    }
+  ],
+  "regressionCorrections": [
+    {
+      "id": "R04-REG-SCOPE",
+      "severity": "P2",
+      "status": "fixed",
+      "origin": "Introduced by this uncommitted R04 parameter-validation rollout, not a baseline defect.",
+      "issue": "The model-only canonical scope enum was initially imposed on execution and rejected Core-supported scope aliases.",
+      "fix": "Only purpose=model sets canonical scope. Execution preserves base schema scope constraints; no alias table or Core business logic is copied into Agent.",
+      "red": "scope-compatibility-red.log:3 actual adapter alias submissions rejected, plus unknown-scope control rejected too early; 4 fail/5 existing controls pass.",
+      "green": "scope-compatibility-green.log:3 suites/131 pass.",
+      "controls": "file-local/single-file/local-only reach the production port unchanged; model enum stays exactly narrow/module/project. Unknown-scope fixture includes an intentionally invalid content.pattern, passes Agent shape and reaches the original Core SNIPPET_MISMATCH hard gate with zero writes; this is not a claim that Core rejects every unknown scope by name.",
+      "files": [
+        "src/tools/runtime/parameters.ts",
+        "test/tool-runtime-contract.test.ts",
+        "test/DimensionSchemaVariant.test.ts"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,312 @@
+{
+  "unitId": "U23",
+  "moduleSummary": "U23 覆盖 src/agent/runtime 下 6 个支撑文件：两个静态边界清单（AgentRuntimeBoundary 和 AgentRuntimeResponsibility）、运行时共享类型（AgentRuntimeTypes）、阶段状态机（AgentState）、analyze grounding 守卫（AnalyzeGroundingGuard）和单 loop 预算/压缩控制器（BudgetController）。最主要的问题在 BudgetController，它与 ContextWindow 共享 sessionPressure，但对这个值的生命周期处理错误：没有 session 预算的阶段（generate 生产链中的 produce）不会清零 analyze 阶段留下的 sessionPressure。PipelineStrategy 在阶段间调用的 resetForNewStage 也不重置它，所以 produce 的工具结果配额可能一直停在 400 字符 / 2 条匹配，L1 压缩也会被误触发；这一点已用 scratch probe 复现。其次，阶段级 maxSessionInputTokens 被拿去与整次运行的累计 input 比较，导致 record_repair（12k 预算）在 analyze 之后一开始就处于 25 倍超限状态。AnalyzeGroundingGuard 在 guard 模式下没有连续阻断上限，并且每次阻断都会配合 rollbackTick，tracker 轮次因此不前进。AgentState 实际上是只写的遥测：AgentService 丢弃 result.state，终态还能被通配的 abort/error 改写。两个清单文件只有注释和元数据漂移，没有行为问题。",
+  "files": [
+    {
+      "path": "src/agent/runtime/AgentRuntimeBoundary.ts",
+      "readCompletely": true,
+      "lines": 120,
+      "responsibility": "冻结的静态清单，声明 @alembic/agent 运行时 7 个区域的归属（agent/host/core）、公开子路径以及 agent 与宿主各自拥有的职责，并注明 host-agent route（Codex MCP/marketplace）不属于本仓库。它只提供元数据，不参与执行，不拥有路由实现，也不做权限判断。",
+      "interface": [
+        {"name": "AgentRuntimeBoundaryArea", "kind": "type", "contract": "7 个区域 id 的字面量联合；'tool-v2' 是冻结的公开标识，不代表存在第二套工具系统"},
+        {"name": "AgentRuntimeBoundaryOwner", "kind": "type", "contract": "'agent' | 'host' | 'core'"},
+        {"name": "AgentRuntimeBoundaryEntry", "kind": "interface", "contract": "单个区域条目：area/owner/publicSubpath(可为 null)/summary/agentOwns/hostOwns/可选 coreContracts，全部 readonly"},
+        {"name": "AgentRuntimeBoundaryManifest", "kind": "interface", "contract": "清单根结构：packageName、runtimeLine='alembic-api-ai'、hostAgentRouteSupported=false、entries、responsibility、unsupportedHostRoutes"},
+        {"name": "ALEMBIC_AGENT_RUNTIME_BOUNDARY", "kind": "const", "contract": "Object.freeze 的清单实例（只冻结浅层；entries 由 as const 保证类型只读）"},
+        {"name": "getAgentRuntimeBoundaryEntry", "kind": "function", "contract": "(area) => 条目或 null；纯查找，不抛错"},
+        {"name": "supportsAgentRuntimeRoute", "kind": "function", "contract": "(route: string) => route === 'alembic-api-ai'；其他任何路由都返回 false"}
+      ],
+      "consumers": [
+        "src/agent/runtime/AgentInterfaceContract.ts（引用清单构建接口契约）",
+        "src/agent/runtime/index.ts（再导出 runtime 子路径）",
+        "src/agent/index.ts（再导出 agent 子路径）",
+        "test/contract-surface.test.ts（断言区域顺序、路由支持和 terminal-sandbox 条目）",
+        "test/agent-dcr-retirements.test.ts（退役守护）",
+        "../Alembic/lib 与 ../Alembic/bin：无使用"
+      ],
+      "dependencies": ["./AgentRuntimeResponsibility.js"],
+      "failureHandling": "纯数据，没有错误路径；查不到的区域返回 null。",
+      "testCoverage": "test/contract-surface.test.ts 的 'exposes the internal runtime boundary without owning Plugin host-agent routes' 覆盖了区域列表、路由判断以及两个条目的结构。没有测试校验 publicSubpath 是否真实存在于 package.json 的 exports（目前人工核对一致）。",
+      "layerFit": "放在 agent/runtime 下合适，它只是对外声明的元数据。宿主没有消费它，它属于决定②（公开面收窄）的候选。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/runtime/AgentRuntimeResponsibility.ts",
+      "readCompletely": true,
+      "lines": 204,
+      "responsibility": "冻结的职责清单，列出运行时分解 seam 及其实现文件引用、术语表（agent/tool/session/memory）、环境开关清单、ModelRegistry 与 ApiResponse 的访问边界。只做文档化的元数据，不读取环境变量，也不强制执行任何边界。",
+      "interface": [
+        {"name": "AgentRuntimeSeamId", "kind": "type", "contract": "7 个 seam id 的联合"},
+        {"name": "AgentRuntimeDecompositionSeam", "kind": "interface", "contract": "seam 条目，behaviorChangeAllowed 固定为 false"},
+        {"name": "AgentSemanticTerm / AgentSemanticGlossaryEntry", "kind": "type/interface", "contract": "术语表条目"},
+        {"name": "AgentRuntimeFeatureFlag", "kind": "interface", "contract": "环境开关条目：name/owner/defaultValue/productionRelevant/allowedValues/sourceRefs"},
+        {"name": "AgentRuntimeBoundaryRoute", "kind": "interface", "contract": "访问边界条目"},
+        {"name": "AgentRuntimeResponsibilityManifest", "kind": "interface", "contract": "清单根结构，version: 1"},
+        {"name": "ALEMBIC_AGENT_RUNTIME_RESPONSIBILITY", "kind": "const", "contract": "冻结的实例，经 ALEMBIC_AGENT_RUNTIME_BOUNDARY.responsibility 公开；本身不在公开签名中单独出现"}
+      ],
+      "consumers": [
+        "src/agent/runtime/AgentRuntimeBoundary.ts（挂到 boundary.responsibility）",
+        "test/contract-surface.test.ts（断言 seam 顺序、术语、featureFlags 名单、两个 boundary route）",
+        "宿主：无使用"
+      ],
+      "dependencies": [],
+      "failureHandling": "纯数据，无错误路径。",
+      "testCoverage": "contract-surface.test.ts 的 'records AG2 runtime responsibility semantics' 锁定了名单与少量字段，但没有校验 implementationRefs/sourceRefs 是否真的指向读取该开关的文件，也没有校验名单是否覆盖源码实际读取的 ALEMBIC_* 环境变量，所以 sourceRefs 已经漂移（见 U23-F08）。",
+      "layerFit": "合适；它是纯声明清单。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/runtime/AgentRuntimeTypes.ts",
+      "readCompletely": true,
+      "lines": 280,
+      "responsibility": "AgentRuntime 的共享类型定义，包括工具调用记录、LLM 结果、进度/过程事件、诊断结构、RuntimeConfig、AgentResult、ReactLoopOpts、GroundingEnforcement，以及常量 MAX_TOOL_CALLS_PER_ITER=8。它不包含任何运行逻辑，也不做输入校验。",
+      "interface": [
+        {"name": "ToolCallEntry", "kind": "interface", "contract": "工具调用记录：tool/args/result/envelope?/durationMs"},
+        {"name": "FunctionCall", "kind": "interface", "contract": "LLM 函数调用：id/name/args/thoughtSignature?（需原样回传）"},
+        {"name": "LLMResult", "kind": "interface", "contract": "chatWithTools 结果：text/functionCalls/usage/reasoningContent/continuation/finishReason，全部可选"},
+        {"name": "AgentProgressProcessEvent 及 Kind/SourceClass/DisplayPolicy/Retention/Severity/ContentRole/Content", "kind": "type/interface", "contract": "开发者安全的过程事件；jobId/sequence/storage 由宿主 recorder 负责"},
+        {"name": "AiError", "kind": "interface", "contract": "Error 加可选 code"},
+        {"name": "ProgressEvent", "kind": "interface", "contract": "type/agentId/preset/timestamp/processEvent? 加索引签名"},
+        {"name": "AgentDiagnosticWarning / ToolCallDiagnostic / StageToolsetDiagnostic / AgentEfficiencySummary / AgentDiagnostics", "kind": "interface", "contract": "诊断快照结构，由 DiagnosticsCollector 产出"},
+        {"name": "ToolMetadata / FileCacheEntry", "kind": "interface", "contract": "工具流水线元数据和文件缓存条目"},
+        {"name": "GroundingEnforcement", "kind": "type", "contract": "'off'（默认，observe-only）| 'guard'"},
+        {"name": "RuntimeConfig", "kind": "interface", "contract": "AgentRuntime 构造输入；aiProvider/toolRegistry/strategy 必填，其他可选"},
+        {"name": "ToolCallHook", "kind": "type", "contract": "(name,args,result,iteration) => void"},
+        {"name": "AgentResult", "kind": "interface", "contract": "reply/toolCalls/tokenUsage/iterations/durationMs/state 必填，加索引签名"},
+        {"name": "ReactLoopOpts", "kind": "interface", "contract": "reactLoop 的可选参数，加索引签名；abortSignal 用于外部取消"},
+        {"name": "MAX_TOOL_CALLS_PER_ITER", "kind": "const", "contract": "8；AgentRuntime 按它截断单轮工具调用，并记录诊断"}
+      ],
+      "consumers": [
+        "src/agent/runtime/AgentRuntime.ts（构造配置、结果、循环参数、截断上限）",
+        "src/agent/runtime/DiagnosticsCollector.ts（诊断结构）",
+        "src/agent/runtime/processEvents.ts、HookSystem.ts、toolReceipt.ts、toolPipeline/contracts.ts、AgentExecutionTimeoutError.ts",
+        "src/agent/strategies/pipeline/contracts.ts、attempt.ts",
+        "src/agent/service/AgentRunContracts.ts、runs/scan/*、runs/evolution/EvolutionAgentRun.ts、evaluation/StrictProductionFixtureEvaluation.ts",
+        "../Alembic/lib：经公开子路径使用 AgentProgressProcessEvent、ProgressEvent、AgentEfficiencySummary、AgentDiagnostics（类型层）"
+      ],
+      "dependencies": ["#ai/contracts.js（LlmContinuation）", "#tools/kernel/index.js（ToolResultEnvelope, ToolRouterContract）", "通过 import() 类型引用 AiProvider、UnifiedToolCatalog、Capability、Strategy、PolicyEngine、ContextWindow"],
+      "failureHandling": "只有类型，不涉及失败处理。",
+      "testCoverage": "通过类型检查以及 agent-lifecycle、scan-run-projection、tool-resource-scope 等测试间接覆盖；contract-surface 断言 MAX_TOOL_CALLS_PER_ITER > 0。没有专门测试，对纯类型文件来说可以接受。",
+      "layerFit": "合适。RuntimeConfig 中的 capabilities 用了相对路径 '../../tools/runtime/...'，与其他字段使用的 '#tools/' 别名不一致，但没有越层。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/runtime/AgentState.ts",
+      "readCompletely": true,
+      "lines": 238,
+      "responsibility": "通用的 Agent 阶段状态机（idle→planning→executing↔reflecting/waiting_input/handoff→completed，任意阶段可以 abort/error），带 guard/action、历史记录、事件发射和 JSON 序列化。它只记录阶段，不驱动编排，生产链中也没有读取方。",
+      "interface": [
+        {"name": "AgentPhase", "kind": "const", "contract": "冻结的 9 个阶段字面量"},
+        {"name": "AgentState", "kind": "class (default export too)", "contract": "constructor({initialData, initialPhase, transitions, keepHistory})；send(event,payload) 在找不到转移或 guard 拒绝时返回 false，不抛错；guard/action/'transition' 监听器抛出的异常会原样冒泡（此时 phase 已经改变）；update(patch) 合并数据并发出 'update'；availableEvents()；toJSON() 返回内部 data/history 的引用；static fromJSON(snapshot, opts) 直接使用传入的 history 数组"}
+      ],
+      "consumers": [
+        "src/agent/runtime/AgentRuntime.ts（构造时 new AgentState；#safeTransition 发送 start/plan_ready/step_done/continue/finish/abort/error；结果中带 state.toJSON()）",
+        "src/agent/runtime/index.ts、src/agent/index.ts（公开再导出）",
+        "test/agent-lifecycle.test.ts（监听 runtime.state 的 'transition' 并抛错，验证原始失败被保留）",
+        "AgentService.run 不把 result.state 投影到 AgentRunResult，宿主也没有使用"
+      ],
+      "dependencies": ["node:events EventEmitter"],
+      "failureHandling": "非法转移返回 false 且不留任何日志；监听器或 action 抛错时，phase 已经更新而历史没有写入，状态不一致。调用方 AgentRuntime.#safeTransition 用无类型的 catch 静默吞掉这类异常。",
+      "testCoverage": "没有直接单测。只有 agent-lifecycle 的监听器抛错用例间接触及。终态保护、toJSON 别名、fromJSON 和自定义 transitions 都没有覆盖。",
+      "layerFit": "目录合适。但它的职责是只写的遥测：phase-state seam 声明编排循环拥有阶段，而 AgentState 的结果没有任何消费者，属于决定②（公开面收窄）的候选。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/runtime/AnalyzeGroundingGuard.ts",
+      "readCompletely": true,
+      "lines": 69,
+      "responsibility": "analyze 阶段的 grounding 强约束决策层，只在 groundingEnforcement='guard' 时被调用。它生成 grounding-policy 指令文本（CP1），并根据最新 PCV burn 的 classification 给出 invalid-no-evidence 文本轮的阻断与 nudge 决策（CP4）。它只读消费证据，不写回证据，也不执行阻断（由 AgentRuntime 负责）。",
+      "interface": [
+        {"name": "buildAnalyzeGroundingPolicy", "kind": "function", "contract": "(modelRef, deterministicRefCount) => string；附加句由 ModelQuirks 提供，纯函数"},
+        {"name": "evaluateAnalyzeTextGroundingGate", "kind": "function", "contract": "(ctx: LoopContext, modelRef) => {block, nudge, reason}；没有 burn、不适格或 classification 不是 invalid-no-evidence 时返回 block=false；不抛错；没有连续阻断计数"}
+      ],
+      "consumers": [
+        "src/agent/runtime/LLMInputAssembly.ts:555（guard 且 analyze 时注入政策文本）",
+        "src/agent/runtime/AgentRuntime.ts:1776-1806（#processTextResponse 在 guard 时调用；阻断后 appendUserNudge、rollbackTick、写诊断和进度事件）",
+        "宿主 ../Alembic/lib/recipe-pipeline/generate/execution/AiDimensionSessionRunner.ts:407 通过环境变量 ALEMBIC_GROUNDING_ENFORCEMENT=guard 选择开启（默认 off）"
+      ],
+      "dependencies": ["#ai/registry/ModelQuirks.js", "./PcvNodeEvidenceRecorder.js（getLatestPcvBurnGrounding）", "./ProviderToolChoicePolicy.js（isAnalyzeFirstBurnGuardEligible）", "./LoopContext.js（类型）"],
+      "failureHandling": "决策函数没有失败路径；适格判断中的 tracker.getMetrics 异常由 ProviderToolChoicePolicy.safeCall 吞掉并按 null 处理。",
+      "testCoverage": "test/pcv-observe-only-baseline.characterization.test.ts 覆盖 off/guard 两种模式，其中 guard 模式是“两轮阻断后终结”。没有覆盖模型持续返回无证据文本时的上限行为。",
+      "layerFit": "合适；它是决策与应用分离的质量门。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/runtime/BudgetController.ts",
+      "readCompletely": true,
+      "lines": 574,
+      "responsibility": "每次 reactLoop 创建一个实例，负责 session input 预算预检（压缩触发并同步 ContextWindow.sessionPressure）、常规与额外压缩调度、L4 LLM 摘要压缩的请求/冷却/硬停判定、往运行级共享 tokenUsage 累加 LLM 用量、单轮并行工具字符配额以及 TurnTelemetry 日志。它不负责终止循环（由 ExitController/Policy 负责）。",
+      "interface": [
+        {"name": "TokenUsageAccumulator", "kind": "interface", "contract": "可变累加器，由 AgentRuntime.tokenUsage 引用共享"},
+        {"name": "BudgetControllerConfig", "kind": "interface", "contract": "maxSessionInputTokens（0 表示不限制、no-op）；maxSessionTokens 和 tracker 被接收但从未使用；cumulativeUsage 是共享引用；enableL4Compaction 缺省时读取 ALEMBIC_AGENT_ENABLE_L4_COMPACTION==='1'"},
+        {"name": "BudgetLogger", "kind": "interface", "contract": "info/warn"},
+        {"name": "PreLLMCheckResult / CompactionResult / ToolBudget / LLMUsageInput / SessionBudgetSummary", "kind": "interface", "contract": "预检、压缩、配额、用量和汇总的结构"},
+        {"name": "BudgetController", "kind": "class", "contract": "checkBeforeLLMCall(iter)：无预算时直接返回 noop（不触碰 ContextWindow），否则在 ratio>0.75 时压缩、>0.9 时请求 L4；runCompactionCycle()；requestL4Compaction()；pendingL4；executeL4IfPending(ai, addLoopTokenUsage?)：已中止返回 cancelled，失败进入冷却，压力过高时返回 hardStop，异常被 catch 后返回 failed；recordLLMUsage(u)；getToolBudget(n)/recordToolCharsUsed/getRemainingToolBudget（下限 400）；emitTurnTelemetry；getSessionSummary()"}
+      ],
+      "consumers": [
+        "src/agent/runtime/AgentRuntime.ts:818（构造，cumulativeUsage=this.tokenUsage，maxSessionInputTokens 取自阶段 budget）、:941/:948（压缩与预检）、:1062-1091（L4 执行，cancelled/hardStop 映射为诊断）、:1235（recordLLMUsage）、:1256（emitTurnTelemetry，仅 system 场景）、:1469/:1608/:1624（工具配额）、:2032（强制摘要用量）",
+        "src/agent/runtime/LoopContext.ts:205（字段）",
+        "src/agent/runtime/index.ts（公开 BudgetController 和类型）",
+        "宿主：无直接使用；经 generate 流程间接走到（DimensionRuntimeBuilder → computeAnalystBudget → analyze 阶段 maxSessionInputTokens）"
+      ],
+      "dependencies": ["../context/ContextWindow.js（类型及运行时方法 compactIfNeeded/needsL4Compaction/compactL4/getToolResultQuota/estimateFullContextTokens/setSessionPressure）", "../context/ExplorationTracker.js（仅类型）", "../context/l4MemoryPackage.js（类型）", "process.env"],
+      "failureHandling": "L4：已中止时返回 cancelled；compactL4 返回 failed 时累计失败次数并冷却一次预检；压力达到 1.3（连续 2 次失败时为 1.0）时 hardStop；异常进入 catch (err)（无 unknown 注解），只按 1.3 判断 hardStop，且不记录压缩。预检不负责终止，只做压缩。",
+      "testCoverage": "test/BudgetController.test.ts 有 5 个用例：工具配额重置、L4 默认关闭、失败后冷却、高压失败 hardStop、中止后不启动。缺口：checkBeforeLLMCall 的阈值和 ratio、setSessionPressure 同步（包括无预算阶段与跨阶段场景）、ratio 跨阶段累计、catch 路径、getToolBudget 的并行分摊、emitTurnTelemetry 都没有测试。",
+      "layerFit": "放在 runtime helper 层合适。不过它和 ContextWindow 通过 sessionPressure 隐式耦合：写入方只有 BudgetController，清零方没有。",
+      "verdict": "needs-fix"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U23-F01",
+      "file": "src/agent/runtime/BudgetController.ts",
+      "line": 195,
+      "severity": "high",
+      "category": "correctness",
+      "title": "无 session 预算的阶段不会清零 ContextWindow.sessionPressure，analyze 的高压值会泄漏到 produce",
+      "evidence": "BudgetController.ts:195-197 `if (!this.hasSessionBudget) { return noopResult; }` 提前返回；只有 :212-214 `this.#contextWindow.setSessionPressure(usedInputTokens / this.#maxSessionInputTokens);` 会写入压力，而这是全仓唯一的 setSessionPressure 调用（rg 已确认）。ContextWindow.resetForNewStage（ContextWindow.ts:960-966）不重置 #sessionPressure。getToolResultQuota（:906-907）用 `Math.max(usage, this.#sessionPressure)` 计算配额，compactIfNeeded（:401）用 `this.#sessionPressure * 0.8`。PipelineStrategy.ts:1061/1098-1100 在各阶段间复用同一个 ctxWin，只调用 resetForNewStage。insightPreset 的 produce 阶段使用 PRODUCER_BUDGET（insightProducer.ts:128-135），其中没有 maxSessionInputTokens。",
+      "failureScenario": "宿主 generate 流程（DimensionRuntimeBuilder → computeAnalystBudget）中，analyze 阶段结束时 used/max 为 0.95。进入 produce 后 BudgetController 的 hasSessionBudget=false 提前返回，ContextWindow 仍保留 0.95。于是 produce 每轮工具结果配额固定为 400 字符 / 2 条匹配，并且只要 messages>4，每轮都会因 0.76≥t1(0.55) 触发 L1 snip。scratch probe 复现结果：analyze quota {400,2} → reset → produce quota {400,2}，getToolBudget(1) 为 {400,400,2}。produce 读取代码和知识时被严重截断，导致产出质量下降，诊断中也没有任何记录。",
+      "suggestedFix": "在 checkBeforeLLMCall 的无预算分支中先执行 `this.#contextWindow?.setSessionPressure(0)` 再返回 noop，并记一条 info 日志（例如 'session budget absent; session pressure cleared'）；或者让 ContextWindow.resetForNewStage 一并把 #sessionPressure 置 0（这一改动属于 ContextWindow 所在单元）。推荐两处都改，并在 BudgetController.test 增加“有预算阶段 → reset → 无预算阶段”的配额回归测试。不改变公开签名，宿主可见的变化是 produce 阶段的工具配额恢复正常。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U23-F02",
+      "file": "src/agent/runtime/BudgetController.ts",
+      "line": 206,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "阶段级 maxSessionInputTokens 与整次运行的累计 input 相比，小预算的修复阶段一开始就处于数十倍超限",
+      "evidence": "BudgetController.ts:206-213 `const usedInputTokens = this.#cumulativeUsage.input; ... const ratio = projected / this.#maxSessionInputTokens; ... setSessionPressure(usedInputTokens / this.#maxSessionInputTokens)`。cumulativeUsage 是 AgentRuntime.tokenUsage（AgentRuntime.ts:821），只在 execute 开始时重置（:311），整个 pipeline 所有阶段共同累加；maxSessionInputTokens 却取自当前阶段的 budget（:819）。PipelineStrategy.ts:845-846 的 record_repair 阶段为 `maxSessionInputTokens: 12_000`，:897-898 的 summary_rewrite 为 24_000。",
+      "failureScenario": "analyze 消耗 30 万 input 后质量门失败，进入 record_repair。第 1 轮预检 ratio=(300000+est)/12000≈25（probe 实测 25.0），被判为“激进压缩”，sessionPressure 被钳到 1，工具配额降到 400 字符 / 2 条。record_repair 完全依赖 evidence.get/search 取回已捕获的证据，结果被截到 400 字符，补记失败的概率上升。如果开启 ALEMBIC_AGENT_ENABLE_L4_COMPACTION=1，L4 一次失败就会因 effectivePressure≥1.3 硬停该阶段。",
+      "suggestedFix": "统一“session 预算”的口径。如果阶段 budget 表达的是阶段内预算，就在构造时记录 `#baselineInput = config.cumulativeUsage.input`，ratio、sessionUsageRatio 和 setSessionPressure 都改用 `input - baselineInput`。如果它表达的是整次运行的预算，就要修正 record_repair/summary_rewrite 的预算值。这一选择同时影响 PipelineStrategy.ts:695-703 的重试判定和 BudgetPolicy 的语义，需要由模块负责方决定口径后一起改。不改公开签名；宿主可见的变化是修复和改写阶段的配额与压缩行为。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U23-F03",
+      "file": "src/agent/runtime/AnalyzeGroundingGuard.ts",
+      "line": 53,
+      "severity": "medium",
+      "category": "cancellation-timeout",
+      "title": "guard 模式下 invalid-no-evidence 阻断没有连续上限，每次阻断都 rollbackTick，tracker 轮次不前进",
+      "evidence": "AnalyzeGroundingGuard.ts:53-68 只要 `burn.classification === 'invalid-no-evidence'` 就返回 `block: true`，不记录次数。调用方 AgentRuntime.ts:1780-1806 每次阻断都执行 `tracker.rollbackTick?.()`，然后 `closeRound(); return false;`。ExplorationTracker.rollbackTick（:209-214）会回退 iteration 和 phaseRounds。有 tracker 时，ExitController.ts:143 不检查 ctx.iteration 上限，只依赖 tracker.shouldExit()。isAnalyzeFirstBurnGuardEligible 在 SCAN 阶段无条件返回 true（ProviderToolChoicePolicy.ts:108-110）。",
+      "failureScenario": "宿主设置 ALEMBIC_GROUNDING_ENFORCEMENT=guard，且模型属于 analyzeGroundingGuardEligible 家族，在 SCAN 阶段持续只输出规划文本而不调用工具。每一轮都会被阻断并回滚 tick，tracker 永远停在同一轮，循环只能靠阶段超时（analyze 默认数百秒）或 token 策略结束，期间每轮都产生一次完整的 LLM 调用开销。characterization 测试只覆盖“两轮后终结”的情形。",
+      "suggestedFix": "在 LoopContext（或 pcvNodeEvidence）中维护连续阻断计数，由 evaluateAnalyzeTextGroundingGate 读取。超过上限（例如 2 次）后返回 `{block:false, reason:'grounding_block_limit'}`，由 AgentRuntime 记 warn 诊断（例如 code 'grounding_block_limit_reached'）后放行，或者转入 tracker.forceTerminal。只影响 opt-in 的 guard 模式，默认 off 不变，也不涉及公开面。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U23-F04",
+      "file": "src/agent/runtime/BudgetController.ts",
+      "line": 35,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "maxSessionTokens、tracker 配置和 forcedSummarize 汇总字段只声明未实现，阶段级 total token 上限实际上没有人执行",
+      "evidence": "BudgetController.ts:34-35 `/** Session 级 total token 总限额 (input + output) */ maxSessionTokens?: number;`、:43-44 `/** ExplorationTracker 引用 (forceTerminal) */ tracker` 在构造函数（:148-159）中都没有读取；:141 `#forcedSummarize = false` 从未被置为 true，所以 getSessionSummary（:495-509）的 forcedSummarize 永远是 false；头部注释 :184-185 写着“按阈值决定动作 (normal/compress/summarize) … 如果 summarize: 触发 forceTerminal”，而 PreLLMCheckResult.action 只有 'normal' | 'compress'。getSessionSummary 和 requestL4Compaction 在 src 与宿主中都没有调用方。AgentRuntime.ts:820 把阶段的 maxSessionTokens 传进来，test/generate-analyze-budget.test.ts:36 也断言 analyze 的 maxSessionTokens=777_600 被传递，但在阶段层没有任何代码执行这个上限（ExitController 只读 maxSessionInputTokens）。",
+      "failureScenario": "computeAnalystBudget 为 analyze 算出的 maxSessionTokens（insightAnalyst.ts:248，input×1.35）被看作 total token 上限，但 output 或推理 token 很大的模型可以无限制地超过它。上一轮台账（r05-root-review.json:920）已把这些“legacy summary/config fields”留给 R09 做消费方评审，目前仍未处理。下一个调用 getSessionSummary 的消费者会拿到错误的 forcedSummarize=false。",
+      "suggestedFix": "两种做法选一：(a) 在 checkBeforeLLMCall 中实现 maxSessionTokens（用 input+output 计算 ratio，并把较大值作为压力来源），同时实现或删除 forcedSummarize；(b) 删除 maxSessionTokens/tracker 配置字段、forcedSummarize 和头部 summarize 的描述，并让阶段 budget 不再声称有 total 上限。BudgetControllerConfig 和 SessionBudgetSummary 属于 runtime 子路径的公开类型，删除字段是 public-api 变更，取决于决定②（公开面收窄）；只修正注释或实现字段不改变公开面。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U23-F05",
+      "file": "src/agent/runtime/BudgetController.ts",
+      "line": 354,
+      "severity": "low",
+      "category": "repo-rule",
+      "title": "L4 的异常路径用无类型 catch，并且与正常失败路径的 hardStop 和统计口径不一致；L4 结果与用量也不进入诊断",
+      "evidence": "BudgetController.ts:354 `} catch (err) {`（仓库规则要求 `catch (err: unknown)` 加类型守卫），:357 `${err}` 直接字符串化；:362-363 只判断 `>= L4_HARD_STOP_RATIO`，没有正常路径 :338-339 中“连续 2 次失败且 ≥1.0”的条件；catch 分支返回 level 0，也不调用 #trackCompaction。AgentRuntime.ts:1063-1091 只使用 l4Result 的 cancelled/hardStop，成功时移除的消息数不进入 ctx.diagnostics.recordCompaction（:986-992 只合并常规压缩和预检压缩），L4 的 token 只通过 addLoopTokenUsage 计入，没有调用 diagnostics.recordTokenUsage。",
+      "failureScenario": "开启 L4 后，如果 l4MemoryPackageProvider() 或 compactL4 抛出异常（而不是返回 failed），第二次失败时即使压力在 1.0 到 1.3 之间也不会 hardStop，与 compactL4 返回 failed 的行为不同。另外，L4 成功压缩或消耗 token 时，AgentResult.diagnostics.efficiency 的 maxCompactionLevel 和 tokenUsage 都偏低，排查时看不出 L4 是否发生过。L4 默认关闭，所以影响有限。",
+      "suggestedFix": "改为 `catch (err: unknown)`，用 `err instanceof Error ? err.message : String(err)` 写日志；把 hardStop 判断抽成私有方法，两条路径共用；catch 分支返回 level 4 并调用 #trackCompaction。在 AgentRuntime 的 L4 分支中，当 removed>0 时调用 recordCompaction，并对 L4 用量调用 recordTokenUsage。不改变公开面。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U23-F06",
+      "file": "src/agent/runtime/AgentState.ts",
+      "line": 78,
+      "severity": "low",
+      "category": "correctness",
+      "title": "终态没有保护，通配的 abort/error 可以改写 completed；toJSON 返回内部引用，与“不可变更新”的注释不符",
+      "evidence": "AgentState.ts:77-79 `{ from: '*', to: AgentPhase.ABORTED, event: 'abort' }, { from: '*', to: AgentPhase.FAILED, event: 'error' }`，#findTransition（:227-235）在终态下同样会匹配通配项；:200-205 `toJSON() { return { phase, data: this.#data, history: this.#history }; }` 直接暴露内部数组；:11 注释写着“不可变更新 — 每次 transition 返回新 state snapshot”。scratch probe 结果：finish 后 send('abort') 返回 true，phase 变为 aborted，再 send('error') 变为 failed；外部对 toJSON().history 执行 length=0 后，state.history 也变为 0。",
+      "failureScenario": "AgentRuntime.execute 正常结束（finish→completed）后，如果调用方再调用 runtime.abort()（#abortEventPublished 只在取消路径置位），状态会被改成 aborted，并且已返回的 result.state.history（与内部是同一个数组引用）也会被追加一条 abort 记录，而 result.state.phase 仍是 'completed'，同一份快照前后矛盾。目前 AgentService 丢弃 result.state，生产上没有可见影响。",
+      "suggestedFix": "在 send() 开头加一个判断：当前处于终态且事件不是显式允许的恢复事件时，返回 false，并通过 emit('rejected') 或在调用方记录日志；toJSON() 返回 `{ phase, data: { ...this.#data }, history: this.#history.map((h) => ({ ...h })) }`；fromJSON 复制传入的 history。终态保护会改变公开类 AgentState 的行为语义，涉及 public-api，需要与决定②一起评估。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U23-F07",
+      "file": "src/agent/runtime/AgentState.ts",
+      "line": 82,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "AgentState 是只写的遥测：结果没有消费者，guard/action/自定义转移/fromJSON/update/availableEvents 在生产中都没有调用方",
+      "evidence": "src 中只有 AgentRuntime.ts:252 构造它（不传 transitions），通过 #safeTransition 发送事件，再在 :340/:363/:435/:468 写入 result.state。AgentService.run（AgentService.ts:180-194）构造的 AgentRunResult 不包含 state；../Alembic/lib 和 bin 中没有使用 AgentState、AgentPhase 或 .state.phase；fromJSON、update、availableEvents 和自定义 transitions 在 src 中没有调用方（test 中只有 agent-lifecycle.test.ts:541 订阅了 'transition'）。phase-state seam（AgentRuntimeResponsibility.ts:104-110）声明阶段所有权在 AgentRuntime 和 LoopContext。",
+      "failureScenario": "维护者可能以为 AgentState 驱动阶段控制而去修改它，但实际行为不会变化。每一轮 step_done 都把含 toolCalls 的 stepResult 合并进 data 并复制一份进 history，这部分开销没有任何读取方。公开导出的 AgentState 和 AgentPhase 扩大了冻结面，却没有宿主使用。",
+      "suggestedFix": "依赖决定②（公开面收窄）：如果收窄，就从 agent 和 runtime 子路径移除 AgentState/AgentPhase，在 AgentRuntime 内改用最小的 phase 记录或直接删除；如果保留，就把 keepHistory 默认值改为 false，或者不把 stepResult.toolCalls 合并进 data，并在文件头注明“仅诊断用途，不驱动编排”。这属于 public-api 变更。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U23-F08",
+      "file": "src/agent/runtime/AgentRuntimeResponsibility.ts",
+      "line": 147,
+      "severity": "low",
+      "category": "doc-drift",
+      "title": "featureFlags 的 sourceRefs 指向的文件并不读取这些环境变量，名单也漏掉了多个实际读取的 ALEMBIC_* 开关",
+      "evidence": "AgentRuntimeResponsibility.ts:153/160/174 的 sourceRefs 为 `['src/ai/AiFactory.ts']`，:182 为 `['src/ai/providers/DeepSeekProvider.ts']`，:167 为 `['src/ai/AiProvider.ts', 'src/ai/shared/reliability.ts']`。rg 显示 ALEMBIC_AI_PROVIDER、ALEMBIC_AI_MODEL、ALEMBIC_EMBED_PROVIDER、ALEMBIC_DEEPSEEK_REASONING_EFFORT 实际在 src/ai/configuration.ts:154/218/229/268/293-295 读取（AiFactory.ts 只在 :156 的注释中出现，DeepSeekProvider.ts 中没有），ALEMBIC_AI_MAX_CONCURRENCY 在 src/ai/shared/concurrency.ts:14 读取。名单未列出的开关有：ALEMBIC_AGENT_ENABLE_L4_COMPACTION（BudgetController.ts:157，影响 L4 生产行为）、ALEMBIC_AI_PROXY（LLMTransport.ts:310）、ALEMBIC_OPENAI_API_STYLE（configuration.ts:149）、ALEMBIC_GEMINI_MAX_CONCURRENCY（concurrency.ts:13）、ALEMBIC_BOOTSTRAP_CONCURRENCY 和 ALEMBIC_MODULE_MINING_CONCURRENCY（profiles）。",
+      "failureScenario": "运维或宿主依据公开清单 ALEMBIC_AGENT_RUNTIME_BOUNDARY.responsibility.featureFlags 排查行为时，会去错误的文件找读取点，也不会知道 L4 压缩开关和代理开关的存在。contract-surface 测试只锁定名单本身，所以漂移不会被发现。",
+      "suggestedFix": "把 sourceRefs 改为实际读取的位置（configuration.ts / concurrency.ts），补充遗漏的开关条目（L4 开关的 owner 为 agent-runtime，productionRelevant 为 true），并在 contract-surface 测试中增加两项校验：sourceRefs 文件存在且包含该 name，src 中 process.env.ALEMBIC_* 的读取集合是清单的子集。清单内容属于公开常量的数据，签名不变，但测试的精确名单需要同步更新。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U23-F09",
+      "file": "src/agent/runtime/AgentRuntimeTypes.ts",
+      "line": 227,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "RuntimeConfig 与 AgentRuntime 实际读取的字段不一致：jobId 回退并不“稳定”，hookSystem 字段没有声明却通过强转读取",
+      "evidence": "AgentRuntimeTypes.ts:227 注释写着 `缺省按 runtime 实例生成稳定回退 id`，实际实现是 AgentRuntime.ts:234 `this.#evidenceJobId = config.jobId || \\`run-${Date.now()}\\``（基于毫秒时间戳，与 runtime id 无关）；AgentRuntimeBuilder.ts:94-112 从不传 jobId。AgentRuntime.ts:243 `(config as { hookSystem?: HookSystem }).hookSystem`，而 RuntimeConfig（:210-234）没有声明 hookSystem 字段。",
+      "failureScenario": "生产中 openLoopEvidence 优先使用 sharedState._bootstrapSessionId，所以这个回退通常不会被触发。但如果新的调用方没有提供 bootstrap 会话、只带维度身份，并且在同一毫秒内并发构建两个 runtime，两者会落到同一个 `<dataRoot>/.asd/evidence-ledger/run-<ms>/` 目录，与注释承诺的“按实例稳定”不符。通过强转读取 hookSystem 让类型检查无法发现拼写错误。",
+      "suggestedFix": "把回退改为 `config.jobId || \\`run-${this.id}\\``（this.id 已含随机 UUID 片段），或者把注释改成与实际一致；在 RuntimeConfig 中显式声明 `hookSystem?: HookSystem` 并删除强转。RuntimeConfig 是公开类型，新增可选字段属于兼容扩展。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U23-F10",
+      "file": "src/agent/runtime/AgentRuntimeBoundary.ts",
+      "line": 83,
+      "severity": "low",
+      "category": "doc-drift",
+      "title": "tool-v2 条目的 summary 仍描述 'Tool V2 router'，与“工具契约单源、V2 标签已移除”的事实不符",
+      "evidence": "AgentRuntimeBoundary.ts:80-85 `area: 'tool-v2', ... summary: 'Tool V2 router, capability catalog, cache, compressor, adapter, and handlers.'`。仓库 CLAUDE.md 记录：V1/V2 收敛已于 2026-06-19 完成，'tool-v2' 只是冻结的 area id，不代表存在第二套工具系统。terminal-sandbox 与 tool-v2 两个条目的 publicSubpath 都是 '@alembic/agent/tools/runtime'。",
+      "failureScenario": "阅读公开清单的人会误以为还存在 V2 与 V1 两套路由，进而去寻找已经删除的 V1 表面。",
+      "suggestedFix": "把 summary 改为 'Unified tool runtime: ToolRouter, capability catalog, cache, compressor, adapter, and handlers (area id kept as frozen identifier).'，area id 保持不变。只改数据文本，不改签名。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U23-F11",
+      "file": "src/agent/runtime/AgentRuntimeTypes.ts",
+      "line": 208,
+      "severity": "low",
+      "category": "duplication",
+      "title": "GroundingEnforcement 已有命名类型，却在 4 个文件中重复写成字面量联合",
+      "evidence": "AgentRuntimeTypes.ts:208 `export type GroundingEnforcement = 'off' | 'guard';`，同样的字面量在 LoopContext.ts:89/193、AgentRunContracts.ts:177/228、PcvNodeEvidenceRecorder.ts:163 中各写了一遍。",
+      "failureScenario": "以后新增第三种模式（例如 'warn'）时，只改 AgentRuntimeTypes 会让 AgentService → LoopContext → PCV 记录这条链在类型上不一致，AgentRuntime.ts:315-320 的三元解析会把新值静默落回默认值。",
+      "suggestedFix": "上述位置统一 `import type { GroundingEnforcement }`。AgentRunContracts 位于 agent/service，同属 agent 层，可以直接引用。不改变公开面（类型等价）。",
+      "confidence": "high",
+      "scope": "module"
+    }
+  ],
+  "crossFileNotes": [
+    "AgentRuntime.ts:2132-2146 的 #safeTransition 注释称“直接 send('start') 会抛错”，但 AgentState.send 在转移非法时只返回 false 而不抛错。这个 catch 实际吞掉的是 'transition' 监听器或 action 抛出的异常（agent-lifecycle.test.ts:532 正是测这个），而且写成了 `catch {}`，没有 `err: unknown`，也没有日志，违反仓库关于跳过/吞错必须可定位的规则。它属于 AgentRuntime 所在单元，建议在那里修正注释，并对返回 false 和异常分别记录 debug/warn 诊断。",
+    "sessionPressure 的写入方只有 BudgetController（U23），读取方是 ContextWindow 的 compactIfNeeded 和 getToolResultQuota，重置方不存在（ContextWindow.resetForNewStage 不清零）。修复 U23-F01 时应当与 ContextWindow 所在单元一起改，并确定由谁负责清零。",
+    "“session 预算”的口径在三处不一致：BudgetController（阶段预算对比整次运行的累计）、PipelineStrategy.ts:695-703 的重试判定（阶段预算对比 ctx.totalTokenUsage.input）、BudgetPolicy.validateDuring（运行级策略对比运行累计）。另外 ExitController.ts:370 只用阶段的 maxSessionInputTokens 来决定是否放行策略中的 session 违规。这需要一次统一的口径决定（见 U23-F02 和 U23-F04）。",
+    "AgentState（只写的阶段遥测）与 LoopContext/ExplorationTracker（真正驱动阶段）是两套名字相近的 phase 概念：AgentPhase 用小写的 idle/executing，tracker 用大写的 SCAN/EXPLORE/PRODUCE。阅读时容易混淆，建议随决定②一起处理（U23-F07）。",
+    "AnalyzeGroundingGuard 产出决策，AgentRuntime 负责应用，ProviderToolChoicePolicy 判定是否适格，三者分离清楚。但“连续阻断上限”这一状态目前没有归属，建议放在 LoopContext 并由 guard 只读（U23-F03）。",
+    "AgentRuntimeBoundary 与 AgentRuntimeResponsibility 两份清单宿主都没有使用，只有 contract-surface 测试锁定，属于决定②的收窄候选；在决定之前，至少应补上 sourceRefs 和 implementationRefs 存在性的自动校验，防止继续漂移。"
+  ]
+}

@@ -1,0 +1,294 @@
+{
+  "scope": "R07 bounded read-only evidence investigation",
+  "baselineCommit": "1312e59",
+  "status": "advisory findings sent for root reproduction/repair",
+  "files": [
+    {
+      "path": "src/agent/evidence/EvidenceCapture.ts",
+      "reviewedWholeFile": true,
+      "baselineCommit": "1312e59",
+      "lines": 323,
+      "reviewedSha256": "a8dd1b527f16d50374a5af00b45b0a9070185a6a8550f5305499cb04eb81bede",
+      "role": "Tool envelope -> append-only ledger drafts and model-visible E-id annotations. Keep this mechanical capture separate from compatibility analysis projections.",
+      "callers": [
+        "src/agent/runtime/toolPipeline/observations.ts:evidenceCapture.after",
+        "test/EvidenceCapture.test.ts",
+        "test/tool-resource-scope.test.ts",
+        "test/SubmissionSanitize.test.ts"
+      ],
+      "findings": [
+        "EVID-09"
+      ]
+    },
+    {
+      "path": "src/agent/evidence/EvidenceCollector.ts",
+      "reviewedWholeFile": true,
+      "baselineCommit": "1312e59",
+      "lines": 882,
+      "reviewedSha256": "821b1058c0b2bf23a6ae5a61e6b18b76946bad11eb999595723802600a10e666",
+      "role": "Legacy/non-strict analyst tool history -> bounded source snippets, graph refs, exploration observations and confirmed-negative search signals; consumes display data and optional host range reader.",
+      "callers": [
+        "src/agent/evaluation/analysisArtifact.ts:buildAnalysisArtifact (non-strict only)",
+        "src/agent/domain/index.ts public EvidenceCollector + CodeSnippet/EvidenceEntry projection type exports",
+        "test/evidence-collector-fidelity.test.ts"
+      ],
+      "findings": [
+        "EVID-05",
+        "EVID-06",
+        "EVID-07",
+        "EVID-08"
+      ]
+    },
+    {
+      "path": "src/agent/evidence/EvidenceLedgerStore.ts",
+      "reviewedWholeFile": true,
+      "baselineCommit": "1312e59",
+      "lines": 416,
+      "reviewedSha256": "319dfaa6c83ec8d547b333b4999517285930881a09aedede5169d212ebe1de40",
+      "role": "Private Agent append-only JSONL evidence storage, hydration/strict integrity, query/slicing/freshness and synthesis seeding. Core owns EvidenceEntry/ref/hash acceptance contract, Agent owns persistence lifecycle.",
+      "callers": [
+        "src/agent/evidence/ProductionEvidenceLedgerAuthority.ts factory",
+        "src/agent/evidence/EvidenceCapture.ts",
+        "src/agent/runtime/AgentRuntime.ts: production ledger initialization and synthesis seeding",
+        "src/tools/runtime/handlers/evidence.ts",
+        "src/tools/runtime/handlers/memory.ts",
+        "src/tools/runtime/handlers/knowledge evidence expansion consumers",
+        "test/EvidenceLedgerStore.test.ts",
+        "test/EvidenceToolAndQuota.test.ts",
+        "test/SubmitEvidenceExpansion.test.ts"
+      ],
+      "findings": [
+        "EVID-01",
+        "EVID-02",
+        "EVID-03",
+        "EVID-04"
+      ]
+    },
+    {
+      "path": "src/agent/evidence/ProductionEvidenceLedgerAuthority.ts",
+      "reviewedWholeFile": true,
+      "baselineCommit": "1312e59",
+      "lines": 340,
+      "reviewedSha256": "f9965dc143c401c30d490f257a5014798cd0ec483861c35a3b45299ec14963c5",
+      "role": "Public factory binding immutable capture/read facets and strict snapshot to a private real store using WeakMap identity; validates external capture drafts and trusted host coordinates.",
+      "callers": [
+        "src/production.ts public production facade",
+        "src/agent/runtime/AgentRuntime.ts: createProductionEvidenceLedgerAuthority/resolveProductionEvidenceLedgerStore",
+        "src/agent/evaluation/DurableSemanticReviewRuntime.ts: WeakMap bound read facet authentication",
+        "../Alembic/lib/service/semantic-review/StrictSemanticReviewRuntimeFactory.ts: openSession",
+        "test/production-evidence-ledger-authority.test.ts",
+        "test/durable-semantic-review-runtime.test.ts"
+      ],
+      "findings": [
+        "EVID-01",
+        "EVID-02",
+        "EVID-04"
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "id": "EVID-01",
+      "severity": "P2",
+      "file": "src/agent/evidence/EvidenceLedgerStore.ts",
+      "line": 135,
+      "title": "Failed appends consume sequence IDs and break restart integrity",
+      "evidence": "First append fails on controlled EISDIR; after recovery the next capture emits E-2 rather than E-1. Constructor later sees a missing E-1 although the live store still allows a complete strict snapshot.",
+      "callChain": "Production factory capture or Runtime evidenceCapture -> store.append -> ++seq before appendFileSync.",
+      "probe": "failed ledger append cannot consume an unwritten sequence number",
+      "repair": "Advance in-memory sequence only after durable append succeeds; if bytes changed before a thrown error, rehydrate and fail strict health rather than hiding a partial row. Same failure and reopened snapshot must agree."
+    },
+    {
+      "id": "EVID-02",
+      "severity": "P2",
+      "file": "src/agent/evidence/ProductionEvidenceLedgerAuthority.ts",
+      "line": 84,
+      "title": "Two same-coordinate authorities can append the same E-1 and corrupt shared ledger",
+      "evidence": "Open two public authorities before the first write; each captures E-1 to the same JSONL. Reopen will reject duplicate authority IDs.",
+      "callChain": "Main strict openSession / public factory and AgentRuntime each open real store by same trusted job/session/dimension path.",
+      "probe": "same-coordinate open authorities cannot produce duplicate durable evidence ids",
+      "repair": "Within supported single-writer process, synchronize/refresh the current file before sequence allocation and strict reads. Explicit refusal on stale authority is also valid; do not claim cross-process locking if no lock protocol is implemented."
+    },
+    {
+      "id": "EVID-03",
+      "severity": "P2",
+      "file": "src/agent/evidence/EvidenceLedgerStore.ts",
+      "line": 103,
+      "title": "Capped evidence subrange silently claims unavailable tail lines",
+      "evidence": "A 200-line source is capped around line81; get(E-1@70-160) returns lines70..81 plus truncation marker while range.end remains160.",
+      "callChain": "code.read capture -> 8000-char cap -> evidence.get/note_finding/submission expansion subrange lookup.",
+      "probe": "subranges crossing the content cap cannot claim the uncaptured tail",
+      "repair": "Reject requested ranges crossing uncaptured or partial source lines; marker is metadata, never an original source line. Preserve valid early captured subranges."
+    },
+    {
+      "id": "EVID-04",
+      "severity": "P1",
+      "file": "src/agent/evidence/EvidenceLedgerStore.ts",
+      "line": 389,
+      "title": "Synthesis seeding re-certifies corrupted source entries under current authority",
+      "evidence": "Source sibling content altered without updating contentHash still seeds one accepted current-session entry with a newly valid hash. Source shape/session/dimension/id continuity are not checked either.",
+      "callChain": "AgentRuntime cross-dimension-synthesis empty ledger -> seedLedgerFromJobSiblings -> raw JSON.parse -> store.append, bypassing strict source hydration and public draft validation.",
+      "probe": "sibling seeding must not re-certify content with a corrupt source hash",
+      "repair": "Validate the whole sibling ledger with canonical hash, field guard, canonical ID continuity, filename dimension and one consistent source-local session before any import. Source session need not equal target session because Runtime.id differs across dimensions. Invalid/legacy-unverifiable source is observably skipped without new authority."
+    },
+    {
+      "id": "EVID-05",
+      "severity": "P2",
+      "file": "src/agent/evidence/EvidenceCollector.ts",
+      "line": 315,
+      "title": "Failed outer observations can be promoted into source snippets and effective exploration",
+      "evidence": "A code.read record with envelope.ok=false/status=aborted and a files payload contributes a snippet and effective=true.",
+      "callChain": "buildAnalysisArtifact non-strict tool history -> collector ignores outer envelope/failed wrapper -> quality scores/producer projection.",
+      "probe": "failed tool envelope cannot contribute successful-looking source snippets",
+      "repair": "Use existing normalized observation failure priority before extraction, preserving explicit partial success members only. Caller groundedFiles must not inherit failed/derived collector entries."
+    },
+    {
+      "id": "EVID-06",
+      "severity": "P2",
+      "file": "src/agent/evidence/EvidenceCollector.ts",
+      "line": 491,
+      "title": "Unknown, failed or budget-omitted search is asserted as confirmed absence",
+      "evidence": "Actual R04 search projection total3/shown0/matches[]/truncated is called not_found. incomplete:true empty and code.search failed string also become not_found.",
+      "callChain": "code.search actual projection -> analyst ToolCall result -> collector negativeSignals -> producer suggestions and quality scoring.",
+      "probes": [
+        "unknown/failed/truncated search is never asserted as not found: truncated",
+        "unknown/failed/truncated search is never asserted as not found: incomplete",
+        "unknown/failed/truncated search is never asserted as not found: error"
+      ],
+      "repair": "Emit not_found only when a successful complete search explicitly establishes zero matches. Keep failure/partial/omission as unknown observations, not negative proof."
+    },
+    {
+      "id": "EVID-07",
+      "severity": "P2",
+      "file": "src/agent/evidence/EvidenceCollector.ts",
+      "line": 474,
+      "title": "Derived outline and router head-tail views become contiguous verbatim source",
+      "evidence": "mode:outline only filters unchanged/delta today. Actual router truncation marker differs from READ_CLAMP_MARKER_RE, so head lines, marker and line88 are copied into a startLine1 contiguous snippet.",
+      "callChain": "code.read >500 lines or action output limit -> mode outline / router head-tail display -> collector -> buildCodeContextSection copyable snippet.",
+      "probes": [
+        "derived outline content is not promoted to source snippets",
+        "router head-tail display truncation never joins distant source lines in a collector snippet"
+      ],
+      "repair": "Recognize explicit derived modes and both actual truncation display contracts. Only keep complete contiguous source prefix; source bounds must match actual retained lines. Shared display-normalization leaf may be useful if it preserves ledger vs projection differences."
+    },
+    {
+      "id": "EVID-08",
+      "severity": "P2",
+      "file": "src/agent/evidence/EvidenceCollector.ts",
+      "line": 664,
+      "title": "Search snippets bypass the declared global snippet budget",
+      "evidence": "snippetBudget10 allows a 36-character search snippet; addSearchMatch never checks or increments snippetCharsUsed. Many distinct matches bypass the 32KB cap.",
+      "callChain": "Repeated successful code.search calls in non-strict artifact building.",
+      "probe": "search snippets obey the same declared collector budget as read snippets",
+      "repair": "Route search additions through the same actual character accounting as read snippets while retaining one-line source semantics and search metadata."
+    },
+    {
+      "id": "EVID-09",
+      "severity": "P2",
+      "file": "src/agent/evidence/EvidenceCapture.ts",
+      "line": 78,
+      "title": "Failed batch members with stale payloads are captured as confirmed evidence",
+      "evidence": "Overall partial success with successful src/ok.ts and failed src/failed.ts containing old content captures both; member ok/error/status is not inspected.",
+      "callChain": "Tool envelope structuredContent.files -> asFileList only path/content shape -> append. Normal built-in failed items omit content; adapter compatibility/failed partial payload boundary can retain content.",
+      "probe": "capture keeps only successful batch members, preserving legitimate partial successes",
+      "repair": "Honor failed member status before any draft generation. Preserve legitimate successful members, exact multiline content, final blank line and derived view file-only semantics."
+    }
+  ],
+  "validation": [
+    {
+      "command": "PATH=\"$PWD/tmp/npm-cache/_npx/52027bd8fc0022aa/node_modules/.bin:$PATH\" node_modules/.bin/vitest run --config tmp/agent-evidence-review-2026-09-26/evidence-probe.config.ts",
+      "log": "tmp/agent-evidence-review-2026-09-26/evidence-probe-red.log",
+      "result": "10 RED tests (initial findings)"
+    },
+    {
+      "command": "PATH=\"$PWD/tmp/npm-cache/_npx/52027bd8fc0022aa/node_modules/.bin:$PATH\" node_modules/.bin/vitest run --config tmp/agent-evidence-review-2026-09-26/evidence-probe.config.ts -t \"router head-tail|capture \"",
+      "log": "tmp/agent-evidence-review-2026-09-26/evidence-capture-fidelity-red.log",
+      "result": "2 RED, 2 PASS, 10 skipped; success multiline and discontinuous-range guard preserved"
+    }
+  ],
+  "probeFile": "tmp/agent-evidence-review-2026-09-26/evidence-probe.test.ts",
+  "passingBehaviors": [
+    "EvidenceCapture preserves multiline whitespace, blank source line, empty final line and literal 7| text when stripping actual numbered display.",
+    "EvidenceCapture does not assert a contiguous range for a discontinuous numbered display.",
+    "Production factory capture input whitelist/defensive copy/frozen facets and WeakMap authenticity are important existing boundaries retained; malformed-draft suite already validates before mutation."
+  ],
+  "architecturalRecommendations": [
+    "Keep mechanical ledger evidence authority distinct from legacy collector analysis projection. Both use EvidenceEntry names but represent different responsibilities; do not merge types/classes merely to reduce folders.",
+    "Use shared readToolObservation failure classification for collector/runtime capture rather than duplicating success guesses.",
+    "Consolidate display decoding only after accounting for original mode, contiguous line range, router/batch markers and final blank line. Capture hash/freshness must remain original-content based.",
+    "Reuse one strict ledger hydration/identity/hash validation path for normal reopen, production health and sibling import; avoid fresh hash recertification of an unverified source.",
+    "Preserve Core package imports for EvidenceEntry, refs and strict snapshots. No Core/main/host implementation moves."
+  ],
+  "testOwners": {
+    "EvidenceLedgerStore.test.ts": [
+      "write failure sequence/reopen",
+      "capped subrange source truth",
+      "strict sibling seeding"
+    ],
+    "production-evidence-ledger-authority.test.ts": [
+      "same coordinate handles and strict authority reopen",
+      "existing exhaustive public capture validation"
+    ],
+    "evidence-collector-fidelity.test.ts": [
+      "failed observations and complete-empty search semantics",
+      "derived outline/router truncation source fidelity",
+      "shared search/read budget"
+    ],
+    "EvidenceCapture.test.ts": [
+      "partial batch member failure",
+      "multiline source/final blank line/discontinuous views"
+    ]
+  },
+  "testConsolidation": [
+    "evidence-ledger-baseline.characterization.test.ts is a 4-case historical umbrella. Move its unique ActiveContext behavior to ActiveContext owner, GenerateProduce surface to tool contract owner, quota fallback to EvidenceToolAndQuota, analyst phases to ExplorationStrategies; duplicate 37-call=>19 quota case already exists in EvidenceToolAndQuota. Remove umbrella only after unique assertions remain.",
+    "EvidenceLedgerBoundary.test.ts checks source text includes(\"Pcv\"), not imports. Replace/absorb in existing import/layer lint only if that lint covers all evidence files and Redaction; do not silently lose the boundary or add per-file source-string tests.",
+    "Do not merge core ledger storage, production authority and end-to-end producer fidelity tests wholesale: they cover different failure and trust seams. Shared fixture cleanup can reduce leakage; EvidenceLedgerStore test helper currently makes temp dirs without teardown."
+  ],
+  "coreContractEvidence": [
+    "../AlembicCore/src/domain/knowledge/evidence-ledger/EvidenceLedgerContract.ts: makeEvidenceId, parseEvidenceRef, isValidEvidenceEntry, EVIDENCE_ENTRY_MAX_CHARS8000",
+    "../AlembicCore/src/service/production/StrictFactExecution.ts: createStrictEvidenceLedgerSnapshotV1 validates hashes and duplicate ids but relies on Agent for full hydration/continuity authority",
+    "../Alembic/lib/service/semantic-review/StrictSemanticReviewRuntimeFactory.ts: openSession creates actual production factory authority",
+    "src/agent/evaluation/DurableSemanticReviewRuntime.ts: WeakMap read binding required; structural adapter cannot substitute"
+  ],
+  "tencentReference": {
+    "repository": "TencentDB-Agent-Memory",
+    "rootRelativeFromAgent": "../../TencentDB-Agent-Memory",
+    "commit": "5017e2bb927c65bd8302af2d984b04db46303f1b",
+    "boundedRead": "MemoryCore/src/core/memory-generation-log/types.ts",
+    "relatedPaths": [
+      "MemoryCore/src/core/memory-generation-log/store.ts",
+      "MemoryCore/src/core/memory-generation-log/best-effort.ts",
+      "MemoryCore/src/core/store/sqlite/memory-store.ts"
+    ],
+    "applicableLesson": "Generation trace carries status, input_refs, output_refs and prompt/model provenance explicitly. Best-effort trace storage should remain observability, not a replacement for Agent/Core evidence authority. Storage transaction discipline is useful; no Tencent implementation is copied."
+  },
+  "observationsNotPromoted": [
+    "Current hydrate gap detection loops through every sequence to max id; Core id regex permits very large values. A sparse corrupt record could produce unbounded diagnostics/work; avoid retaining O(maxId) implementation when touching hydration. No pathological run was launched.",
+    "captureEvidenceFromEnvelope maps sequential appends: failure after an earlier successful append throws without returning partial annotation entries. Current middleware warns capture failure; it should not describe this as zero durable writes. No separate new regression was added beyond requested partial input scope."
+  ],
+  "rootRepairPlanAcknowledged": [
+    "Move seq commit after successful write and refresh same-process store state when file version changes.",
+    "Keep supported single-writer boundary explicit; no cross-process lock guarantee invented.",
+    "Validate complete source ledger before synthesis seeding; invalid legacy source skip is observable.",
+    "Slice only fully captured source lines and exclude cap marker/partial final line."
+  ],
+  "reviewerChanges": "Ignored probe/config/report only; no product source, tracked tests, build, fullcheck, commit, neighbor writes, real API or ledger edits.",
+  "corrections": [
+    {
+      "earlierAdviceCorrected": "Source session must match target session was too strict. Runtime.id is unique per dimension execution; _bootstrapSessionId is the shared job directory key.",
+      "verifiedCallers": [
+        "../Alembic/lib/recipe-pipeline/generate/execution/DimensionRuntimeBuilder.ts: sharedState._bootstrapSessionId=sessionId",
+        "src/agent/service/AgentService.ts: per-run runtimeBuilder.build",
+        "src/agent/service/AgentRuntimeBuilder.ts: new AgentRuntime for each build",
+        "src/agent/runtime/AgentRuntime.ts: default id runtime_UUID; buildEvidenceLedgerForLoop.sessionId=this.id"
+      ],
+      "finalRule": "Within one source dimension file all entries must share its own first valid source identity, match filename dimension and pass complete canonical-hash/ID hydration. Different sibling dimensions may use different runtime sessions. Target gets new target-session E-n IDs and seed:source-dimension:E-id provenance.",
+      "controls": [
+        "Two healthy sibling dimensions with two different runtime sessions both import into synthesis target session.",
+        "A mixed-session source file imports zero entries as a whole and emits skip diagnostic, while a healthy different-session sibling still imports.",
+        "Tampered content hash remains rejected after adopting source-local session identity."
+      ]
+    }
+  ],
+  "followupReview": "tmp/agent-evidence-review-2026-09-26/evidence-cross-review.json"
+}

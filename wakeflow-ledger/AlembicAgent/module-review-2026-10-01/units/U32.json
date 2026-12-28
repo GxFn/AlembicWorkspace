@@ -1,0 +1,355 @@
+{
+  "unitId": "U32",
+  "moduleSummary": "U32 覆盖策略基类与单轮策略（Strategy/SingleStrategy/index）、Pipeline 单次 attempt 边界（attempt.ts/contracts.ts）以及两个横切工具函数（Redaction 脱敏、toolOutcomes 工具回执归一）。策略与 attempt 层实现稳健：attempt 的期限/取消/partial 回执/快速重试判定与 agent-lifecycle 测试一致，未发现可达的逻辑错误。主要问题集中在 Redaction：裸赋值规则把源码里的 ===/== 比较和类型注解当作凭据赋值改写，被改写的内容会持久化到证据台账，并由 evidence.get 返回给模型；同时一些常见凭据形态（AWS_SECRET_ACCESS_KEY、SECRET_KEY、PRIVATE_KEY/PEM、URL 中的 user:pass）没有被脱敏。另有少量死代码和旧兼容路径（strategies 默认导出、PipelineRuntime.logger、旧进化工具名）。",
+  "files": [
+    {
+      "path": "src/agent/strategies/SingleStrategy.ts",
+      "readCompletely": true,
+      "lines": 20,
+      "responsibility": "默认单轮策略：把 message.content/history/metadata.context 与调用方 opts 原样转发给 runtime.reactLoop。不负责期限、取消、partial 归一（这些由 AgentRuntime.#executeRun 的 runOperation 边界负责）。",
+      "interface": [
+        {
+          "name": "SingleStrategy",
+          "kind": "class (extends Strategy, public runtime binding)",
+          "contract": "name='single'；execute(runtime: StrategyRuntime, message: AgentMessage, opts={}) → runtime.reactLoop(message.content, {history, context: message.metadata.context||{}, ...opts})。opts 后展开，可覆盖 history/context；不捕获错误，reactLoop 的拒绝原样上抛；取消/超时语义完全继承 reactLoop。"
+        }
+      ],
+      "consumers": [
+        "src/agent/strategies/index.ts（再导出）",
+        "src/agent/strategies/FanOutStrategy.ts（默认 item 策略）",
+        "src/agent/profiles/presets/index.ts（preset 策略实例）",
+        "src/agent/index.ts（公开再导出，@alembic/agent 与 ./agent 子路径）",
+        "../Alembic/lib、../Alembic/bin：无直接引用"
+      ],
+      "dependencies": [
+        "src/agent/strategies/Strategy.ts",
+        "src/agent/runtime/AgentMessage.ts（type）"
+      ],
+      "failureHandling": "无本地处理；错误、取消、超时全部由 reactLoop 与外层 AgentRuntime.#executeRun 的 runOperation 处理。AgentService 路径中 opts.context 总是存在，且已包含 message.metadata.context（promptContextFor），覆盖不会丢失上下文。",
+      "testCoverage": "间接覆盖：test/agent-lifecycle.test.ts、test/hook-system.test.ts、test/tool-resource-scope.test.ts、test/openai-sdk.test.ts、test/native-provider-sdk.test.ts 通过默认 preset 运行 SingleStrategy。没有针对 opts 覆盖 context 的专门用例（风险低）。",
+      "layerFit": "合适：位于 agent/strategies，只依赖同层 runtime 类型。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/agent/strategies/Strategy.ts",
+      "readCompletely": true,
+      "lines": 48,
+      "responsibility": "公开的策略基类以及最小执行协议：StrategyRuntime（id + reactLoop）、StrategyResult、FanOut 的 item/结果类型。只定义契约，不包含实现。",
+      "interface": [
+        {
+          "name": "Strategy",
+          "kind": "class (public runtime binding)",
+          "contract": "抽象基类：name getter 与 execute() 默认抛 Error('Subclass must implement ...')；子类必须覆盖。"
+        },
+        {
+          "name": "StrategyResult",
+          "kind": "interface",
+          "contract": "{reply, toolCalls, tokenUsage{input,output}, iterations} 加宽索引签名；没有 timedOut/aborted/partial 的显式字段。"
+        },
+        {
+          "name": "StrategyRuntime",
+          "kind": "interface",
+          "contract": "{id, reactLoop(prompt, opts?) → Promise<StrategyResult>}。"
+        },
+        {
+          "name": "FanOutItem",
+          "kind": "interface",
+          "contract": "{id, label, tier?, prompt?, guide?}：FanOut 维度项。"
+        },
+        {
+          "name": "ItemResult",
+          "kind": "interface",
+          "contract": "FanOut 单项结果：status 为 'completed' 或 'failed'，可带 error 与宽字段。"
+        }
+      ],
+      "consumers": [
+        "src/agent/strategies/SingleStrategy.ts / FanOutStrategy.ts / PipelineStrategy.ts（继承）",
+        "src/agent/runtime/AgentRuntimeTypes.ts:218（strategy 字段类型）",
+        "src/agent/service/AgentRuntimeBuilder.ts:12（type）",
+        "src/agent/profiles/presets/index.ts",
+        "src/agent/index.ts（公开再导出）",
+        "宿主：无直接引用"
+      ],
+      "dependencies": [
+        "src/agent/runtime/AgentMessage.ts（type）"
+      ],
+      "failureHandling": "基类方法抛 Error 实例，符合仓库规则。",
+      "testCoverage": "通过各策略间接覆盖；没有直接测试基类抛错（不需要）。",
+      "layerFit": "合适。StrategyResult/StrategyRuntime 与 pipeline/contracts.ts 的 StageResult/PipelineRuntime 是两套近似契约（见 crossFileNotes）。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/agent/strategies/index.ts",
+      "readCompletely": true,
+      "lines": 15,
+      "responsibility": "策略目录的 barrel：命名再导出 Strategy/SingleStrategy/FanOutStrategy 及其类型，并保留一个默认导出对象。",
+      "interface": [
+        {
+          "name": "FanOutStrategy, SingleStrategy, Strategy",
+          "kind": "named re-export (class)",
+          "contract": "原样再导出。"
+        },
+        {
+          "name": "FanOutItem, ItemResult, StrategyResult, StrategyRuntime",
+          "kind": "type re-export",
+          "contract": "原样再导出。"
+        },
+        {
+          "name": "default",
+          "kind": "default export object",
+          "contract": "{Strategy, SingleStrategy, FanOutStrategy}；仓内与宿主都没有消费者，也不在任何 package 子路径上。"
+        }
+      ],
+      "consumers": [
+        "src/agent/index.ts（命名再导出）",
+        "src/agent/runtime/AgentRuntimeTypes.ts（import type）",
+        "src/agent/service/AgentRuntimeBuilder.ts（type）",
+        "src/agent/profiles/presets/index.ts",
+        "宿主：无"
+      ],
+      "dependencies": [
+        "./FanOutStrategy.js",
+        "./SingleStrategy.js",
+        "./Strategy.js"
+      ],
+      "failureHandling": "不适用。",
+      "testCoverage": "间接覆盖（导入路径）。",
+      "layerFit": "合适；PipelineStrategy 不经本 barrel，而是在 agent/index.ts 单独导出，这是现有布局。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/strategies/pipeline/attempt.ts",
+      "readCompletely": true,
+      "lines": 232,
+      "responsibility": "Pipeline 单阶段的一次 attempt 边界：用 runOperation 统一管理准备阶段与 reactLoop 的期限和取消；在 attempt 内独立收集诊断并在终态合并一次；通过 onToolCall 钩子和 TOOL_CALL_START 事件观察工具；合并返回与观察到的回执；生成 partial（started/completed/requiresReadback）以及 canFastRetry 判定。不负责 prompt 构建、阶段编排和门控（属于 PipelineStrategy）。",
+      "interface": [
+        {
+          "name": "runStageAttempt",
+          "kind": "async function",
+          "contract": "输入 (runtime: PipelineRuntime, {stage, abortSignal?, timeoutMs?, diagnostics, onToolCall?}, operation(scope)) → {result: StageResult, status: 'ok'|'timeout'|'aborted'|'error', error?, canFastRetry}。不抛错：operation 的抛错被归为 status='error' 并通过 error 返回。timeout/abort 时 result.toolCalls 只含终态前观察到的回执，并带 partial；宿主报告的 startedToolCalls=null 保持为未知；requiresReadback 在中断且启动数未知或大于完成数时为 true。诊断只在终态后合并一次，迟到写入只影响 attempt 内部的 collector。"
+        },
+        {
+          "name": "StageAttemptScope",
+          "kind": "interface",
+          "contract": "{signal, diagnostics, runLoop(prompt, options)}；runLoop 强制注入 abortSignal/diagnostics/onToolCall。"
+        }
+      ],
+      "consumers": [
+        "src/agent/strategies/PipelineStrategy.ts:1066（#executeStage 的 executeAttempt 调用 runStageAttempt）",
+        "src/agent/strategies/PipelineStrategy.ts:1437（#runPreparedStage 使用 StageAttemptScope.runLoop）",
+        "宿主：无直接引用"
+      ],
+      "dependencies": [
+        "#shared/operation.js（runOperation）",
+        "#shared/serialization.js（stableStringify）",
+        "../../runtime/AgentEventBus.js（AgentEvents）",
+        "../../runtime/DiagnosticsCollector.js",
+        "../../runtime/AgentRuntimeTypes.js（ToolCallHook type）",
+        "./contracts.js"
+      ],
+      "failureHandling": "期限和取消由 runOperation 先定终态再传播 abort；operation 抛错归为 error 并返回；bus 监听在 runOperation 之后无条件 off（runOperation 不抛错，不会泄漏）；终态后 active=false，迟到的钩子回调被丢弃，未完成的工具通过 partial.requiresReadback 明示；中断时写入 pipeline_attempt_interrupted 警告以及 timedOutStage/cancelReason 诊断；stableStringify 失败时写入 pipeline_observation_unmatchable 警告并按不匹配处理。",
+      "testCoverage": "test/agent-lifecycle.test.ts 的 'Pipeline attempt lifecycle'（宿主报告的 partial 七种组合、宿主主动 aborted、快速重试）；test/tool-system.test.ts 与 test/recipe-production-profile-adapter.test.ts 覆盖 requiresReadback 透传。缺口：TOOL_CALL_START 已发出但 runtime 在 hook 之后因 abort 直接返回、未写入回执的路径没有用例（会被保守地判为 requiresReadback=true）。",
+      "layerFit": "合适：位于 agent/strategies/pipeline，只依赖 shared 与 agent/runtime。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/agent/strategies/pipeline/contracts.ts",
+      "readCompletely": true,
+      "lines": 29,
+      "responsibility": "Pipeline 内部契约：PipelineRuntime（只需 id + reactLoop，可选 bus/toolCallHistory/onToolCall/iterationCount 观测能力）与带 timedOut/aborted/partial 的 StageResult。",
+      "interface": [
+        {
+          "name": "PipelineRuntime",
+          "kind": "interface",
+          "contract": "{id, reactLoop → Promise<StageResult>, logger?, bus?(on/off), toolCallHistory?, onToolCall?, iterationCount?}；只有 bus 和 toolCallHistory 同时存在时，attempt 才启用原生观测。logger 字段没有任何读取者。"
+        },
+        {
+          "name": "StageResult",
+          "kind": "interface",
+          "contract": "{reply, toolCalls, tokenUsage, iterations, timedOut?, aborted?, partial?{startedToolCalls: number|null, completedToolCalls, requiresReadback}} 加宽索引签名。"
+        }
+      ],
+      "consumers": [
+        "src/agent/strategies/pipeline/attempt.ts",
+        "src/agent/strategies/PipelineStrategy.ts（execute 参数与 phaseResults 投影）",
+        "src/agent/strategies/FanOutStrategy.ts:130（构造不含 bus/history 的 itemRuntime）",
+        "宿主：无"
+      ],
+      "dependencies": [
+        "../../runtime/AgentEventBus.js（type）",
+        "../../runtime/AgentRuntimeTypes.js（type）"
+      ],
+      "failureHandling": "纯类型；partial.startedToolCalls=null 的语义已有注释。",
+      "testCoverage": "通过 attempt/PipelineStrategy 的测试间接覆盖。",
+      "layerFit": "合适。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/utils/Redaction.ts",
+      "readCompletely": true,
+      "lines": 89,
+      "responsibility": "开发者文本与证据台账内容的同步脱敏入口：处理 JSON 字段、多层 JSON 编码载体、引号/裸赋值、未闭合引号赋值，以及 sk-/AIza/Bearer/Basic 等已知凭据形态；保留换行与非敏感字节。不负责 LLM 输入（模型看到的原始工具结果不经此处）。",
+      "interface": [
+        {
+          "name": "redactDeveloperText",
+          "kind": "function",
+          "contract": "(text: string) → string。同步执行，不抛错（JSON.parse 失败在内部吞掉，回落到文本规则）；编码嵌套超过 8 层时整段替换为 '[redacted-nested-value]'；保留行数，因此台账 range 不会漂移。它同时用于台账写入和 checkFreshness 的重算，所以算法变化会改变已存条目的重算哈希。"
+        }
+      ],
+      "consumers": [
+        "src/agent/runtime/processEvents.ts:90/145/175/359/369/379/397/456/462（developer process events：工具结果文本、nudge、prompt 分段）",
+        "src/agent/runtime/HookSystem.ts:267（hook 错误诊断）",
+        "src/agent/runtime/AgentRuntime.ts:934/1725/1881/1907（stderr nudge 输出）",
+        "src/agent/evidence/ProductionEvidenceLedgerAuthority.ts:85（EvidenceLedgerStore 的 redactor：append 落盘和 checkFreshness 重算）；台账内容又经 src/tools/runtime/handlers/evidence.ts:33（evidence.get）与 handlers/memory.ts:138 返回给模型",
+        "宿主：无直接引用"
+      ],
+      "dependencies": [
+        "无"
+      ],
+      "failureHandling": "catch (err: unknown) + void err，有意不记录日志（避免把原值写入日志）；深度超限时降级为可见标记。没有诊断事件，这是已记录的设计。",
+      "testCoverage": "test/Redaction.test.ts（JSON 编码、多层载体、换行、短值、Bearer/Basic、幂等），test/EvidenceLedgerStore.test.ts、test/EvidenceLedgerBoundary.test.ts、test/hook-system.test.ts、test/llm-input-layering.test.ts。缺口：没有源码文本误伤用例（===、==、=>、TS/Swift 类型注解），也没有 AWS_SECRET_ACCESS_KEY、SECRET_KEY、PRIVATE_KEY/PEM 块、URL 中 user:pass、数组值的覆盖。",
+      "layerFit": "放在 agent/utils 合适；它实际是证据台账的哈希规范的一部分，算法变更需要考虑台账兼容。",
+      "verdict": "needs-fix"
+    },
+    {
+      "path": "src/agent/utils/toolOutcomes.ts",
+      "readCompletely": true,
+      "lines": 226,
+      "responsibility": "工具回执归一的单一来源：把请求参数（含嵌套 params）、传输信封与业务载荷分层解析，判定 ok；在此基础上判定知识提交是否已入库、进化决策回执（Core outcome 优先，status 兼容回退）、按 Recipe 归并的进化决策表，以及 code.read 实际成功读取的路径。不负责工具执行和持久化。",
+      "interface": [
+        {
+          "name": "readToolObservation",
+          "kind": "function",
+          "contract": "(call: unknown) → {tool, action, params, result, ok}。任一层信封或载荷出现 ok=false、error 字段、或 status 属于 error/blocked/aborted/timeout/needs-confirmation 时 ok=false；沿 structuredContent/data 向下取业务载荷，用 seen 集合防环。从不抛错。"
+        },
+        {
+          "name": "isKnowledgeSubmit",
+          "kind": "function",
+          "contract": "tool==='knowledge' 且 action==='submit'。"
+        },
+        {
+          "name": "isPersistedSubmission / hasPersistedCandidate",
+          "kind": "function",
+          "contract": "ok 为真，且 status='created'、id 为非空字符串、lifecycle 为 pending 或 staging，才算候选已入库。"
+        },
+        {
+          "name": "evolutionOutcome",
+          "kind": "function",
+          "contract": "→ 'proposal'|'deprecated'|'verified'|null。Core outcome 字段优先（skipped/error 视为 null）；没有 outcome 时回退到 status 兼容映射。"
+        },
+        {
+          "name": "EvolutionDecision / collectEvolutionDecisions",
+          "kind": "type + function",
+          "contract": "(toolCalls, expectedIds=[]) → Map<recipeId, 'evolved'|'deprecated'|'skipped'>。只统计成功回执；已发生的变更不会被后到的 skipped 覆盖；两次变更以后者为准；expectedIds 非空时只统计清单内的 ID。"
+        },
+        {
+          "name": "collectSuccessfulEvolutionIds",
+          "kind": "function",
+          "contract": "决策表的键集合。"
+        },
+        {
+          "name": "successfulReadPaths",
+          "kind": "function",
+          "contract": "code.read 实际成功的路径：批量结果按成员 ok 判定；单文件优先取结果中的 path，没有时回退到请求参数。"
+        }
+      ],
+      "consumers": [
+        "src/agent/runtime/AgentRuntime.ts:1（toolSucceeded 判定、提交计数）",
+        "src/agent/runtime/forcedSummary.ts、runtime/toolPipeline/{submissionLedger,observations,duplicateCache}.ts（回执归一）",
+        "src/agent/context/{ExplorationTracker,ContextWindow,l4MemoryPackage}.ts、context/exploration/{PlanTracker,SignalDetector}.ts（探索进度、已读路径）",
+        "src/agent/memory/ActiveContext.ts（已读路径、观察）",
+        "src/agent/evidence/{EvidenceCollector,EvidenceCapture}.ts（证据采集）",
+        "src/agent/evaluation/gateEvaluators.ts:289/404/406（进化门、生产门计数）",
+        "src/agent/evaluation/analysisArtifact.ts:226",
+        "src/agent/runs/evolution/EvolutionAgentRun.ts:138-156（审计投影，公开）",
+        "src/agent/runs/scan/ScanRunProjection.ts:130",
+        "src/agent/prompts/producerRetry.ts:6",
+        "src/agent/policies/QualityGatePolicy.ts",
+        "宿主 ../Alembic/lib、bin：无直接引用"
+      ],
+      "dependencies": [
+        "无"
+      ],
+      "failureHandling": "纯函数，不抛错；非对象输入归一为 {}；载荷下钻用 seen 集合防环。",
+      "testCoverage": "test/agent-surface-floor.test.ts（进化决策：成功、失败、skipped、旧工具名、累计去重、替代谱系）；test/tool-runtime-contract.test.ts、test/runtime-terminal-safety.test.ts、test/generate-evolution-handoff.test.ts。缺口：没有覆盖“manage evolve 的 status=evolution_skipped 但缺少 outcome”这一回退分支。",
+      "layerFit": "合适；被 runtime、context、evaluation、runs 多层共享，放在 agent/utils 正确。",
+      "verdict": "minor-issues"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U32-F1",
+      "file": "src/agent/utils/Redaction.ts",
+      "line": 16,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "裸赋值规则把源码里的 ===/== 比较和类型注解当作凭据赋值改写，被改写的内容会持久化到证据台账，并通过 evidence.get 返回给模型",
+      "evidence": "L16-19: `const BARE_ASSIGNMENT = new RegExp(String.raw`((?:${SECRET_KEY_SOURCE})([\"']?)\\s*[:=]\\s*)(?!\\\\+[\"'])([^\\s\"',;{}\\[\\]()]+)`, 'gi');` 值字符类 `[^\\s\"',;{}\\[\\]()]+` 能匹配 `==`、`=>`、类型名；L81-87 无条件替换。本地探针（node 直接加载当前源码）：`if (token === null) return;` → `if (token =[redacted] null) return;`；`const ok = secret == other;` → `const ok = secret =[redacted] other;`；`interface Creds {\\n  password: string;` → `password: [redacted];`；`func(password: String) -> Bool` → `func(password: [redacted]) -> Bool`；`case token: break;` → `case token: [redacted];`。生产链路：ProductionEvidenceLedgerAuthority.ts:85 把 redactDeveloperText 注入为 EvidenceLedgerStore 的 redactor；EvidenceLedgerStore.ts:160 在 append 时 `const capped = this.#redactAndCap(draft.content)` 落盘 code.read 切片；handlers/evidence.ts:33-54 的 evidence.get 把 entry.content 原样返回给模型；processEvents.ts:90 的 developer 工具事件也经过这条规则。",
+      "failureScenario": "扫描任何含鉴权代码的项目（如 `if (token === null)`、`password: string` 接口字段）时，code.read 证据被写入台账，内容变成 `token =[redacted] null`。模型之后用 evidence.get 取回证据时，看到的是赋值语句而不是比较，类型注解也被抹掉。基于该证据写出的知识/Recipe 片段要么引用了错误语义，要么带有 `[redacted]` 字样，在下游 fs 逐字校验时被拒绝。developer 事件里的工具结果也显示同样被篡改的代码。",
+      "suggestedFix": "收紧 BARE_ASSIGNMENT（以及 QUOTED/UNTERMINATED 的前缀）中的分隔符：用 `(?::(?!:)|=(?![=>]))` 代替 `[:=]`，排除 ==、===、=>、::；裸值以运算符字符 `[=<>!]` 开头时不替换。对冒号形式的裸值，跳过常见类型标识（string/number/boolean/String/Int/Bool/any/unknown 等，以及以 `?`/`|` 连接的类型）。在 test/Redaction.test.ts 中增加源码误伤回归用例，同时保留现有凭据用例。这不改变公开面（redactDeveloperText 不在 15 个子路径上）。宿主可见变化：developer 事件文本与台账内容的脱敏范围变窄。另外，checkFreshness 用同一 redactor 重算哈希，修复后，在途 job 中含此类模式的旧台账条目会被判为 stale（台账按 job/维度存放，影响限于升级时正在运行的 job），需要在提交说明中写明，或给台账条目记录 redactor 版本。"
+      ,"confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U32-F2",
+      "file": "src/agent/utils/Redaction.ts",
+      "line": 5,
+      "severity": "medium",
+      "category": "security",
+      "title": "敏感键与凭据形态覆盖有明显缺口：AWS_SECRET_ACCESS_KEY、SECRET_KEY、PRIVATE_KEY/PEM 块、secretKey/accessKey、URL 中的 user:pass、数组值都原样保留",
+      "evidence": "L5: `const SECRET_KEY_SOURCE = 'api[_-]?key|token|secret|password|authorization';` L6 用 `$` 锚定键尾，文本规则要求关键字后面紧跟 `[\"']?\\s*[:=]`。探针结果：`AWS_SECRET_ACCESS_KEY=wJalr...KEY` 原样输出；`SECRET_KEY = 'django-insecure-abc123xyz'` 原样输出；`PRIVATE_KEY=abcdef123456` 与 `{\"private_key\": \"-----BEGIN PRIVATE KEY-----abc\"}` 原样输出；`{\"secretKey\":\"abc\"}`、`{\"accessKey\":\"AKIA...\"}` 原样输出；`-----BEGIN RSA PRIVATE KEY-----...` 原样输出；`DATABASE_URL=postgres://user:hunter2@db/x` 原样输出；`{\"password\":[\"a\",\"b\"]}` 原样输出。",
+      "failureScenario": "Agent 扫描的用户项目中，.env、settings.py、config.json 里常见这些形态的凭据。code.read 证据经 EvidenceLedgerStore.append 写入台账 JSONL（磁盘持久化），developer 工具事件也会带出原文。文件头注释声称这里是台账与开发者文本的脱敏入口，但这些凭据会以明文落盘和展示。",
+      "suggestedFix": "扩展键规则：在 SECRET_KEY_SOURCE 中加入 `(?:secret|private|access)[_-]?key|client[_-]?secret|credentials?`；文本规则允许关键字前带标识符前缀（例如 `[A-Za-z0-9_]*` 后接关键字再接分隔符，使 AWS_SECRET_ACCESS_KEY、SECRET_KEY 能命中）；增加 PEM 块规则 `-----BEGIN [A-Z ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z ]*PRIVATE KEY-----`（保留换行数）和 URL userinfo 规则 `(\\w+://[^\\s:/@]+:)[^\\s@/]+@`；敏感键的数组或对象值整体替换。必须与 U32-F1 同时修改，否则扩大的键集合会放大源码误伤。这不改变公开面。宿主可见变化：脱敏范围变宽。台账哈希兼容问题与 F1 相同（在途 job 旧条目可能被判 stale）。"
+      ,"confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U32-F3",
+      "file": "src/agent/utils/toolOutcomes.ts",
+      "line": 81,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "旧进化工具名映射没有任何生产者；status 兼容回退会把 evolve 的 evolution_skipped 误判为 verified",
+      "evidence": "L81-85: `const LEGACY_EVOLUTION_TOOLS = { propose_evolution: 'evolve', confirm_deprecation: 'deprecate', skip_evolution: 'skip_evolution' };`。rg 显示这三个名字在 src/tools/runtime/registry.ts 中都不是注册的工具（skip_evolution 只作为 knowledge.manage 的 operation 出现），在 ../Alembic/lib、../AlembicCore/src 中也没有，只在 test/agent-surface-floor.test.ts:378/387 和 insightEvolver.ts:8 的注释里出现。L112-125 的 status 回退：`['evolution_verified', 'evolution_skipped', 'verified'].includes(String(result.status)) ? 'verified'`；而 handlers/knowledge/management.ts:483-484 在 Core outcome='skipped'（重复提案）时，evolve 操作输出的 status 正是 'evolution_skipped'。",
+      "failureScenario": "当前生产 handler 总会带 outcome 字段，因此不会触发。但只要有调用方（公开的 evolutionGateEvaluator / projectEvolutionAuditResult 接受外部 toolCalls）传入只带 status 的 knowledge.manage evolve 回执，status='evolution_skipped' 就会被映射为 'verified'，并在决策表中记为 'skipped'（Recipe 仍有效）。这和 L103 注释“不得让兼容 status 把 skipped 重新提升”的意图相反，进化门会对一个只是重复提案的 Recipe 记录“验证有效”。",
+      "suggestedFix": "依赖决定③（单宿主假设与旧兼容分支）和②（公开面收窄）。如果决定删除旧兼容：删除 LEGACY_EVOLUTION_TOOLS 及 status 回退，只认 Core outcome，同时更新 agent-surface-floor 的 legacy 用例和 insightEvolver.ts 注释。如果决定保留：把 status 回退限定在 LEGACY_EVOLUTION_TOOLS 命中的旧工具名上，knowledge.manage 回执缺少 outcome 时返回 null，并补一个回归用例。evolutionGateEvaluator/projectEvolutionAuditResult 对旧形状输入的结果会改变（属于公开面行为变化），宿主生产代码当前未使用。"
+      ,"confidence": "medium",
+      "scope": "public-api"
+    },
+    {
+      "id": "U32-F4",
+      "file": "src/agent/strategies/index.ts",
+      "line": 15,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "strategies barrel 的默认导出对象没有任何消费者，也不在任何包子路径上",
+      "evidence": "L11-15: `import { FanOutStrategy } ...; import { SingleStrategy } ...; import { Strategy } ...; export default { Strategy, SingleStrategy, FanOutStrategy };`。`rg \"import \\w+ from '.*strategies(/index)?\\.js'\" src test` 无结果；package.json exports 的 15 个子路径中没有 strategies；config/agent-public-api-signatures.json 中没有 default 绑定；src/agent/index.ts:46-50 只做命名再导出。",
+      "failureScenario": "不会产生运行时错误。重复的 import 与默认对象会让人误以为存在第二个策略注册表入口，维护时可能有人往里面加策略却不生效（PipelineStrategy 已经不在其中）。",
+      "suggestedFix": "删除 L11-15，只保留命名再导出。不影响公开面（不在 451 个绑定内），宿主不可见。"
+      ,"confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U32-F5",
+      "file": "src/agent/strategies/pipeline/contracts.ts",
+      "line": 8,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "PipelineRuntime.logger 可选字段没有读取者",
+      "evidence": "L8: `logger?: { info?: (...args: unknown[]) => void };`。`rg \"\\.logger\\b\" src/agent/strategies` 无结果；PipelineStrategy 一律使用 `_pipelineLogger()`；attempt.ts 只读取 bus/toolCallHistory/onToolCall/iterationCount。",
+      "failureScenario": "宿主或 FanOut 构造 PipelineRuntime 时如果提供 logger，会以为阶段日志会走它，实际被忽略，日志路由不符合预期。",
+      "suggestedFix": "删除 logger 字段（PipelineRuntime 不在公开导出中，属于内部类型）；或者确实让 PipelineStrategy 优先使用 runtime.logger。不改变公开面。"
+      ,"confidence": "high",
+      "scope": "local"
+    }
+  ],
+  "crossFileNotes": [
+    "Core ProposalGateway 在已有同类待处理提案、新证据又不更丰富时返回 outcome='skipped'。toolOutcomes.readEvolutionReceipt 把它判为 null，于是 evolutionGateEvaluator 把该 Recipe 留在 pendingIds 并返回 retry（test/agent-surface-floor.test.ts 的 'authoritative skipped outcome' 用例锁定了这一行为）。重复提案是确定性的，重试再次 evolve 只会再得到 skipped；模型只能改用 skip_evolution 得到 'verified' 才能过门，这等于给一个已有待处理更新提案的 Recipe 记录“仍有效”。这属于阶段策略设计层面的问题（关联决定④），建议在决策表中把“已有待处理提案”作为独立的已决状态，而不是让门反复重试。",
+    "Strategy.ts 的 StrategyRuntime/StrategyResult 与 pipeline/contracts.ts 的 PipelineRuntime/StageResult 是两套近似的 runtime 契约（后者多出 timedOut/aborted/partial 与可选观测能力）。FanOutStrategy.ts:130 需要手动把前者适配为后者。可以考虑让 StageResult 扩展 StrategyResult，或者合并为一套。",
+    "AgentRuntime.ts:1491-1508 先发出 TOOL_CALL_START，再执行 tool:execute:before hook，然后检查 abort 并直接 return，不写入回执。attempt.ts 按事件计数 started，因此在这个窗口内超时或取消的阶段会被保守地判为 requiresReadback=true，并失去快速重试资格，尽管工具从未执行。这是 runtime 事件顺序问题（AgentRuntime 单元）。",
+    "AgentRuntime.ts:1520-1545 在工具后处理失败时把已确认的回执写入 toolCallHistory 后抛错，但不调用 onToolCall。attempt 只通过钩子收集，FanOutStrategy 的 itemRuntime 又不暴露 history；AgentRuntime.#executeRun 在 status=error 时直接抛错而不返回快照。结果是一个已持久化的提交回执在 Pipeline、FanOut 和宿主三个层面都看不到。建议在 AgentRuntime/FanOut 单元统一处理（例如错误对象携带已确认回执）。",
+    "EvolutionAgentRun.projectEvolutionAuditResult 按工具调用逐条计数 proposed/deprecated/skipped（不去重），而 evolutionGateEvaluator 通过 collectEvolutionDecisions 按 Recipe 去重并处理优先级。同一批回执在审计投影和门产物中的三类计数可能不一致。",
+    "Redaction 同时用于台账写入和 checkFreshness 重算（EvidenceLedgerStore.#redactAndCap），因此它事实上是台账哈希规范的一部分。任何脱敏规则变更（包括 U32-F1/F2 的修复）都会让在途台账条目的重算哈希漂移，建议给条目记录 redactor 版本，或在 freshness 比对时识别版本差异。",
+    "src/agent/prompts/insightEvolver.ts:8 的模块注释仍写着 'propose_evolution / confirm_deprecation / skip_evolution' 三个旧工具名，实际使用的是 knowledge.manage 的 operation（evolve/deprecate/skip_evolution），属于文档漂移（prompts 单元）。"
+  ]
+}

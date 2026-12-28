@@ -1,0 +1,11 @@
+# Dimension / RecipeAuthoringSpec 补审
+
+10个指定生产文件已全文实际阅读，合计5502行，未修改源码，未增加修复范围。逐项证据见knowledge-domain-supplement-review.json，readRanges均为1..EOF。
+
+维度真源是DimensionRegistry的26项（13通用、7语言、5框架、1跨维综合）。维度ID代表分析视角，knowledgeType代表知识形态，category代表业务/组件类别；旧category/topicHint分类只供兼容。确认Plan已有维度ID时，resolvePlanDimensionDefinitions只做解析，不按检测信号二次缩减。DimensionCopy只改展示/guide语言侧重；DimensionSop描述分析动作和跨维边界；tierHint用于顺序。cross-dimension-synthesis是weight0、tier9的显式综合维度，需引用至少两个维度来源并做连接性阅读。
+
+Recipe authoring的同源链为FieldSpec（字段等级/说明）+gateRules（三阶段常量/纯校验）+contentContract（项目特写/价值标准）+DEPTH_DIMENSIONS（深度分类）+examples→guidanceGenerator。renderGuidance和validateAgainst共享动词允许表、source-ref格式、证据floor、graph触发词等，stage/profile过滤对应；opportunistic只跳过多文件floor和session-scope，保留内容与基础接地要求。深度契约独立于硬gate：depthReview基于已解析source path、标题/结构化字段或自由叙述同段信号，输出coverage/hints供评分和retry，不代表语义证明或新增拒绝门。
+
+同源的边界须说明：validateAgainst本身没有包办全部FieldSpec必填、数据库去重等，UnifiedValidator/宿主仍需接其责任；无sourceRefResolver/projectRoot或sessionScope时，相应I/O检查不运行。examples的gate-clean是纯resolver-free语境，不意味着示例中的虚构项目来源已经实读验证。SOP的静态SHARED/PRE_SUBMIT文案并非全部由gateRules生成，且仍有数量/置信度指导，不能把这些文案等同实际gate。普通buildSubmissionSpec的minCandidates3与strict生产的evidence-bounded-no-floor属于不同契约，应按路径解释。
+
+仅补充架构与行为边界，无新增已确认产品缺陷或实施请求。

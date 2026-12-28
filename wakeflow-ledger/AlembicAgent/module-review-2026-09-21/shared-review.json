@@ -1,0 +1,368 @@
+{
+  "baselineCommit": "447b625752db599d136d952772bffc68ea6dbdf1",
+  "branch": "main",
+  "status": "frozen-awaiting-root-aggregate-review",
+  "files": [
+    {
+      "path": "src/shared/operation.ts",
+      "reviewed": true,
+      "role": "One operation lifecycle, cancellation and four-state result shell",
+      "consumers": [
+        "src/ai/transport/LLMTransport.ts:301",
+        "src/agent/memory/MemoryReadPolicy.ts:61",
+        "src/agent/strategies/pipeline/attempt.ts:105",
+        "src/agent/strategies/PipelineStrategy.ts:728",
+        "src/tools/runtime/handlers/submitEvidenceExpansion.ts:390",
+        "src/tools/runtime/handlers/knowledge/management.ts",
+        "src/tools/runtime/handlers/knowledge/submissionResult.ts:37"
+      ],
+      "tests": [
+        "test/shared-ai-utils.test.ts (new direct lifecycle cases)",
+        "test/native-provider-sdk.test.ts:200",
+        "test/agent-lifecycle.test.ts:323 (root-owned)",
+        "test/memory-context.test.ts:148"
+      ],
+      "risks": [
+        "Resolved: finite timeout above Node signed-32-bit timer limit expired immediately.",
+        "Resolved under explicit root request: parent AbortSignal.reason was discarded before the operation received cancellation."
+      ],
+      "keepReason": "Callers own policy/default deadlines and interpretation; this primitive owns first-terminal-state and cleanup only. Do not merge provider queues/circuit state or memory fallback policy into it.",
+      "recommendationPriority": "P2 fixed",
+      "disposition": "fixed"
+    },
+    {
+      "path": "src/shared/concurrency.ts",
+      "reviewed": true,
+      "role": "Small FIFO task concurrency limiter",
+      "consumers": [
+        "src/agent/coordination/AgentRunCoordinator.ts:83",
+        "src/agent/strategies/FanOutStrategy.ts:69"
+      ],
+      "tests": [
+        "test/shared-ai-utils.test.ts (new numeric boundary cases)",
+        "test/module-mining-agent-run.test.ts",
+        "test/pipeline-outcome-abandoned.test.ts:281"
+      ],
+      "risks": [
+        "Resolved: concurrency=1.5 admitted 2 tasks. Built-in profile params are floored by AgentProfileCompiler, but custom definitions and FanOut tier configuration were passed through."
+      ],
+      "keepReason": "This utility only limits tasks; queue cancellation and half-open HTTP ownership belong to the separate ReliabilityController. Existing positive integer behavior/defaults stay unchanged.",
+      "recommendationPriority": "P2 fixed",
+      "disposition": "fixed"
+    },
+    {
+      "path": "src/shared/serialization.ts",
+      "reviewed": true,
+      "role": "Stable local cache/comparison keys, not Core authority hashing",
+      "consumers": [
+        "src/agent/memory/SessionStore.ts:616",
+        "src/agent/runtime/toolPipeline/duplicateCache.ts:135",
+        "src/agent/runtime/toolPipeline/accessGates.ts:29",
+        "src/agent/strategies/pipeline/attempt.ts:46"
+      ],
+      "tests": [
+        "test/memory-context.test.ts:618",
+        "test/runtime-efficiency.test.ts",
+        "test/agent-lifecycle.test.ts (attempt deduplication)"
+      ],
+      "risks": [
+        "Unconfirmed non-JSON domain issue: stableStringify(undefined) returns undefined despite string annotation; [undefined] and [] both yield []. Valid JSON tool request collision was not demonstrated.",
+        "Map/Set support should not be treated as an arbitrary JavaScript canonical hash or substituted for Core receipt canonicalization."
+      ],
+      "keepReason": "Current call sites use local keys and accepted request projections; changing serialization would alter cache identity and retry comparisons. No proved valid-input defect justifies such a change in this round.",
+      "recommendationPriority": "P3 record only, require reachable-input proof before changes",
+      "disposition": "retained-with-reason"
+    },
+    {
+      "path": "src/shared/projectPath.ts",
+      "reviewed": true,
+      "role": "Agent file-port lexical and real-path project-root containment",
+      "consumers": [
+        "src/tools/runtime/handlers/code.ts:983",
+        "src/tools/runtime/handlers/terminal.ts:252",
+        "src/tools/runtime/handlers/recipeAuthoringGate.ts:98",
+        "src/tools/runtime/handlers/knowledge/sources.ts:41",
+        "src/tools/runtime/handlers/submitEvidenceExpansion.ts:92",
+        "src/agent/evaluation/MiningJudge.ts:99",
+        "src/agent/evaluation/analysisArtifact.ts:330"
+      ],
+      "tests": [
+        "test/tool-v2-contract.test.ts:728",
+        "test/tool-v2-contract.test.ts:767",
+        "test/tool-v2-contract.test.ts:781",
+        "test/tool-v2-contract.test.ts:801",
+        "test/runtime-terminal-safety.test.ts:46",
+        "test/mining-eval-harness.test.ts:217",
+        "test/recipe-authoring-inprocess-flatten.test.ts:553"
+      ],
+      "risks": [
+        "No confirmed defect found in the reviewed path contract. This resolves and validates a path; atomic filesystem race protection remains the IO/host boundary, not a guarantee supplied by this helper."
+      ],
+      "keepReason": "Shared helper prevents divergence between code tools, evidence readers and terminal cwd checks; missing-file ancestor handling and dangling-link rejection are meaningful behavior.",
+      "recommendationPriority": "retain",
+      "disposition": "retained-with-reason"
+    },
+    {
+      "path": "src/shared/packageAssets.ts",
+      "reviewed": true,
+      "role": "Locate the installed Agent package root for optional local assets",
+      "consumers": [
+        "src/tools/runtime/toolsets/Conversation.ts:44"
+      ],
+      "tests": [
+        "test/llm-input-layering.test.ts:424 (real Conversation import/construction; no dedicated package-layout fixture)"
+      ],
+      "risks": [
+        "No confirmed runtime defect. Module import deliberately requires an ancestor package named @alembic/agent; bundled/non-Node layouts are outside current Node>=22 package contract."
+      ],
+      "keepReason": "Package installation lookup is separate from user-project containment. The consumer already treats absent SOUL.md as optional; changing to cwd would conflate package and project authority.",
+      "recommendationPriority": "retain",
+      "disposition": "retained-with-reason"
+    },
+    {
+      "path": "src/shared/tokenUtils.ts",
+      "reviewed": true,
+      "role": "Token estimates and Unicode-safe truncation including footer budget",
+      "consumers": [
+        "src/agent/runtime/LLMInputMeasurement.ts:50",
+        "src/agent/context/ContextWindow.ts:787",
+        "src/agent/context/ConversationStore.ts:344",
+        "src/agent/memory/MemoryPrompt.ts:71",
+        "src/agent/memory/MemoryCoordinator.ts:308",
+        "src/agent/memory/MemoryRetriever.ts:278",
+        "src/agent/memory/SessionStore.ts:550"
+      ],
+      "tests": [
+        "test/memory-context.test.ts:428",
+        "test/memory-context.test.ts:581",
+        "test/memory-context.test.ts:1024",
+        "test/ContextWindow.test.ts:74",
+        "test/llm-input-layering.test.ts"
+      ],
+      "risks": [
+        "No confirmed bug in the reviewed contract. The weighted estimate, fast /3.5 estimate, and existing tool/ActiveContext /4 estimates are intentionally different approximations, not byte-equivalent duplicates."
+      ],
+      "keepReason": "Consolidating estimators blindly would alter budgets and compaction decisions. Truncation already accounts for its suffix and does not split Unicode code points.",
+      "recommendationPriority": "retain; any estimate-policy unification needs separate compatibility evidence",
+      "disposition": "retained-with-reason"
+    },
+    {
+      "path": "src/shared/structuredOutput.ts",
+      "reviewed": true,
+      "role": "Schema-free JSON extraction and truncated-array recovery shared by AI and style repair",
+      "consumers": [
+        "src/ai/shared/structuredOutput.ts (compatibility re-export)",
+        "src/ai/AiProvider.ts:563",
+        "src/ai/gateway/LLMGateway.ts:228",
+        "src/tools/runtime/handlers/submitEvidenceExpansion.ts:335"
+      ],
+      "tests": [
+        "test/shared-ai-utils.test.ts",
+        "test/structured-output-validation.test.ts"
+      ],
+      "risks": [
+        "Resolved: recovery log callback throwing changed valid recovered JSON into null.",
+        "Resolved: async rejected log callback escaped as unhandled rejection."
+      ],
+      "keepReason": "Preserves the existing AI import entry and avoids tools depending on AI internals. Strict schema validation remains a different operation; this tolerant parser must not replace it. Root-owned shared observeSafely now provides observation isolation without a reverse dependency.",
+      "recommendationPriority": "P2 fixed",
+      "disposition": "fixed"
+    }
+  ],
+  "findings": [
+    {
+      "id": "SHARED-01",
+      "severity": "P2",
+      "path": "src/shared/operation.ts",
+      "originalLine": 46,
+      "issue": "Node timer overflow makes a valid positive long timeout expire immediately",
+      "repro": {
+        "timeoutMs": 2147483648,
+        "observedBefore": "TimeoutOverflowWarning; timeout after about 5ms; inner signal aborted"
+      },
+      "fix": "Schedule bounded timer segments from one remaining deadline; preserve terminal-state-before-cancel order. Parent cancellation reason is forwarded by identity.",
+      "status": "fixed"
+    },
+    {
+      "id": "SHARED-02",
+      "severity": "P2",
+      "path": "src/shared/concurrency.ts",
+      "originalLine": 4,
+      "issue": "Fractional concurrency silently admits ceil(concurrency) simultaneous tasks",
+      "repro": {
+        "configured": 1.5,
+        "observedPeak": 2
+      },
+      "fix": "Require finite positive integer via Number.isInteger and >=1; no normal default changes.",
+      "status": "fixed"
+    },
+    {
+      "id": "SHARED-03",
+      "severity": "P2",
+      "path": "src/shared/structuredOutput.ts",
+      "originalLines": [
+        53,
+        192
+      ],
+      "issue": "Observer failure changes recovered value or leaks an async rejection",
+      "repro": {
+        "inputs": [
+          "{\"a\":1,}",
+          "[{\"a\":1},{\"unfinished\":"
+        ],
+        "syncObserverFailureBefore": "null instead of recovered object/array",
+        "asyncObserverFailureBefore": "unhandledRejection"
+      },
+      "fix": "Root-owned #shared/observers.js observeSafely; failure callback is a non-recursive no-op.",
+      "status": "fixed"
+    }
+  ],
+  "unconfirmed": [
+    {
+      "path": "src/shared/serialization.ts",
+      "priority": "P3",
+      "repro": "stableStringify([undefined]) === stableStringify([]); typeof stableStringify(undefined) === undefined",
+      "reachability": "No valid JSON production request collision proved; recorded only, no code change."
+    }
+  ],
+  "verification": [
+    {
+      "kind": "baseline",
+      "ref": "shared-baseline.log",
+      "digest": "sha256:3bd9f2e655c71a7d9c6d6e20f8de2e94b3d19381ec5dcf6dc0a08d244fe89e48",
+      "exitCode": 0,
+      "result": "22 tests passed"
+    },
+    {
+      "kind": "red",
+      "ref": "shared-red.log",
+      "digest": "sha256:aaa3ad2eb00b1656612d82860b348aa275a8798862df0f0aa209aeef38e78f45",
+      "exitCode": 1,
+      "result": "7 expected failures, 29 passed"
+    },
+    {
+      "kind": "operation-green",
+      "ref": "shared-operation-green.log",
+      "digest": "sha256:7cc8ada1bac0952b4f6d5f23906fa091cb2c6f9d747cae54d95dcd58b130497d",
+      "exitCode": 0,
+      "result": "4 operation tests passed; others filtered by -t"
+    },
+    {
+      "kind": "concurrency-green",
+      "ref": "shared-concurrency-green.log",
+      "digest": "sha256:a8ba0196cb66562197843d89352a8dbc9f6d0026c96ecef545596bc5990c3c0f",
+      "exitCode": 0,
+      "result": "6 numeric boundary cases passed; others filtered by -t"
+    },
+    {
+      "kind": "full-owned-green",
+      "ref": "shared-green.log",
+      "digest": "sha256:88ce0751a220eed944804c764a7a2e8524e2a8e66741b2a210fbcc77ddeaf668",
+      "exitCode": 0,
+      "result": "36 tests passed"
+    },
+    {
+      "kind": "consumers-green",
+      "ref": "shared-consumers-green.log",
+      "digest": "sha256:5d7513576a79b39fd07464d249fe9ad6c644d4330946004c06ec95f144a32e87",
+      "exitCode": 0,
+      "result": "5 files, 192 tests passed"
+    },
+    {
+      "kind": "typecheck",
+      "ref": "shared-types.log",
+      "digest": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "exitCode": 0,
+      "result": "noEmit passed"
+    },
+    {
+      "kind": "lint-intermediate",
+      "ref": "shared-lint.log",
+      "digest": "sha256:cc50d6ee732d990ab822decb4aa1de400c93405d6ce66297a4961691edcaa7f5",
+      "exitCode": 1,
+      "result": "test formatting only; corrected"
+    },
+    {
+      "kind": "lint-final",
+      "ref": "shared-lint-green.log",
+      "digest": "sha256:8c45c1b096ce839700ee638cf3edf53e5eca0a671920e71f642764eca538d6d4",
+      "exitCode": 0,
+      "result": "4 owned files passed"
+    },
+    {
+      "kind": "layer",
+      "ref": "shared-layer.log",
+      "digest": "sha256:3e237c2b0208a9f8de54ae7e0c0a3c0c3aef344432edd1897e902c0c895038ef",
+      "exitCode": 0,
+      "result": "passed"
+    },
+    {
+      "kind": "core-import",
+      "ref": "shared-core-boundary.log",
+      "digest": "sha256:a8695ea17dd4c8d9dd8fe7d302aeffe6a9170d4b9d7716256f915e389cbc5b1e",
+      "exitCode": 0,
+      "result": "passed; Core read-only"
+    },
+    {
+      "kind": "real-node-probes",
+      "ref": "shared-native-probes.log",
+      "digest": "sha256:a007658d5da3427758d9f5062254b07c0a2b9f3a23ac6bd375380632455a2994",
+      "exitCode": 0,
+      "result": "long timeout remained pending until parent cancellation; native Promise observer rejection consumed"
+    }
+  ],
+  "commands": {
+    "baselineAndOwned": "node node_modules/vitest/vitest.mjs run test/shared-ai-utils.test.ts --maxWorkers=1",
+    "consumers": "node node_modules/vitest/vitest.mjs run test/shared-ai-utils.test.ts test/memory-context.test.ts test/native-provider-sdk.test.ts test/module-mining-agent-run.test.ts test/structured-output-validation.test.ts --maxWorkers=2",
+    "typecheck": "node node_modules/typescript/bin/tsc -p tsconfig.json --noEmit",
+    "lint": "node node_modules/@biomejs/biome/bin/biome check src/shared/operation.ts src/shared/concurrency.ts src/shared/structuredOutput.ts test/shared-ai-utils.test.ts",
+    "layer": "node scripts/lint-layer-contract.mjs",
+    "coreImport": "node ../AlembicCore/scripts/lint-consumer-core-imports.mjs . --config config/core-import-boundary.json",
+    "diffCheck": "git diff --check",
+    "node": "Node22 through local tmp/npm-cache/_npx/52027bd8fc0022aa/node_modules/.bin; no build or model invocation"
+  },
+  "snapshots": [
+    {
+      "path": "src/shared/operation.ts",
+      "digest": "sha256:f471476dcade4e9e5bff091bf91cc4bbaedbef0e69eb01be6ae40ce215c2ff34"
+    },
+    {
+      "path": "src/shared/concurrency.ts",
+      "digest": "sha256:40bc77772fc4e37744b2dacf54493a366a76f74b585e6abf6dfe3f45e6e7b713"
+    },
+    {
+      "path": "src/shared/serialization.ts",
+      "digest": "sha256:17847d9586666a7aa36638874c3b6b924cb571b8ec7287bf370db4cf6a5ae2cf"
+    },
+    {
+      "path": "src/shared/projectPath.ts",
+      "digest": "sha256:53033022ebe42ee07c963a30847213d6a0c2ec03249946149438a6e9a11e2a11"
+    },
+    {
+      "path": "src/shared/packageAssets.ts",
+      "digest": "sha256:2c8db9de3205f851bdcc9adf6af38bff3da19a8e30711af59122ed766bd592a6"
+    },
+    {
+      "path": "src/shared/tokenUtils.ts",
+      "digest": "sha256:8393870a5c88a56b748d6b2ca0ba17ca3da0d2334a397d033a03ab4801a9fa74"
+    },
+    {
+      "path": "src/shared/structuredOutput.ts",
+      "digest": "sha256:5e285fdc0be401a6694c6f67148d0bc8007ad80141b12c43f2cd31b1286cc8b9"
+    },
+    {
+      "path": "test/shared-ai-utils.test.ts",
+      "digest": "sha256:12405c12dc1e9c7e27aae7ba0446569d0851c57d8814c3ffcc3b2ca00e2f5568"
+    }
+  ],
+  "selfReview": {
+    "scope": "Only three delegated source files and shared-ai-utils.test.ts changed. Root-owned shared observers helper is consumed but was not edited. All seven requested source files were read completely.",
+    "behavior": "Four-state operation API, late rejection consumption, cooperative-timeout precedence, positive integer defaults, parser strategies and public compatibility imports retained.",
+    "limitations": "No build/full check or adjacent source edits; root owns aggregate verification and commit. Unchanged files list existing coverage references rather than claiming new tests were run for them.",
+    "commit": "No commit by explicit root instruction"
+  },
+  "diff": {
+    "ref": "shared-change.diff",
+    "digest": "sha256:95920091e73e55fede7132740aeb0444103989ed1a90f43298b830252f0619ce"
+  }
+}

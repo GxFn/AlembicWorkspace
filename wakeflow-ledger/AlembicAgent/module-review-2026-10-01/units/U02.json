@@ -1,0 +1,330 @@
+{
+  "unitId": "U02",
+  "moduleSummary": "L2-ai 的 Provider 门面层：configuration.ts 是纯配置叶子（别名/发现/连接归一/门面默认值/UI 投影），AiFactory.ts 是按身份构造 Provider 的工厂与可选 fallback 选择，AiProvider.ts 是公开 Provider 基类（调用形状、懒建 per-provider LLMGateway、用量回调、旧文本/JSON 降级路径），AiProviderManager.ts 是宿主同步热切换生命周期（DI 同步、缓存失效、路由补偿、用量绑定）。分层方向正确（只依赖 ai 内部与 #shared、@alembic/core 子路径），Manager 状态机经上一轮审阅和测试较扎实。主要问题集中在：probe 没有自身期限而继承 5 分钟超时与重试（宿主 /ai/probe 可挂起二十分钟级）；凭据存在性判定在发现路径 trim、在请求路径不 trim；aiConfigInfo 没有可靠的“已配置”字段导致宿主 health 恒为 OK；基类 chatWithTools 默认降级与 gateway helper 对 prompt/messages 语义不一致；_gatewayEmbed 吞掉所有失败返回空数组；以及若干无消费者的公开遗留面（_detectLanguageProfile、summarize、supportsNativeToolCalling、fallback 链、Manager embedding 兼容面）。",
+  "files": [
+    {
+      "path": "src/ai/AiFactory.ts",
+      "readCompletely": true,
+      "lines": 191,
+      "responsibility": "按配置/环境把 provider 身份映射到具体 Provider 类并构造实例；提供自动发现、地区/权限受限时的可选 fallback 选择、已弃用的独立 embedding provider 工厂和同步 UI 配置投影包装。不拥有配置计算（委托 configuration.ts），不拥有请求协议、重试或熔断（在 Gateway/Transport）。",
+      "interface": [
+        {"name": "createProvider", "kind": "function", "contract": "输入 Record<string, unknown>（provider/model/apiKey/baseUrl 等宿主 JSON）；provider 经 configuredProvider 归一（缺省取 ALEMBIC_AI_PROVIDER，再缺省 google）；未知身份或 'auto' 抛 Error('Unknown AI provider')；字段类型错抛 code=LLM_INVALID_REQUEST；返回具体 Provider 实例，不发请求。"},
+        {"name": "autoDetectProvider", "kind": "function", "contract": "无输入；按 detectProvider 选择身份并构造；无任何 key 时返回 null；ALEMBIC_AI_PROVIDER 非法时抛错（不是返回 null）。"},
+        {"name": "getAvailableFallbacks", "kind": "function", "contract": "输入当前 provider 名（别名先归一）；返回已配置 key 的其他 ProviderId，按 PROVIDER_CONFIGS 顺序，排除 ollama。"},
+        {"name": "isGeoOrProviderError", "kind": "function", "contract": "输入任意错误值；取消/可重试/408 返回 false；403 返回 true；无状态码时按文本匹配地区/权限限制，rate-limit/429/quota 返回 false。纯函数不抛错。"},
+        {"name": "getProviderWithFallback", "kind": "async function", "contract": "自动发现主 provider 并 probe；仅当 probe 抛出被判为地区/权限受限的错误时构造第一个可构造的 fallback（不 probe fallback）并设置 _fallbackFrom；其他失败保留主 provider；无主 provider 返回 null。不接受取消信号。"},
+        {"name": "createEmbedProvider", "kind": "function (deprecated)", "contract": "ALEMBIC_EMBED_PROVIDER 未设置返回 null；否则构造 model=embedModel 的 provider；'auto' 或未知值抛错。"},
+        {"name": "getAiConfigInfo", "kind": "function", "contract": "同步返回 {provider(默认 'auto'), model, embedProvider, embedModel, hasKey, keys}；不返回凭据；hasKey 只看四家云 key，不含 ollama。"},
+        {"name": "AiProvider / ClaudeProvider / DeepSeekProvider / GoogleGeminiProvider / OllamaProvider / OpenAiProvider", "kind": "class re-export", "contract": "集中再导出，与 src/ai/index.ts 的直接导出是同一绑定。"},
+        {"name": "default", "kind": "object", "contract": "上述函数的对象聚合；index.ts 的 export * 不转发 default，仅深路径可达。"}
+      ],
+      "consumers": [
+        "src/ai/index.ts（export * 公开到 @alembic/agent/ai）",
+        "src/agent/runtime/AgentRuntimeResponsibility.ts:153/160/174（sourceRefs 字符串引用，非导入）",
+        "../Alembic/lib/injection/modules/AiModule.ts:40（autoDetectProvider 启动装配）",
+        "../Alembic/lib/http/routes/ai.ts:318（/probe 路由 createProvider + probe）",
+        "../Alembic/lib/http/routes/ai.ts:383、:958（配置切换/环境更新后 createProvider 再热切换）",
+        "../Alembic/bin/cli.ts:1697、:1788（status/health 命令 getAiConfigInfo）"
+      ],
+      "dependencies": [
+        "@alembic/core/logging",
+        "./configuration.js",
+        "./providers/*Provider.js",
+        "./registry/ModelDefs.js（类型）",
+        "./shared/errorClassify.js"
+      ],
+      "failureHandling": "构造期错误（未知 provider、字段类型错、并发配置非法）直接抛出给宿主；getProviderWithFallback 吞掉 probe 失败并按分类决定保留主 provider 或尝试 fallback，fallback 构造失败逐个 warn；probe 无取消、无独立期限（见 U02-F01）。",
+      "testCoverage": "test/AiFactory.test.ts：fallback 选择（403/429/503 经真实 SDK 错误路径）、非 Error 拒绝值、auto 发现排除、isGeoOrProviderError 分类表、getAvailableFallbacks、createProvider 正/反例。缺口：autoDetectProvider 对非法 ALEMBIC_AI_PROVIDER 的抛错语义、createEmbedProvider、getAiConfigInfo（含 ollama 与 'auto' 默认值）均无测试；probe 期限/重试预算无测试（测试里手动把 maxRetries 设为 0 规避）。",
+      "layerFit": "位于 src/ai 合适；仅依赖 ai 内部与 Core logging。fallback 链（getProviderWithFallback/getAvailableFallbacks/isGeoOrProviderError）与 LLMGateway.resolveWithFallback 职责重复且宿主未使用。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/ai/AiProvider.ts",
+      "readCompletely": true,
+      "lines": 573,
+      "responsibility": "公开 Provider 基类与扩展点：定义 chat/chatWithTools/chatWithStructuredOutput/embed/probe/summarize 调用形状与默认降级实现，懒建并共享 per-provider LLMGateway，把 Gateway 用量桥接到 _onTokenUsage，暴露 embedding 容量提示和 extractJSON 委托；同时承载一个与 Provider 无关的语言提示模板 _detectLanguageProfile。不拥有 HTTP 协议、重试/熔断/并发（在 Gateway/Transport），不拥有配置计算（在 configuration.ts）。",
+      "interface": [
+        {"name": "AiProvider", "kind": "class", "contract": "构造参数 AiProviderConfig（model/apiKey/baseUrl/timeout 默认 300000/maxRetries 默认 3/circuitThreshold 默认 5/maxConcurrency 经 resolveConcurrency 校验，非法抛 LLM_INVALID_REQUEST）。基类 chat 抛 not implemented；embed 先检查取消再抛 not implemented。"},
+        {"name": "AiProvider#chatWithTools", "kind": "method", "contract": "默认实现忽略 toolSchemas/toolChoice，把 messages 中 user/assistant 转为 history 再以 prompt 调 chat，返回 {text, functionCalls:null}，不返回 usage；子类（全部 5 个内置 provider）覆写为 _gatewayChatWithTools。"},
+        {"name": "AiProvider#chatWithStructuredOutput", "kind": "method", "contract": "默认实现：先编译 schema（失败返回 null 不发请求），chat 后有 schema 走完整 JSON 校验，无 schema 走 extractJSON；解析失败返回 null；取消抛 LLM 取消错误。"},
+        {"name": "AiProvider#probe", "kind": "method", "contract": "chat('ping', maxTokens 16) 后返回 !!text；任何请求错误原样抛出；无自身期限，继承 provider 的 timeout 与 maxRetries。"},
+        {"name": "AiProvider#summarize", "kind": "method", "contract": "结构化输出失败时返回占位对象 {title:'',description:''}。"},
+        {"name": "AiProvider#supportsEmbedding / getEmbeddingCapacityHint / supportsNativeToolCalling", "kind": "method/getter", "contract": "能力声明；容量提示为冻结对象 {provider,maxInFlightEmbeddings,source}；supportsNativeToolCalling 默认 false，内置 provider 覆写为 true。"},
+        {"name": "AiProvider#_getGateway/_gatewayChat/_gatewayChatWithTools/_gatewayChatWithStructuredOutput/_gatewayEmbed", "kind": "method（下划线约定内部，但随公开类导出）", "contract": "懒建 LLMGateway（并发首请求共享同一实例）；_gatewayChatWithTools 仅在 messages 为空时使用 prompt；_gatewayEmbed 任何非取消失败都 warn 后返回 []。"},
+        {"name": "AiProvider#_emitTokenUsage", "kind": "method", "contract": "零用量跳过；观察者同步异常/异步拒绝只告警不重发。"},
+        {"name": "AiProvider#extractJSON / _detectLanguageProfile / _log", "kind": "method", "contract": "extractJSON 委托 shared/structuredOutput；_detectLanguageProfile 按扩展名返回提示模板；_log 在 logger 缺失时静默丢弃。"},
+        {"name": "type * from ./contracts.js", "kind": "type re-export", "contract": "保留旧公共类型入口。"},
+        {"name": "createMissingApiKeyError / MissingApiKeyError", "kind": "function/type re-export", "contract": "来自 ./errors.js。"},
+        {"name": "default", "kind": "class", "contract": "AiProvider。"}
+      ],
+      "consumers": [
+        "src/ai/providers/{Claude,DeepSeek,GoogleGemini,Ollama,OpenAi}Provider.ts（extends 基类，委托 _gateway*）",
+        "src/ai/index.ts、src/ai/AiFactory.ts（再导出）",
+        "src/agent/runtime/AgentRuntime.ts:1213（chatWithTools 主循环调用）、AgentRuntimeTypes.ts:213（aiProvider 类型）",
+        "src/agent/runtime/forcedSummary.ts:210、src/agent/context/ContextWindow.ts:561（chatWithTools toolChoice none 摘要）",
+        "src/agent/evaluation/DurableSemanticReviewRuntime.ts:314（评审 chatWithTools）",
+        "src/agent/runtime/LLMInputAssembly.ts / llmInput.ts / LLMInputMeasurement.ts / processEvents.ts / src/agent/service/SystemRunContextFactory.ts（仅类型）",
+        "../Alembic/lib/injection/ServiceMap.ts:29、../Alembic/lib/service/semantic-review/StrictSemanticReviewRuntimeFactory.ts:2（类型）",
+        "../Alembic/lib/http/routes/ai.ts:320（probe）、../Alembic/lib/http/routes/candidates.ts:341/450/617 与 lib/recipe-pipeline/generate/runtime/GenerateRefine.ts:238（chatWithStructuredOutput）"
+      ],
+      "dependencies": [
+        "@alembic/core/shared（LanguageService，仅 _detectLanguageProfile 使用）",
+        "#shared/observers.js",
+        "./contracts.js、./errors.js",
+        "./gateway/LLMGateway.js（动态 import）",
+        "./shared/concurrency.js、./shared/schemaValidation.js、./shared/structuredOutput.js"
+      ],
+      "failureHandling": "请求错误由 Gateway 分类/重试后原样抛出；取消经 abortSignal 透传并在 embed/structured 入口先检查；用量观察失败隔离并告警；_gatewayEmbed 吞掉所有非取消失败返回 []（U02-F04）；summarize 失败返回占位对象（U02-F08）；probe 无独立期限（U02-F01）；基类 logger 为空时 _log 静默丢弃（U02-F11）。",
+      "testCoverage": "test/provider-facades.test.ts（重试上限、chat/embed/probe/summarize 取消透传、并发闸门共享、baseUrl、OpenAI Responses、DeepSeek V4 工具）、test/ai-provider.test.ts（Claude 不支持 embedding、缺 key 错误）、test/ai-configuration.test.ts（容量提示）、LLMGateway/transport 相关测试。缺口：基类 chatWithTools 默认降级（prompt 重复、tool 消息丢弃）无测试；_gatewayEmbed 失败/部分批次失败返回 [] 无测试；probe 期限/重试预算无测试；summarize 占位回退与 _detectLanguageProfile 无测试。",
+      "layerFit": "Provider 门面放在 src/ai 合适；_detectLanguageProfile 是提示词模板（属于 agent/prompts 一类职责），放在 Provider 基类属职责错位且无消费者；基类默认降级实现（chat/structured/tools）对内置 provider 已全部被覆写，仅作扩展点保留。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/ai/AiProviderManager.ts",
+      "readCompletely": true,
+      "lines": 324,
+      "responsibility": "宿主可注入的生成模型路由生命周期：同步热切换（prepare→wire→sync→invalidate→notify）、失败时补偿路由与 DI 引用、异步 hook 违规的挂起保护与 recoveryRequired 状态、切换监听、用量绑定委托 ProviderUsageTracker；保留旧的显式 embedding 兼容槽。不执行 LLM 调用，不重建被失效的缓存。",
+      "interface": [
+        {"name": "AiProviderManager", "kind": "class", "contract": "构造参数 ManagedAiProvider（name 非空、model 为字符串、supportsEmbedding 同步返回 boolean，否则抛 TypeError），并绑定用量 hook。"},
+        {"name": "provider / embedProvider / rawEmbedProvider / isMock / isReady / name / model / info", "kind": "getter", "contract": "只读快照；isReady=非 mock 且无未修复的宿主同步失败；info 每次重新校验当前 provider，可能抛 TypeError；rawEmbedProvider 与 embedProvider 相同。"},
+        {"name": "switchProvider", "kind": "method", "contract": "同步；切换进行中或有挂起异步 hook 时抛 code=AI_PROVIDER_SWITCH_IN_PROGRESS；任一阶段失败抛 code=AI_PROVIDER_SWITCH_FAILED，附 phase 与 recovery（not-needed/routing-restored/required），cause 可能是 AggregateError；成功返回 SwitchResult，监听器异常只诊断。"},
+        {"name": "setEmbedProvider", "kind": "method", "contract": "校验并绑定用量后替换 embedding 槽；不触发 DI 同步与监听器。"},
+        {"name": "setTokenRecorder", "kind": "method", "contract": "recorder 必须有 record()，否则抛 TypeError。"},
+        {"name": "onSwitch", "kind": "method", "contract": "注册监听，返回取消函数。"},
+        {"name": "_bindDependentClearer / _bindDiSync", "kind": "method（宿主 DI 专用）", "contract": "注入同步回调；返回 Promise 会被判为违约并进入 recoveryRequired。"},
+        {"name": "ManagedAiProvider / ProviderInfo / SwitchListener / SwitchResult / TokenRecorder / TokenUsagePayload", "kind": "type re-export", "contract": "来自 ./management/contracts.js。"}
+      ],
+      "consumers": [
+        "src/ai/index.ts（export * 公开）",
+        "../Alembic/lib/injection/modules/AiModule.ts:109-125（构造、_bindDiSync、_bindDependentClearer、setTokenRecorder）",
+        "../Alembic/lib/injection/ServiceContainer.ts:185-187（reloadAiProvider → switchProvider）",
+        "../Alembic/lib/injection/AiRuntimeStatus.ts:35-50（duck-typed 读取 isReady/isMock/name/model）",
+        "../Alembic/lib/injection/ServiceMap.ts:163（类型）"
+      ],
+      "dependencies": [
+        "@alembic/core/logging",
+        "#shared/observers.js",
+        "./management/contracts.js",
+        "./management/ProviderUsageTracker.js"
+      ],
+      "failureHandling": "阶段化补偿：路由与 DI 引用回滚，缓存失效与宿主副作用不可逆并在诊断中标注 cacheState；补偿失败或挂起异步 hook 置 recoveryRequired 并使 isReady=false，直到下一次成功切换；所有诊断经 #diagnose 输出且日志失败不影响结果。",
+      "testCoverage": "test/ai-provider-manager.test.ts：用量归属（宿主装饰、在途请求、embedding 用量、recorder 失败隔离）、路由生命周期（embedding 保留、异步 capability/DI hook、监听器隔离与快照、重入拒绝、补偿失败、prepare 失败保持旧状态）。覆盖较完整；缺口：setEmbedProvider 后 DI 未同步的语义没有断言。",
+      "layerFit": "放在 src/ai 合适；embedding 兼容槽（embedProvider/rawEmbedProvider/setEmbedProvider、_bindDiSync 的 embed 参数）宿主已改由独立 Core EmbeddingPort 管理，属于遗留公开面。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/ai/configuration.ts",
+      "readCompletely": true,
+      "lines": 300,
+      "responsibility": "AI 配置纯计算叶子：provider 别名归一、默认模型、key 环境变量名、连接（apiKey/baseUrl/embedModel/apiStyle/reasoningEffort）解析与 endpoint 根路径归一、门面默认值（timeout/maxRetries/并发/transportExtras）、自动发现、fallback 候选、embedding 选项和 UI 投影。不创建 Provider/Gateway/SDK，不发请求。非公开模块（未进 index.ts）。",
+      "interface": [
+        {"name": "canonicalProvider", "kind": "function", "contract": "trim+小写后按别名表或 PROVIDER_CONFIGS 映射；未知返回 undefined。"},
+        {"name": "defaultModel / providerKeyEnv", "kind": "function", "contract": "按 registry 取默认模型 id（去掉 provider 前缀）/ key 环境变量名（ollama 返回占位名）；未知 provider 抛 Error。"},
+        {"name": "normalizeOllamaBaseUrl", "kind": "function", "contract": "裸根补 /v1，显式路径保留；非法 URL 告警后原样返回。"},
+        {"name": "resolveConnection", "kind": "function", "contract": "已知字段非字符串抛 LLM_INVALID_REQUEST；apiKey：显式值（含空串）优先，否则取环境变量原值（不 trim），ollama 兜底 'ollama'；非法 apiStyle/reasoningEffort 告警后回落默认。"},
+        {"name": "resolveProviderSettings", "kind": "function", "contract": "在连接基础上加 model、timeout(300000)、maxRetries（claude 0，其他 3）、并发与 transportExtras；timeout/maxRetries 不做类型校验。"},
+        {"name": "configuredProvider", "kind": "function", "contract": "value||ALEMBIC_AI_PROVIDER||'google' 归一；未知（含 'auto'）抛 Error，无 code。"},
+        {"name": "detectProvider", "kind": "function", "contract": "显式非 auto 身份有 key（trim 后非空）或无需 key 时返回；缺 key 时按 AUTO_DETECT_ORDER 回落并显式默认模型；都没有返回 null；非法身份抛错。"},
+        {"name": "availableFallbacks / embedProviderOptions / aiConfigInfo", "kind": "function", "contract": "fallback 候选（trim 判定 key，排除 ollama）；embedding 选项（未设返回 null，'auto' 抛错）；UI 投影（provider 默认 'auto'，hasKey 只看四家云 key）。"},
+        {"name": "ConfigEnvironment / ConnectionConfig / ResolvedConnection", "kind": "type", "contract": "配置输入输出形状。"}
+      ],
+      "consumers": [
+        "src/ai/AiFactory.ts:11-18（工厂/发现/fallback/UI 投影）",
+        "src/ai/gateway/LLMGateway.ts:18（configuredProvider、resolveConnection 固定连接）",
+        "src/ai/transport/LLMTransport.ts:18（providerKeyEnv、resolveConnection）",
+        "src/ai/providers/*Provider.ts（resolveProviderSettings）",
+        "宿主无直接导入（经 AiFactory 间接：../Alembic/bin/cli.ts:1697/1788、../Alembic/lib/injection/modules/AiModule.ts:40）"
+      ],
+      "dependencies": [
+        "@alembic/core/logging",
+        "./contracts.js（类型）",
+        "./registry/ModelDefs.js（类型）、./registry/ProviderConfig.js",
+        "./shared/concurrency.js"
+      ],
+      "failureHandling": "字段类型错与非法并发抛 LLM_INVALID_REQUEST 并只记录字段名；未知 provider 抛无 code 的 Error 且不记录日志（U02-F07）；非法 URL/apiStyle/reasoningEffort 告警后降级；凭据存在性 trim 不一致（U02-F03）。",
+      "testCoverage": "test/ai-configuration.test.ts：DeepSeek/非 DeepSeek transportExtras、门面默认值、别名与未知身份、并发校验与冻结、Google 模型作用域、fallback 别名排除、embedding 模型回执、懒加载前固定连接、显式 endpoint 优先、Ollama 根路径。缺口：aiConfigInfo 完全无测试；空白/尾随空白 key 的发现与请求一致性无测试；'auto' 传给 configuredProvider/embedProviderOptions 无测试。",
+      "layerFit": "作为 ai 层内部叶子合适，未进入公开面，依赖方向正确。",
+      "verdict": "minor-issues"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U02-F01",
+      "file": "src/ai/AiProvider.ts",
+      "line": 139,
+      "severity": "medium",
+      "category": "cancellation-timeout",
+      "title": "probe 没有独立期限与重试预算，宿主连通性探测可挂起二十分钟级",
+      "evidence": "AiProvider.ts:139-142 `async probe(opts: LlmCallOptions = {}) { const result = await this.chat('ping', { maxTokens: 16, temperature: 0, ...opts }); return !!result; }`；构造默认 `this.timeout = config.timeout || 300_000`（:65），resolveProviderSettings 给非 Claude `maxRetries: 3`（configuration.ts:200）；LLMTransport.ts:382-385 超时抛 code='ETIMEDOUT'，errorClassify 把 ETIMEDOUT 判为可重试网络错误。宿主 ../Alembic/lib/http/routes/ai.ts:318-320 `const provider = createProvider(opts); ... await provider.probe();` 不传 signal；AiFactory.ts:114-115 `await primary.probe()` 同样不传。test/AiFactory.test.ts:75 需要手动 `this.maxRetries = 0` 才能让探针只请求一次。",
+      "failureScenario": "用户在 Dashboard 把 OpenAI/DeepSeek/Gemini 的 baseUrl 配到一个丢包（黑洞、防火墙 DROP）的代理地址后点击“测试连接”：/api/v1/ai/probe 中每次尝试等满 300s 超时，再按可重试网络错误重试 3 次，HTTP 请求约 20 分钟才返回 status=error，期间前端无响应且占用一个并发闸门槽位；同时探针 token 用量以 usageSource='chat' 计入，而不是 Gateway 已有的 'probe'。",
+      "suggestedFix": "在 AiProvider.probe 内部使用有界期限与零重试：例如合成 `AbortSignal.any([opts.abortSignal, AbortSignal.timeout(PROBE_TIMEOUT_MS)].filter(Boolean))`，并改走 Gateway 的 chat/probe 通道显式 `usageSource: 'probe'`、对本次调用禁用重试（需要 Gateway 支持按请求覆盖 maxRetries，或直接调用 transport 一次）；超时时抛带 code 的错误并记录 `[provider] probe_deadline_exceeded`。签名不变，不改变公开面；宿主可见行为变化为探测失败更快返回、探针用量来源变为 probe。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U02-F02",
+      "file": "src/ai/configuration.ts",
+      "line": 284,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "aiConfigInfo 没有可靠的“已配置”字段，宿主 health/status 恒报 AI 已配置",
+      "evidence": "configuration.ts:285-298 `const hasKey = (id) => !!env[providerConfig(id).keyEnvVar]?.trim(); const keys = { google, openai, claude, deepseek }; return { provider: env.ALEMBIC_AI_PROVIDER || 'auto', ... hasKey: Object.values(keys).some(Boolean), keys };`——provider 永远非空（默认 'auto'），hasKey 不含 Ollama。宿主 ../Alembic/bin/cli.ts:1791 `const aiOk = !!(aiInfo.provider && aiInfo.provider !== 'none');`，:1699 同样以 `!== 'none'` 判断。",
+      "failureScenario": "未设置任何 key 的机器上运行 `alembic health`：aiInfo.provider='auto'，aiOk=true，健康报告与 --json 的 ai 字段显示 ✅；`alembic status` 打印 “AI Provider: auto” 而“未配置”分支不可达。反过来如果宿主改用 hasKey，只配置 ALEMBIC_AI_PROVIDER=ollama 的用户会被误报为未配置——当前投影里没有任何字段与 detectProvider 的真实选择一致。",
+      "suggestedFix": "Agent 侧在投影中增加与发现逻辑同源的字段，例如 `configured: boolean`（等价于 detectProvider(env) 不为 null，且对非法 ALEMBIC_AI_PROVIDER 返回 false 而不抛错，需要一个不打日志的纯判定变体）以及 `keys.ollama`/`selectedProvider`；宿主 bin/cli.ts 改为读取该字段。新增字段属于公开返回形状扩展（非破坏），宿主改动属于 ../Alembic，需另行授权；是否扩展公开面依赖待决事项②（公开面收窄）。",
+      "confidence": "high",
+      "scope": "cross-repo"
+    },
+    {
+      "id": "U02-F03",
+      "file": "src/ai/configuration.ts",
+      "line": 165,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "凭据存在性在发现路径 trim、在请求路径不 trim，带空白的 key 被误判和误分类",
+      "evidence": "发现/候选/投影都 trim：:234 `env[descriptor.keyEnvVar]?.trim()`、:244 `env[keyEnv]?.trim()`、:263、:285；但 resolveConnection :165-168 `apiKey: configString(config.apiKey, 'apiKey') ?? (defaults.keyEnvVar ? env[defaults.keyEnvVar] : undefined) ?? ...` 直接使用原值；LLMTransport.ts:423 只判断 `if (!this.apiKey)`。宿主 ../Alembic/lib/http/routes/ai.ts 写入 updates 后 `process.env[k] = String(v)`（:948-953 附近），全程不 trim。",
+      "failureScenario": "①用户在 Dashboard 粘贴 key 带尾随换行 `sk-xxx\\n`：detectProvider 认为已配置并选中该 provider，请求时把含换行的值放进 Authorization 头，fetch 抛 invalid header 一类错误，被归为网络错误重试后以 LLM_NETWORK_ERROR 失败，而不是凭据问题；②key 被保存为纯空白：自动发现认为缺 key 并回落到其他 provider，但 POST /api/v1/ai/config 显式 createProvider({provider:'openai'}) 得到 apiKey='   '，绕过 API_KEY_MISSING 的宿主中立指引，变成上游 401。",
+      "suggestedFix": "在 resolveConnection 中对环境变量来源的 key 统一 trim，空白结果视为缺失（undefined→落到 ollama/'' 默认），显式 config.apiKey 也 trim 后保留“空串=显式禁用”语义；对发生 trim 的情况记录不含值的诊断 `[ai-config] api_key_whitespace_trimmed provider=...`。不改变公开签名；宿主可见行为是带空白的 key 能正常请求、纯空白 key 统一报 API_KEY_MISSING。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U02-F04",
+      "file": "src/ai/AiProvider.ts",
+      "line": 372,
+      "severity": "medium",
+      "category": "error-handling",
+      "title": "_gatewayEmbed 吞掉全部失败（含部分批次失败）并返回长度 0 的数组",
+      "evidence": "AiProvider.ts:372-383 `try { const embeddings = await (await this._getGateway()).embed(this._modelRef, texts, opts); return isArray ? embeddings : embeddings[0] || []; } catch (err: unknown) { throwIfLlmCancelled(opts.abortSignal, err); this._log('warn', ...); return []; }`；LLMGateway.ts:256-261 在部分批次完成后失败时明确记录 `embedding_incomplete ... completed=... requested=...` 并抛出，这个“部分结果”事实在这里被丢弃。",
+      "failureScenario": "SDK 消费者对 OpenAI/Gemini/Ollama/DeepSeek provider 调用 embed(['a','b','c'])，第二个批次遇到 401/429 用尽重试：调用方拿到 `[]`（不是 3 个向量，也没有错误），按下标取 vectors[i] 得到 undefined，或把空数组当作“没有可嵌入内容”写入索引状态；单条输入失败时返回 `[]` 维度为 0 的向量，下游余弦计算得到 NaN。当前宿主生产路径改用 Core FixedEmbeddingProvider，不经过这里，所以是公开面契约问题。",
+      "suggestedFix": "失败时抛出带分类的错误（保留 Gateway 原错误为 cause），或至少对数组输入保持“要么等长要么抛错”；若需保留旧“返回空向量”兼容，只对单字符串输入保留并在日志中标注 degraded path。改变 embed 的失败语义属于公开行为变更（public-api），依赖待决事项②（公开面收窄：Agent embed 是否仍保留为公开能力）。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U02-F05",
+      "file": "src/ai/AiProvider.ts",
+      "line": 193,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "基类 chatWithTools 默认降级与 gateway helper 的 prompt/messages 语义不一致，且无日志",
+      "evidence": "AiProvider.ts:198-211 默认实现把 `opts.messages` 中 user/assistant 全部转成 history，再 `this.chat(prompt, { history, ... })`，而 _gatewayChat :309 又把 prompt 追加为最后一条 user；同文件 :328-331 `_gatewayChatWithTools` 规定 `opts.messages && opts.messages.length > 0 ? opts.messages : [{ role: 'user', content: prompt }]`（prompt 仅在 messages 为空时使用）。默认实现还静默丢弃 role='tool' 消息与 toolSchemas、不返回 usage，注释 :176-179 称“AgentRuntime 据此跳过正则解析……由 AgentRuntime 进行文本解析”，但 AgentRuntime 不读取 supportsNativeToolCalling。调用方 src/agent/context/ContextWindow.ts:561 传 `chatWithTools(summaryPrompt, { messages: [{role:'user', content: `${renderedPackage}\\n\\n${summaryPrompt}`}] })`，src/agent/runtime/AgentRuntime.ts:1213 同时传 ctx.prompt 与 messages。",
+      "failureScenario": "宿主或 SDK 消费者按注释“子类可覆盖”扩展 AiProvider，只实现 chat()：ContextWindow L4 压缩时模型收到两条 user（第二条是重复的 summaryPrompt），AgentRuntime 每轮把已在 messages 里的用户提示再追加一次，工具结果消息被丢弃导致模型看不到工具输出，工具声明被忽略且没有任何降级日志；预算统计因缺少 usage 记为 0。",
+      "suggestedFix": "让默认降级与 _gatewayChatWithTools 同语义：messages 非空时不再追加 prompt（直接把最后一条 user 作为 prompt，其余为 history），把 tool 消息按文本折叠进 history 或明确拒绝；首次走降级路径时记录 `[provider] chatWithTools_text_degrade tools=N dropped_tool_messages=M`；同步修正 :176-191 注释（含残缺的 `@returns >|null}>}`）。不改变签名；只影响未覆写 chatWithTools 的自定义子类。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U02-F06",
+      "file": "src/ai/configuration.ts",
+      "line": 218,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "'auto' 在发现/投影中合法，但 createProvider()/createEmbedProvider 遇到 'auto' 抛 Unknown provider",
+      "evidence": "configuration.ts:218-222 `const raw = value || env.ALEMBIC_AI_PROVIDER || 'google'; const id = typeof raw === 'string' ? canonicalProvider(raw) : undefined; if (!id) { throw new Error(`Unknown AI provider: ...`) }`；而 :231 detectProvider 与 :115 scopedModel 把 'auto' 视为合法，:293 aiConfigInfo 以 'auto' 作为默认值；:268-271 embedProviderOptions 对 ALEMBIC_EMBED_PROVIDER 同样直接调用 configuredProvider。",
+      "failureScenario": "环境为 ALEMBIC_AI_PROVIDER=auto（工具投影自己给出的默认值）时，SDK 消费者调用 `createProvider()` 或 `createProvider({ model: 'x' })` 抛 `Unknown AI provider: auto`；ALEMBIC_EMBED_PROVIDER=auto 时 createEmbedProvider 抛同样错误，而 scopedModel 对 EMBED 作用域把 'auto' 当作未指定。宿主当前总是传显式 provider，未触发。",
+      "suggestedFix": "configuredProvider 对 'auto' 分支委托 detectProvider（无 key 时抛带 code 的 `AI provider not configured`），embedProviderOptions 对 'auto' 返回 null 并记录诊断；不改变导出名，宿主无可见变化。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U02-F07",
+      "file": "src/ai/configuration.ts",
+      "line": 220,
+      "severity": "low",
+      "category": "observability",
+      "title": "未知 provider 抛无 code 的 Error 且不记录诊断，宿主启动日志无法定位原因",
+      "evidence": "configuration.ts:220-222 `if (!id) { throw new Error(`Unknown AI provider: ${...}`); }` 无 code、无日志（对比 :62-63 configString 会先 warn 并带 code）。宿主 ../Alembic/lib/injection/modules/AiModule.ts:46-50 捕获后只记录 `errorKind: err instanceof Error ? err.name : 'unknown'`。",
+      "failureScenario": "ALEMBIC_AI_PROVIDER=openia（拼写错误）启动服务：宿主日志只有 `AI provider detection failed; runtime remains unavailable { errorKind: 'Error' }`，Agent 侧无任何 `[ai-config]` 诊断，运维无法区分是未知身份、字段类型错误还是并发配置非法。",
+      "suggestedFix": "在 configuredProvider 抛错前记录 `[ai-config] unknown_provider source=config|env`（provider 名不含凭据，可记录截断后的值或仅记录来源），并给错误附 `code: 'LLM_INVALID_REQUEST'` 或新 code `AI_PROVIDER_UNKNOWN`；错误 code 属于宿主可见字段扩展，不改导出名。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U02-F08",
+      "file": "src/ai/AiProvider.ts",
+      "line": 118,
+      "severity": "low",
+      "category": "error-handling",
+      "title": "summarize 失败时返回伪造的空摘要对象且不记录降级",
+      "evidence": "AiProvider.ts:120-126 `return ((await this.chatWithStructuredOutput(prompt, {...})) || { title: '', description: '' });`",
+      "failureScenario": "模型输出无法解析为 JSON（chatWithStructuredOutput 返回 null）时，调用方拿到形似成功的 `{title:'', description:''}`，无法与“模型确实给出空摘要”区分，也没有任何 degraded 日志；当前仓内与宿主均无调用方（宿主 /ai/summarize 已改走 runScanAgentTask），属公开遗留面。",
+      "suggestedFix": "返回 null（或抛 LlmResponseError）并记录 `[provider] summarize_parse_failed`；若保留兼容占位，至少打印 degraded 日志。返回值语义变化属于 public-api，是否保留该方法依赖待决事项②。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U02-F09",
+      "file": "src/ai/AiProvider.ts",
+      "line": 399,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "_detectLanguageProfile 约 160 行提示模板无任何消费者，且是放错层的提示词职责",
+      "evidence": "AiProvider.ts:399-557 `_detectLanguageProfile(filesContent: FileContentEntry[]): LanguageProfile { ... LanguageService.detectPrimary(extCounts) ... role: 'Senior iOS/macOS Architect' ... }`；在 AlembicAgent/src、AlembicAgent/test、../Alembic/lib、../Alembic/bin、AlembicCore/src、AlembicPlugin 中 rg `_detectLanguageProfile` 只命中定义本身。它也是 AiProvider 对 @alembic/core/shared 的唯一依赖。",
+      "failureScenario": "无运行时失败；后果是 Provider 门面携带与传输无关的提示模板与 Core 依赖，任何改提示策略的人会误以为它在生产路径上（上一轮台账已建议抽离）。",
+      "suggestedFix": "删除该方法及 LanguageProfile/FileContentEntry 中仅为它存在的类型，或迁到 src/agent/prompts 下的独立函数；删除前按仓库规则留扫描证据。方法随公开类导出，属于 public-api 变更，依赖待决事项②（公开面收窄）。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U02-F10",
+      "file": "src/ai/AiProvider.ts",
+      "line": 169,
+      "severity": "low",
+      "category": "doc-drift",
+      "title": "supportsNativeToolCalling 无读取方，注释声称 AgentRuntime 据此跳过正则解析",
+      "evidence": "AiProvider.ts:165-171 `get supportsNativeToolCalling(): boolean { return false; }` 与 :176-179 “返回结构化 functionCall 而非文本，AgentRuntime 据此跳过正则解析……默认实现降级为 chat()，由 AgentRuntime 进行文本解析”；rg `supportsNativeToolCalling` 在 src（providers 之外）与宿主中均无读取。",
+      "failureScenario": "维护者依据注释认为把自定义 provider 的 supportsNativeToolCalling 设为 false 会让 AgentRuntime 走文本工具解析，实际上 AgentRuntime 无条件调用 chatWithTools，文本工具调用只在 DeepSeek transport 的兼容桥中解析，自定义 provider 的工具调用会静默丢失（与 U02-F05 叠加）。",
+      "suggestedFix": "修正注释为真实行为；若无消费者计划，随公开面收窄（待决事项②）一并移除 getter 及各 provider 覆写。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U02-F11",
+      "file": "src/ai/AiProvider.ts",
+      "line": 387,
+      "severity": "low",
+      "category": "observability",
+      "title": "_log 在 logger 缺失时静默丢弃告警，且含空 else 分支",
+      "evidence": "AiProvider.ts:39 `logger: AiLogger | null = null;`；:387-396 `if (this.logger && typeof this.logger[level] === 'function') { this.logger[level](message); } else { } } catch { /* best effort */ }`。只有 5 个内置子类在构造器里设置 Logger。",
+      "failureScenario": "直接继承 AiProvider 的自定义 provider（未设置 logger）中，_gatewayEmbed 失败返回 [] 的 warn、结构化输出 schema 编译失败/解析失败的 warn、用量观察者失败的 warn 全部被吞，调用方只看到 null/[] 而没有任何可定位日志，违反“降级/跳过必须有日志”的仓库规则。",
+      "suggestedFix": "基类 logger 默认取 `Logger.getInstance()`（与子类一致），或在 else 分支回落到 Core Logger；删除空 else。不影响公开签名，宿主可见变化仅为多出日志。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U02-F12",
+      "file": "src/ai/AiProviderManager.ts",
+      "line": 280,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "Manager 的 embedding 兼容面宿主已不使用，setEmbedProvider 也不同步 DI",
+      "evidence": "AiProviderManager.ts:62-70 `get embedProvider()` / `get rawEmbedProvider()`（“兼容旧读取入口”）；:280-288 setEmbedProvider 只改槽位与绑定用量，不调用 #syncToDi、不通知监听器；:321 `_bindDiSync(fn: (provider, embed) => void)`。宿主 ../Alembic/lib/injection/modules/AiModule.ts:114 `_bindDiSync((nextProvider) => {...})` 忽略 embed 参数，embedding 由 `_embedProvider` 单例与 Core EmbeddingPort 独立管理；rg 在宿主中无 setEmbedProvider/rawEmbedProvider/embedProvider（Manager）读取。",
+      "failureScenario": "无当前生产失败；若新调用方使用 setEmbedProvider，DI 中的 embedding 引用直到下一次 LLM 切换才更新，期间 DI 读取到旧 embedding。",
+      "suggestedFix": "按公开面收窄决定移除 rawEmbedProvider 与 setEmbedProvider/embed 槽，或在 setEmbedProvider 中走与 switchProvider 相同的同步阶段；属于 public-api 变更，依赖待决事项②与③（单宿主假设与旧宿主兼容分支）。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U02-F13",
+      "file": "src/ai/AiFactory.ts",
+      "line": 104,
+      "severity": "low",
+      "category": "duplication",
+      "title": "Provider 级 fallback 链与 LLMGateway.resolveWithFallback 重复且无宿主消费者",
+      "evidence": "AiFactory.ts:104-150 getProviderWithFallback（probe→isGeoOrProviderError→getAvailableFallbacks→createProvider，fallback 不 probe，并忽略 probe 返回的 false）；LLMGateway.ts:291-307 注释“与 Provider 层 getProviderWithFallback 思路一致，但统一在网关侧完成”。宿主只用 autoDetectProvider/createProvider/getAiConfigInfo，rg 无 getProviderWithFallback/isGeoOrProviderError/getAvailableFallbacks/createEmbedProvider 调用；_fallbackFrom 只在此处写入、无读取方。",
+      "failureScenario": "无当前生产失败；两套 fallback 判定（Provider 层按地区/权限错误、Gateway 层按 probe 布尔）会继续分别演化，下一个调用方选择任一入口得到不同的回落语义（例如 probe 返回空文本时 Provider 层视为可用、Gateway 层视为不可用）。",
+      "suggestedFix": "确定唯一 fallback 入口后删除另一套及 _fallbackFrom 字段；导出删除属于 public-api 变更，依赖待决事项②（公开面收窄）。",
+      "confidence": "medium",
+      "scope": "public-api"
+    }
+  ],
+  "crossFileNotes": [
+    "默认值重复：timeout 300000 同时在 AiProvider 构造器（AiProvider.ts:65）与 resolveProviderSettings（configuration.ts:199）定义，maxRetries 默认 3 在基类、Claude 0 在 configuration；并发在 resolveProviderSettings 解析后又在基类构造器二次 resolveConcurrency（来源被子类再覆盖）。建议让基类只消费已解析设置，避免两个默认源漂移。",
+    "probe 有两份实现：AiProvider.probe（usageSource 'chat'、错误抛出、返回值被所有调用方忽略）与 LLMGateway.probe（usageSource 'probe'、错误吞成 false、取消重抛）。语义不一致，见 U02-F01/F13。",
+    "基类默认 chat/chatWithStructuredOutput/chatWithTools 降级实现对 5 个内置 provider 全部被覆写，只服务自定义子类；同时 Gateway 内部也有 chatStructured 的 extractJSON 路径，形成两套结构化输出实现（shared/structuredOutput 已抽出公共部分）。",
+    "再导出重复：AiFactory.ts 再导出 AiProvider 与 5 个 provider 类，src/ai/index.ts 又直接导出同一批类，AiProviderManager.ts 与 AiProvider.ts 都再导出 TokenUsagePayload 类型；AiFactory 的 default 对象经 index 的 export * 不可达，仅深路径 @alembic/agent/ai/AiFactory.js 可用。均属公开面收窄（待决事项②）范围。",
+    "凭据与配置存在性语义分散：configuration.ts 的 detectProvider/availableFallbacks/aiConfigInfo（trim）、resolveConnection（不 trim）、LLMTransport.ts:423（!apiKey）、宿主 lib/http/routes/ai.ts:256（keyEnvVar 为空即视为有 key）四处各自判定，见 U02-F02/F03。",
+    "ProviderUsageTracker（management/）与 AiProvider._emitTokenUsage、LLMGateway.#emitUsage 三层都做“零用量跳过 + observeSafely”；_emitTokenUsage 的第二参数 source 在省略时会用 undefined 覆盖 usage.source（当前唯一调用方 Gateway onUsage 总是传入，未触发）。",
+    "AiProviderManager 的 isMock/ProviderInfo.isMock 仍被宿主 AiRuntimeStatus 读取，不能作为死代码删除；mock 语义的去留属于待决事项③。"
+  ]
+}

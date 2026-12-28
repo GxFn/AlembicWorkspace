@@ -1,0 +1,185 @@
+{
+  "region": "R08",
+  "scope": "plan-and-module-runs",
+  "status": "read-only-review-complete-with-actionable-findings",
+  "baselineHead": "84349ee50f666144f8048ae1481f2f418da6b2a2",
+  "noCommitReason": "Root owns product/test/ledger changes and commits; this bounded reviewer only wrote ignored probes and reports.",
+  "files": [
+    {
+      "path": "src/agent/runs/plan/PlanAgentRun.ts",
+      "lines": 519,
+      "sha256": "0960a407c2e88625c0bf2817e006d71fc5ca6530e6e3cbb6d70f3ba0fed3fa93",
+      "coverage": "full",
+      "role": "Legacy PlanSelection and strict Plan cognition adapters; prompt projection, JSON decoding and bounded repair lineage",
+      "callers": [
+        "../Alembic/lib/recipe-pipeline/plan/PlanSelectionGate.ts",
+        "../Alembic/lib/recipe-pipeline/generate/strict/StrictPlanningRuntime.ts",
+        "src/agent/runs/index.ts",
+        "src/agent/service/index.ts",
+        "src/runs.ts"
+      ],
+      "conclusion": "Keep separate legacy selection and strict complete-scope contracts. Core remains final plan authority; local frozen-query semantic checks must join the already-authorized repair loop."
+    },
+    {
+      "path": "src/agent/runs/module-mining/ModuleContextAssembler.ts",
+      "lines": 190,
+      "sha256": "0b33ad1b8723d950beca633cf60b3d3e3099c313ba006cab86df306bcfcb3ce3",
+      "coverage": "full",
+      "role": "Pure fact-based module navigation and oversized-module directory partitioning",
+      "callers": [
+        "src/agent/runs/module-mining/ScopedModuleMiningAgentRun.ts",
+        "test/module-context-assembler.test.ts"
+      ],
+      "conclusion": "Keep pure no-I/O context ownership. Compute groups relative to a declared modulePath while retaining original project-relative file references; make generated IDs unambiguous. Do not create an AST/graph implementation in Agent."
+    },
+    {
+      "path": "src/agent/runs/module-mining/ScopedModuleMiningAgentRun.ts",
+      "lines": 198,
+      "sha256": "2ed9e3abd4815d23bc316b6c62d6813dcc817be3149072a927c314291b8fb864",
+      "coverage": "full",
+      "role": "Normalize/select module inputs, attach context and budgets, call fanout service and validate parent outcome",
+      "callers": [
+        "../Alembic/lib/recipe-pipeline/generate/ModuleMiningWorkflow.ts",
+        "../Alembic/lib/recipe-pipeline/generate/incremental/IncrementalRescanWorkflow.ts",
+        "src/agent/runs/index.ts",
+        "src/agent/service/index.ts"
+      ],
+      "conclusion": "Keep scaleCap before expansion and per-child budget contract; retain failure status while exposing confirmed partial parent result rather than discarding it."
+    },
+    {
+      "path": "src/agent/runs/index.ts",
+      "lines": 14,
+      "sha256": "c580d5c0c2e91387751ce6f7d181a16c2f16c1ff4357b22c691a9cdfcec79435",
+      "coverage": "full",
+      "role": "Public run helper facade",
+      "callers": [
+        "src/runs.ts",
+        "src/agent/service/index.ts",
+        "Main public Agent run/service imports",
+        "test/contract-surface.test.ts"
+      ],
+      "conclusion": "Preserve runModuleMining alias and other public helper bindings; no new exports needed for the scoped fixes."
+    }
+  ],
+  "findings": [
+    {
+      "id": "R08-PLAN-1",
+      "priority": "P2",
+      "file": "src/agent/runs/plan/PlanAgentRun.ts",
+      "lines": [
+        82,
+        122,
+        316
+      ],
+      "title": "Local frozen-query semantic rejection bypasses strict Plan repair lineage",
+      "chain": "Main StrictPlanningRuntime invokes runStrictPlanAgent with complete frozen catalog and semanticRepairLimit2. Model intent is parsed and local capability/query-family membership is checked before the try/catch that handles PLAN_* validation failures.",
+      "observed": "First model intent uses an unfrozen capability; a valid second response is available. The adapter throws PLAN_UNKNOWN_FROZEN_QUERY after1call instead of entering its bounded semantic repair path.",
+      "minimalRepair": "Preserve syntactic decoding failure policy, but move the existing frozen-query semantic validation into the same bounded receipt-validation attempt that records the causal invocation/hash. Keep source/frozen scope intact and enforce existing repair limit; do not retry failed provider outcomes as semantic errors.",
+      "testOwner": "test/plan-agent-run.test.ts (existing strict Plan cases can migrate here from strict-production-chain)"
+    },
+    {
+      "id": "R08-MODULE-1",
+      "priority": "P2",
+      "file": "src/agent/runs/module-mining/ModuleContextAssembler.ts",
+      "functions": [
+        "topLevelGroup",
+        "splitOversizedModule"
+      ],
+      "title": "Real project-relative paths prevent oversized-module splitting",
+      "chain": "Main ModuleMiningSelection forwards modulePath plus ownedFiles from projectMapModules; ownedFiles are full project-relative paths such as Sources/App/alpha/a.ts.",
+      "observed": "A70-file module at Sources/App with40 alpha files and30 beta files generates only1child because every file is grouped under Sources, despite two internal directories.",
+      "minimalRepair": "When modulePath is explicitly present, derive the directory grouping key relative to that module boundary; leave original file references untouched. Preserve old root-relative grouping when no modulePath is supplied and preserve deliberate single-directory cohesion. Apply matching navigation grouping if sharing the helper.",
+      "testOwner": "test/module-context-assembler.test.ts; verify through real runModuleMining/AgentService/Coordinator seam"
+    },
+    {
+      "id": "R08-MODULE-2",
+      "priority": "P2",
+      "file": "src/agent/runs/module-mining/ModuleContextAssembler.ts",
+      "function": "splitOversizedModule",
+      "title": "Generated child IDs collide and overwrite merged module outcomes",
+      "chain": "Generated suffix uses bin.label.slice(0,2).join(+). Coordinator merges moduleResults via Object.fromEntries keyed by generated moduleId.",
+      "observed": "Directory alpha+beta with61files and directories alpha40 plus beta20 create2children both named root#alpha+beta. The parent moduleResults map retains only1key.",
+      "minimalRepair": "Use an unambiguous encoded/deterministic bin identity while retaining readable names. Validate uniqueness of emitted child IDs before dispatch to avoid overwriting a real source module or sibling. Do not alter the coordinator index-based child conservation contract.",
+      "testOwner": "test/module-context-assembler.test.ts or module-mining-agent-run for end-to-end ID conservation"
+    },
+    {
+      "id": "R08-MODULE-3",
+      "priority": "P2",
+      "file": "src/agent/runs/module-mining/ScopedModuleMiningAgentRun.ts",
+      "line": 76,
+      "title": "Module run wrapper drops confirmed partial sibling results on failure",
+      "chain": "Real AgentService/Coordinator aggregates successful and failed child runs into status:error with all child phases/tool calls/usage. runScopedModuleMining replaces this with a bare Error containing reply text only.",
+      "observed": "A good child has confirmed knowledge.submit receipt receipt:good; another child fails. Wrapper throws without partialResult, losing the successful receipt and per-module statuses to the caller.",
+      "minimalRepair": "Continue throwing on non-success to preserve workflow stop semantics, but attach the original AgentRunResult as partialResult (consistent with existing coordinator failure convention), including status/phases/toolCalls/usage. Coordinate shared run-helper error handling with root/other run reviewer; do not claim Main recovery automation has been added.",
+      "testOwner": "test/module-mining-agent-run.test.ts"
+    }
+  ],
+  "hypothesesResolved": [
+    {
+      "hypothesis": "scaleCap may slice modules again after expansion",
+      "result": "disproved",
+      "evidence": "Only run selector slices by cap. AgentRunCoordinator.partitionProjectIndexScopedModules maps every supplied module; scaleCap is carried as a parameter but never used for another slice."
+    },
+    {
+      "hypothesis": "Legacy top20 module candidate navigation truncates strict Plan full scope",
+      "result": "disproved",
+      "evidence": "The shortlist is confined to the legacy prompt helper and the full original facts are appended; strict prompt serializes complete context separately without this shortlist."
+    },
+    {
+      "hypothesis": "Provider failure should use semantic repair budget",
+      "result": "rejected as incorrect behavior",
+      "evidence": "Controlled failed provider returns status:error; strict Plan throws once, control passes. Transport/failed run outcomes must remain distinct from PLAN_* semantic validation feedback."
+    }
+  ],
+  "validation": [
+    {
+      "kind": "existing-owner-baseline",
+      "command": "PATH=\"$PWD/tmp/npm-cache/_npx/52027bd8fc0022aa/node_modules/.bin:$PATH\" node node_modules/vitest/vitest.mjs run test/plan-agent-run.test.ts test/module-context-assembler.test.ts test/module-mining-agent-run.test.ts",
+      "log": "tmp/agent-service-review-2026-09-26/plan-module-existing-baseline.log",
+      "exitCode": 0,
+      "files": 3,
+      "tests": 26,
+      "passed": 26
+    },
+    {
+      "kind": "new-real-entry-red",
+      "command": "PATH=\"$PWD/tmp/npm-cache/_npx/52027bd8fc0022aa/node_modules/.bin:$PATH\" node node_modules/vitest/vitest.mjs run --config tmp/agent-service-review-2026-09-26/plan-module-probe.config.ts",
+      "log": "tmp/agent-service-review-2026-09-26/plan-module-probe-red.log",
+      "exitCode": 1,
+      "files": 1,
+      "tests": 5,
+      "failed": 4,
+      "passed": 1,
+      "scope": "Actual run helpers and real AgentService/Coordinator/profile compiler; controlled child runtime/provider results, no real model."
+    }
+  ],
+  "architectureAndTests": [
+    "The run adapter and pure module context assembler form useful existing boundaries; do not add a hierarchy of thin context/runner wrappers merely to shorten files.",
+    "Plan legacy and strict flows have different return contracts. Keep their public entrypoints and Core validators; shared JSON extraction helper currently repairs trailing commas, so replacing the strict Plan decoder mechanically could change accepted output and repair semantics.",
+    "Move strict Plan cognition assertions from strict-production-chain into plan-agent-run if consolidating ownership; preserve full-scope, causal parent and max-repair cases exactly.",
+    "Module-context-assembler currently owns three applyModuleCoverageGate tests unrelated to assembly. They can move to analysis-quality-gates without deletion; assembler tests retain directory/file conservation and dynamic budget wiring.",
+    "The Plan source-string import/sharedState test is brittle and not currently covered by a file-specific layer boundary. Remove it only after an equivalent AST/file-boundary rule is installed; do not drop the unique architecture assertion blindly.",
+    "Keep public alias assertions in contract-surface if consolidating the module test smoke; dropping zero-local-consumer aliases is not authorized.",
+    "When touching strict Plan error rethrow, normalize a non-Error callback throw to Error as repository rules require; actual Main Core validator already throws Error, so this is routine boundary hygiene rather than another reported P2."
+  ],
+  "limits": "No source/formal-test/ledger or neighbor changes, branches, builds, fullcheck or real API keys. Cancel status handling was inspected but no new cancellation API or cross-repo daemon cancellation wiring is claimed.",
+  "nextStep": "Root reviews raw RED evidence, implements minimal existing-contract repairs in Agent, coordinates error carrier ownership, reruns same probes and owner tests, then independent cross-review/full verification.",
+  "evidenceHashes": [
+    {
+      "path": "tmp/agent-service-review-2026-09-26/plan-module-probe.test.ts",
+      "sha256": "9e57f9a568317a1c6dd896b614283feef50225ea81498cf1cd4098cdb488d35a"
+    },
+    {
+      "path": "tmp/agent-service-review-2026-09-26/plan-module-probe.config.ts",
+      "sha256": "013117a49e13b48a7a2786a68c5fcb165a0ba65d9d4299c38e0cbecf844d6098"
+    },
+    {
+      "path": "tmp/agent-service-review-2026-09-26/plan-module-probe-red.log",
+      "sha256": "66329c6b501aae423429e194e4f9203a69e8a83e02b137e1c91a8f7b7e55b569"
+    },
+    {
+      "path": "tmp/agent-service-review-2026-09-26/plan-module-existing-baseline.log",
+      "sha256": "72aacd63fdeab6d214e788204ab4508bd66be359d01f67269ea23302d1a64ae6"
+    }
+  ]
+}

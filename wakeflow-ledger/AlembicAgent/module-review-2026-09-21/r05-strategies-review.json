@@ -1,0 +1,482 @@
+{
+  "schemaVersion": 1,
+  "region": "R05",
+  "task": "strategies-policies-coordinator-bounded-readonly-review",
+  "status": "review-complete-fixes-required",
+  "scope": "Agent strategies/, policies/, coordination/AgentRunCoordinator.ts; neighboring Main read-only call-chain reference",
+  "baselineCommit": "2ca6f0a0b177aa94b54f3fd2a7c4c287126a2d43",
+  "commit": null,
+  "noCommitReason": "Read-only review helper; product implementation/verification/commits owned by root.",
+  "reviewedSourceFiles": 14,
+  "reviewedSourceLines": 3315,
+  "files": [
+    {
+      "path": "src/agent/strategies/Strategy.ts",
+      "fullFileRead": true,
+      "reviewedCommit": "2ca6f0a0b177aa94b54f3fd2a7c4c287126a2d43",
+      "reviewedSha256": "5d835931f8bbf115d0a30aee24c37e4d83b066b586e4fad5de047edd983b2ef6",
+      "currentSha256": "5d835931f8bbf115d0a30aee24c37e4d83b066b586e4fad5de047edd983b2ef6",
+      "lines": 48,
+      "role": "公开策略基类、runtime/result/item contract；策略选择与实际循环之间的最小执行协议。",
+      "consumers": [
+        "SingleStrategy",
+        "FanOutStrategy",
+        "PipelineStrategy",
+        "agent/index.ts",
+        "profiles/presets/types.ts"
+      ],
+      "findings": [],
+      "conclusion": "保留抽象基类与兼容宽结果，不为空壳化实际策略。",
+      "currentContentStillMatchesReview": true
+    },
+    {
+      "path": "src/agent/strategies/SingleStrategy.ts",
+      "fullFileRead": true,
+      "reviewedCommit": "2ca6f0a0b177aa94b54f3fd2a7c4c287126a2d43",
+      "reviewedSha256": "c55c5333cccafdfe909d3955769a784d760ea72da8bb510c8c71b6c4e1b8a181",
+      "currentSha256": "c55c5333cccafdfe909d3955769a784d760ea72da8bb510c8c71b6c4e1b8a181",
+      "lines": 20,
+      "role": "默认单轮策略，向 reactLoop 转发 message history/context 和显式 opts。",
+      "consumers": [
+        "profiles/presets/index.ts",
+        "FanOutStrategy",
+        "agent/index.ts"
+      ],
+      "findings": [],
+      "conclusion": "全文重读；与 R01 reviewed hash 一致，不需要增加测试或改写。",
+      "currentContentStillMatchesReview": true
+    },
+    {
+      "path": "src/agent/strategies/FanOutStrategy.ts",
+      "fullFileRead": true,
+      "reviewedCommit": "2ca6f0a0b177aa94b54f3fd2a7c4c287126a2d43",
+      "reviewedSha256": "47c926842377d82157d1d34e154ec547e17b724353b20a20342842a523c02eb5",
+      "currentSha256": "47c926842377d82157d1d34e154ec547e17b724353b20a20342842a523c02eb5",
+      "lines": 157,
+      "role": "按 tier 与并发额度执行 itemStrategy，构造内部消息并聚合结果。",
+      "consumers": [
+        "profiles/presets/index.ts resolveStrategy(fan_out)",
+        "agent/index.ts public export",
+        "AgentRuntime.execute direct public entry"
+      ],
+      "findings": [
+        "R05-S06",
+        "R05-S07",
+        "R05-S08"
+      ],
+      "conclusion": "目前 Main 与内置生产 profile 用 Coordinator；FanOut 保留公开 Runtime 调用，不擅自删除/改接新生产流程。",
+      "currentContentStillMatchesReview": true
+    },
+    {
+      "path": "src/agent/strategies/index.ts",
+      "fullFileRead": true,
+      "reviewedCommit": "2ca6f0a0b177aa94b54f3fd2a7c4c287126a2d43",
+      "reviewedSha256": "d34eb04aea41d0b87d15d5e5475ee2f992e27a3582d2262dbef4f5fa7e66375d",
+      "currentSha256": "d34eb04aea41d0b87d15d5e5475ee2f992e27a3582d2262dbef4f5fa7e66375d",
+      "lines": 15,
+      "role": "既有命名与默认策略导出。",
+      "consumers": [
+        "agent/index.ts",
+        "profiles/presets/index.ts",
+        "AgentRuntimeTypes.ts",
+        "AgentRuntimeBuilder.ts"
+      ],
+      "findings": [],
+      "conclusion": "兼容导出不因文件小而删除；Pipeline 在 agent/index 单独导出是现有布局。",
+      "currentContentStillMatchesReview": true
+    },
+    {
+      "path": "src/agent/strategies/PipelineStrategy.ts",
+      "fullFileRead": true,
+      "reviewedCommit": "2ca6f0a0b177aa94b54f3fd2a7c4c287126a2d43",
+      "reviewedSha256": "f4f8fde4ed2000767d52cac4f124d44a1ba1d62c783341656b08ea66cabd30b9",
+      "currentSha256": "f4f8fde4ed2000767d52cac4f124d44a1ba1d62c783341656b08ea66cabd30b9",
+      "lines": 1590,
+      "role": "顺序阶段、质量门、legacy repair/retry、strict role route 与阶段资源投影编排。",
+      "consumers": [
+        "profiles/presets/index.ts",
+        "agent/index.ts public export",
+        "AgentRuntime.execute through selected strategy"
+      ],
+      "findings": [
+        "R05-S03",
+        "R05-S09"
+      ],
+      "conclusion": "保留真实准备/执行/取消/失败/重试链；可在修复后提炼 gate normalization，但不能搬入 Core deterministic 实现。",
+      "currentContentStillMatchesReview": true
+    },
+    {
+      "path": "src/agent/strategies/pipeline/contracts.ts",
+      "fullFileRead": true,
+      "reviewedCommit": "2ca6f0a0b177aa94b54f3fd2a7c4c287126a2d43",
+      "reviewedSha256": "ee031b5c068f093bcea7d813ee58cf505ff8f5df8d069dcf4856e23b8baeffdd",
+      "currentSha256": "ee031b5c068f093bcea7d813ee58cf505ff8f5df8d069dcf4856e23b8baeffdd",
+      "lines": 29,
+      "role": "Pipeline 可选观测 runtime 与带 partial receipt 的 stage result 内部契约。",
+      "consumers": [
+        "PipelineStrategy",
+        "pipeline/attempt.ts"
+      ],
+      "findings": [],
+      "conclusion": "职责单一，保持历史宿主只实现 reactLoop 的结构兼容。",
+      "currentContentStillMatchesReview": true
+    },
+    {
+      "path": "src/agent/strategies/pipeline/attempt.ts",
+      "fullFileRead": true,
+      "reviewedCommit": "2ca6f0a0b177aa94b54f3fd2a7c4c287126a2d43",
+      "reviewedSha256": "20e3692a08b8c35321cebab94ffea529b325f0a3ea412bbb320f4a9c1301c8fe",
+      "currentSha256": "20e3692a08b8c35321cebab94ffea529b325f0a3ea412bbb320f4a9c1301c8fe",
+      "lines": 232,
+      "role": "单阶段 attempt 的期限/取消、工具观察、partial truth 与诊断/用量归集。",
+      "consumers": [
+        "PipelineStrategy.#executeStage"
+      ],
+      "findings": [
+        "R05-S08"
+      ],
+      "conclusion": "原子 attempt 层有真实消费者；成功结果不应再用共享 runtime 全局计数扩大局部 iterations。未证明 stableStringify 风险可达，未改其算法。",
+      "currentContentStillMatchesReview": true
+    },
+    {
+      "path": "src/agent/policies/Policy.ts",
+      "fullFileRead": true,
+      "reviewedCommit": "2ca6f0a0b177aa94b54f3fd2a7c4c287126a2d43",
+      "reviewedSha256": "32e1b78bd096e6e0e69654a38264f3f43d9251f2b23fa6bf1966bc62d91bfa19",
+      "currentSha256": "32e1b78bd096e6e0e69654a38264f3f43d9251f2b23fa6bf1966bc62d91bfa19",
+      "lines": 42,
+      "role": "政策验证生命周期的公开基类与输入输出契约。",
+      "consumers": [
+        "BudgetPolicy",
+        "SafetyPolicy",
+        "QualityGatePolicy",
+        "PolicyEngine",
+        "agent/index.ts"
+      ],
+      "findings": [],
+      "conclusion": "validateBefore/During/After 各自边界清楚；保留兼容抽象。",
+      "currentContentStillMatchesReview": true
+    },
+    {
+      "path": "src/agent/policies/BudgetPolicy.ts",
+      "fullFileRead": true,
+      "reviewedCommit": "2ca6f0a0b177aa94b54f3fd2a7c4c287126a2d43",
+      "reviewedSha256": "eaafd4cf8d8c23960db2945ed5f0bfb8c3118f979154b5af155aed7419655b45",
+      "currentSha256": "eaafd4cf8d8c23960db2945ed5f0bfb8c3118f979154b5af155aed7419655b45",
+      "lines": 121,
+      "role": "预算配置、限额投影和迭代前检查。",
+      "consumers": [
+        "PolicyEngine.getBudget",
+        "profiles/presets",
+        "AgentProfileCompiler",
+        "ExitController"
+      ],
+      "findings": [],
+      "conclusion": "本文件全文审阅未新增独立确证缺陷；执行前后计数/零值语义必须由 runtime/exit 统一验证，不另造第二套预算状态。",
+      "currentContentStillMatchesReview": true
+    },
+    {
+      "path": "src/agent/policies/SafetyPolicy.ts",
+      "fullFileRead": true,
+      "reviewedCommit": "2ca6f0a0b177aa94b54f3fd2a7c4c287126a2d43",
+      "reviewedSha256": "8001dd251ee08e8dddfbe24a57d9b993e7382b07fda3721a2ffce2bbc5c118f0",
+      "currentSha256": "7c327924265b3912750ba0c71f0f9493fcd57fe6e81a3c8420573ef01ad03c04",
+      "lines": 122,
+      "role": "sender allowlist、命令黑名单、词法文件 scope 和 approval 工具名单。",
+      "consumers": [
+        "AgentProfileCompiler.compilePolicyDeclarations",
+        "PolicyEngine",
+        "runtime/toolPipeline/runtimeBridge.ts"
+      ],
+      "findings": [
+        "R05-S01"
+      ],
+      "conclusion": "状态性 RegExp 会交替放行；建议独立可重复匹配，不破坏调用者 RegExp.lastIndex。文件实际项目根/realpath由执行边界负责，不宣称此同步词法检查是sandbox。",
+      "currentContentStillMatchesReview": false
+    },
+    {
+      "path": "src/agent/policies/PolicyEngine.ts",
+      "fullFileRead": true,
+      "reviewedCommit": "2ca6f0a0b177aa94b54f3fd2a7c4c287126a2d43",
+      "reviewedSha256": "306daeebe81e1523e46c7552d920afd7bf6bcf361e4d6188903d2e9bb7f216a9",
+      "currentSha256": "1fc55921063999ed0d03505bbf23772e590564f3a238dec7d3323514a949461d",
+      "lines": 140,
+      "role": "多政策 validate/apply、预算查找和工具安全决策。",
+      "consumers": [
+        "AgentRuntime",
+        "AgentRuntimeBuilder",
+        "runtime/toolPipeline/accessGates.ts",
+        "runtime/toolPipeline/runtimeBridge.ts"
+      ],
+      "findings": [
+        "R05-S02"
+      ],
+      "conclusion": "validateToolCall 当前只找第一个 SafetyPolicy，和其他生命周期遍历所有policy不一致。建议遍历每个SafetyPolicy并短路第一个真实拒绝。",
+      "currentContentStillMatchesReview": false
+    },
+    {
+      "path": "src/agent/policies/QualityGatePolicy.ts",
+      "fullFileRead": true,
+      "reviewedCommit": "2ca6f0a0b177aa94b54f3fd2a7c4c287126a2d43",
+      "reviewedSha256": "76ffc0cb0912c4e130d6b2b0dc0c49826f4073ad875abe3d03437967211e951a",
+      "currentSha256": "e27c80b3dbc2e4a3010ded339cfba7319aedf840a258043ca88edfa02e0fc4f5",
+      "lines": 73,
+      "role": "运行后文本/引用/调用量质量告警与旧 gate config 转换。",
+      "consumers": [
+        "insightPreset",
+        "AgentRuntime.executeRun.validateAfter",
+        "agent/index.ts public export"
+      ],
+      "findings": [
+        "R05-S03"
+      ],
+      "conclusion": "保持 post-run warning 语义；空文本和无reason否决需保留拒绝真值。toGateConfig 的 ok/pass 转换只公共桥接可达，未发现生产调用。",
+      "currentContentStillMatchesReview": false
+    },
+    {
+      "path": "src/agent/policies/index.ts",
+      "fullFileRead": true,
+      "reviewedCommit": "2ca6f0a0b177aa94b54f3fd2a7c4c287126a2d43",
+      "reviewedSha256": "ce0bb0dbd50cb1a7f6a1f58fc53300b50c9d43867a23e635bbf40d1ab1e9feb7",
+      "currentSha256": "ce0bb0dbd50cb1a7f6a1f58fc53300b50c9d43867a23e635bbf40d1ab1e9feb7",
+      "lines": 16,
+      "role": "政策命名与默认导出组合。",
+      "consumers": [
+        "agent/index.ts",
+        "AgentRuntime",
+        "AgentRuntimeBuilder",
+        "AgentProfileCompiler",
+        "presets"
+      ],
+      "findings": [],
+      "conclusion": "无需新 barrel 或额外包装。",
+      "currentContentStillMatchesReview": true
+    },
+    {
+      "path": "src/agent/coordination/AgentRunCoordinator.ts",
+      "fullFileRead": true,
+      "reviewedCommit": "2ca6f0a0b177aa94b54f3fd2a7c4c287126a2d43",
+      "reviewedSha256": "355ced9e0835d7228ea80014d72f89c78253cc38f8acbc1a97db35e8149a91bb",
+      "currentSha256": "729c680a8dd606720edebca0d2d1767368792b473da2882e5dd26052bea124f1",
+      "lines": 710,
+      "role": "注册 partitioner/merger，分层派发真实 child run，执行宿主结果消费回调并聚合维度/模块结果。",
+      "consumers": [
+        "AgentService.run",
+        "service/index.ts",
+        "Main AgentModule injection",
+        "Main generate SessionExecutionBuilder/AiDimensionSessionRunner"
+      ],
+      "findings": [
+        "R05-S04",
+        "R05-S05"
+      ],
+      "conclusion": "调度生命周期与确定性内置 partition/merge 可分文件，但先修回执/失败边界。生产宿主回调包含 checkpoint 持久化，不能当作纯观察器吞错。",
+      "currentContentStillMatchesReview": false
+    }
+  ],
+  "findings": [
+    {
+      "id": "R05-S01",
+      "priority": "P1",
+      "file": "src/agent/policies/SafetyPolicy.ts",
+      "lines": [
+        81,
+        87
+      ],
+      "title": "状态性命令黑名单交替放行",
+      "evidence": "重复 checkCommand(custom-denied) 使用 /custom-denied/g 得到 safe=[false,true,false]。",
+      "reachability": "声明式 Safety profile→AgentRuntimeBuilder→PolicyEngine→runtimeSafetyGate；自定义受限命令不是 terminal static blacklist 的保护范围。",
+      "suggestion": "对每次命令做独立、可重复的 RegExp 匹配；保留 flags 与 caller lastIndex，覆盖 g/y 及重复调用。"
+    },
+    {
+      "id": "R05-S02",
+      "priority": "P1",
+      "file": "src/agent/policies/PolicyEngine.ts",
+      "lines": [
+        72,
+        76
+      ],
+      "title": "仅首个 SafetyPolicy 参与工具检查",
+      "evidence": "[new SafetyPolicy(),new SafetyPolicy({commandBlacklist:[/custom-denied/]})] 对 custom-denied 返回 ok=true。",
+      "reachability": "编译器保留多项政策；其他 validateBefore/During/After 已遍历所有项，runtimeSafetyGate调用此方法。",
+      "suggestion": "组合每个 SafetyPolicy 的命令/路径/approval 约束，首个拒绝短路并保持诊断原因。"
+    },
+    {
+      "id": "R05-S03",
+      "priority": "P2",
+      "file": "src/agent/policies/QualityGatePolicy.ts",
+      "lines": [
+        34,
+        70
+      ],
+      "title": "质量否决丢真值及旧 gate 转换不匹配",
+      "evidence": "reply为空且minEvidenceLength>0返回ok=true；customValidator()=>({ok:false})无reason也返回true；toGateConfig的custom保持{ok}而Pipeline读取{pass}，正常接受变abandoned。",
+      "reachability": "前两项可经insightPreset→Runtime执行后校验；toGateConfig仅公开API桥接探针，在树生产未见调用。",
+      "suggestion": "空文本照常计长度；无reason拒绝补默认原因；转换函数显式适配ok→pass，测试行为而非函数对象身份；不要把现有质量告警改为hard gate。"
+    },
+    {
+      "id": "R05-S04",
+      "priority": "P2",
+      "file": "src/agent/coordination/AgentRunCoordinator.ts",
+      "lines": [
+        58,
+        70
+      ],
+      "title": "无效 merger 在 child 副作用后才被拒绝",
+      "evidence": "merge=missing-review-merger，两个child都运行，随后抛Unknown merger。",
+      "reachability": "AgentService accepts compiled or registered concurrency profile，Coordinator直接公开服务入口也可达。",
+      "suggestion": "在partition/dispatch前验证partitioner、merger和并发设置；错误配置零child调用。"
+    },
+    {
+      "id": "R05-S05",
+      "priority": "P1",
+      "file": "src/agent/coordination/AgentRunCoordinator.ts",
+      "lines": [
+        87,
+        151
+      ],
+      "title": "结果消费失败使父级提前拒绝且遗失在途结果",
+      "evidence": "concurrency2: a回执消费抛错，b未完成，父promise已settled；queued c已启动；error无partialResult；父返回后b的消费回调继续执行。",
+      "reachability": "Main SessionExecutionBuilder await consumeDimensionResult→AiDimensionSessionRunner consumeGenerateDimensionResult→DimensionResultConsumer await saveDimensionCheckpoint，是真实持久化控制边界。",
+      "suggestion": "预验证配置；保存按输入关联的真实结果；hook失败停止待派发项，等待已启动项结束并保存回执；queued项明确未启动；保留父reject语义，Error携带partialResult与协调失败明细，不吞错也不把成功child改成失败执行。"
+    },
+    {
+      "id": "R05-S06",
+      "priority": "P2",
+      "file": "src/agent/strategies/FanOutStrategy.ts",
+      "lines": [
+        54,
+        100
+      ],
+      "title": "FanOut 未在派发前检查取消",
+      "evidence": "预取消AbortSignal时，仍调用2个item loop并聚合完成。",
+      "reachability": "公开FanOut.execute / AgentRuntime.execute(items)；当前Main生产分维走Coordinator，不声称其有此问题。",
+      "suggestion": "tier/queued item启动前检查signal；保留已开始结果并标明未派发取消，不依赖每个宿主遵从signal来阻止发起。"
+    },
+    {
+      "id": "R05-S07",
+      "priority": "P2",
+      "file": "src/agent/strategies/FanOutStrategy.ts",
+      "lines": [
+        92,
+        99
+      ],
+      "title": "FanOut 丢执行资源和上游诊断",
+      "evidence": "source/sharedState/budgetOverride/diagnostics/strategyContext均未转发；真实Runtime两次provider各1+1token，result.tokenUsage=2+2但父diagnostics=0+0。",
+      "reachability": "公开Runtime→FanOut→Single/Pipeline的实际源代码链；递归resolveStrategy支持FanOut(Pipeline)。",
+      "suggestion": "明确安全透传的执行控制和上下文；每item诊断独立、汇总一次；共享可变ContextWindow/trace/tracker不能直接并发复用，需明确隔离/串行约束。"
+    },
+    {
+      "id": "R05-S08",
+      "priority": "P2",
+      "file": "src/agent/strategies/pipeline/attempt.ts",
+      "lines": [
+        211,
+        216
+      ],
+      "title": "并发 pipeline attempt 重复计算全局 iteration 差额",
+      "evidence": "真AgentRuntime + FanOut(Pipeline一阶段)两个item：provider2次，runtime.iterationCount=2，每attempt报告2，父reportedIterations=4。",
+      "reachability": "公开Runtime→FanOut→Pipeline→runStageAttempt→真reactLoop；Main Coordinator每child独立runtime不受此交叉计数影响。",
+      "suggestion": "正常返回优先实际stage局部iterations；中断fallback仅使用可归属此attempt的观察；避免用共享runtime全局计数扩大已确认局部结果。"
+    },
+    {
+      "id": "R05-S09",
+      "priority": "P2",
+      "file": "src/agent/strategies/PipelineStrategy.ts",
+      "lines": [
+        680,
+        684
+      ],
+      "title": "未知 gate action 停止后仍投影 completed",
+      "evidence": "非strict evaluator返回{action:reject,pass:false}：下游produce跳过，但_pipelineOutcome为completed。",
+      "reachability": "公开可注入evaluator的Pipeline；严格生产已有专门strictFailed路径，现有strict reject不绕过。",
+      "suggestion": "对不支持动作验证并失败关闭，保留原动作与原因，不能只break后默认completed；不要泛化改变合法legacy repair/retry语义。"
+    }
+  ],
+  "validation": [
+    {
+      "command": "Node22 vitest run tmp/agent-runtime-review-2026-09-21/r05-strategies.probe.test.ts --config tmp/agent-runtime-review-2026-09-21/r05-strategies.vitest.config.ts --reporter=verbose",
+      "result": "1 file / 9 intended RED assertion failures; source tests executed 40ms; shell displayed tail with 0 but Vitest text reports failure",
+      "log": "tmp/agent-runtime-review-2026-09-21/r05-strategies-probe-scoped-red.log",
+      "note": "Initial callback probe expected a returned error result only to expose receipt loss. Final repair recommendation preserves existing rejection semantics through Error.partialResult; do not copy the provisional assertion as API authority."
+    },
+    {
+      "command": "Node22 vitest run tmp/agent-runtime-review-2026-09-21/r05-fanout.probe.test.ts --config tmp/agent-runtime-review-2026-09-21/r05-fanout.vitest.config.ts --reporter=verbose",
+      "result": "1 file / 3 intended RED failures; exit1; real AgentRuntime exercised in accounting case",
+      "log": "tmp/agent-runtime-review-2026-09-21/r05-fanout-probe-red.log"
+    },
+    {
+      "command": "Node22 vitest run tmp/agent-runtime-review-2026-09-21/r05-coordinator.probe.test.ts --config tmp/agent-runtime-review-2026-09-21/r05-coordinator.vitest.config.ts --reporter=verbose",
+      "result": "1 file / 1 intended RED failure; exit1; controlled a/b/c sequencing, b released before probe ends",
+      "log": "tmp/agent-runtime-review-2026-09-21/r05-coordinator-probe-scoped-red.log"
+    }
+  ],
+  "excludedEvidence": [
+    {
+      "path": "tmp/agent-runtime-review-2026-09-21/r05-strategies-probe-red.log",
+      "reason": "Initial mergeConfig concatenated test.include and started unintended repository tests; own process stopped and config corrected. Not counted as validation."
+    },
+    {
+      "path": "tmp/agent-runtime-review-2026-09-21/r05-coordinator-probe-red.log",
+      "reason": "Initial probe brace typo caused transform failure; corrected and rerun. Not a product RED."
+    }
+  ],
+  "testOwners": [
+    {
+      "paths": [
+        "test/agent-surface-floor.test.ts",
+        "test/runtime-efficiency.test.ts"
+      ],
+      "scope": "Safety/PolicyEngine/QualityGate and real runtimeSafetyGate; add semantic denial matrix here or move the existing owner block once, avoiding duplicate terminal parser assertions."
+    },
+    {
+      "paths": [
+        "test/agent-lifecycle.test.ts",
+        "test/pipeline-outcome-abandoned.test.ts",
+        "test/pipeline-context-projection.test.ts"
+      ],
+      "scope": "Pipeline attempt lifecycle/partial/timeout, outcome classification and resource projection are distinct boundaries; retain real chain coverage and consolidate common fixture locally only."
+    },
+    {
+      "paths": [
+        "test/agent-surface-floor.test.ts",
+        "test/pipeline-outcome-abandoned.test.ts",
+        "test/module-mining-agent-run.test.ts"
+      ],
+      "scope": "Coordinator existing cases cover ordering/status/abandonment; extend with fail-before-dispatch and fail-after-confirmed-receipt, not source-text tests."
+    },
+    {
+      "paths": [],
+      "scope": "No production FanOut behavior tests found. Small actual Runtime + FanOut + Pipeline case is necessary; avoid a test for every relocated helper."
+    }
+  ],
+  "architecture": [
+    "Coordinator scheduling/hook lifecycle is independent of deterministic built-in partition/merge functions; after fixes a builtins.ts can reduce 710-line coordinator without changing service exports or introducing a generic workflow framework.",
+    "Pipeline already has a useful attempt boundary. Normalize external evaluator verdict before control flow and keep strict Core typed transitions delegated through production entrypoints.",
+    "Do not merge FanOut into Coordinator or remove it solely because built-in profiles use Coordinator; its published direct Runtime contract and recursive preset resolver are real consumers.",
+    "Keep legacy exported policy/strategy barrels. Compatibility deletion requires owner/migration evidence beyond this read-only review."
+  ],
+  "references": [
+    {
+      "title": "ECMAScript RegExpBuiltinExec",
+      "url": "https://tc39.es/ecma262/multipage/text-processing.html#sec-regexpbuiltinexec",
+      "application": "g/y execution reads and mutates lastIndex; policy checks need independent repeatable matching."
+    },
+    {
+      "title": "ECMAScript Promise.all and Promise.allSettled",
+      "url": "https://tc39.es/ecma262/multipage/control-abstraction-objects.html#sec-promise.allsettled",
+      "application": "all rejects on first rejection; allSettled retains all settled states. Scheduler still must explicitly stop queued dispatch; promise aggregation alone does not supply policy."
+    },
+    {
+      "title": "Node AbortSignal event documentation",
+      "url": "https://nodejs.org/docs/latest/api/globals.html#event-abort",
+      "application": "Check already-aborted signal before attaching/listening/starting work; use one-shot cleanup. Repository runtime remains Node22, no new-version API proposed."
+    }
+  ],
+  "limitations": [
+    "No product source/test edits and no full repository check by this helper. Root is implementing and must independently validate final code.",
+    "Main integrations read-only; proposed error.partialResult cannot be claimed as consumed by Main until its owner wires/validates that later.",
+    "Tencent reference was not needed for proven control/RegExp defects; no Tencent code claim is made.",
+    "Potential generic module lazy-factory lookup and duplicate unit IDs were inspected as unproven boundary observations, not promoted into new implementation scope."
+  ]
+}

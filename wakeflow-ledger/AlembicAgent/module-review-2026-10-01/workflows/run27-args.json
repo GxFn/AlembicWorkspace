@@ -1,0 +1,30 @@
+{
+  "packages": [
+    {
+      "key": "RED-P4a4",
+      "layer": "L5-agent-execution",
+      "id": "P04",
+      "issueIds": [
+        "I26"
+      ],
+      "title": "脱敏 4a2 补修：追踪重放结构分析 collectStructure 扫描越过文档区间导致平方级",
+      "severity": "high",
+      "category": "audit-followup",
+      "behaviorChange": "none",
+      "files": [
+        "src/agent/utils/redaction/trackedReplay.ts",
+        "test/redaction-tracked-replay-linearity.test.ts",
+        "test/redaction-tracked-replay-performance.test.ts",
+        "test/redaction-tracked-replay-structure.test.ts"
+      ],
+      "deps": [],
+      "decision": {
+        "recommendation": "用户批准的脱敏设计 D13：阶段 1 起门面对抗形态 ≤8× 且线性。",
+        "agentSidePart": "总控判定：RED-P4a3 的实施者与复查者各自独立复现，collectStructure 在门面热路径上平方级（160KB 时门面约为 v3 的 460 倍、320KB 约 707 倍），由 RED-P4a2 125a125 引入，违反已生效的线性硬门禁，必须在 RED-P4f 开工前修复。",
+        "dependsOn": "RED-P4a3 已提交（同一文件）；与 run24 在途文件不重叠"
+      },
+      "note": "这是 RED-P4a3 实施与复查中发现的既有缺陷，总控开包。先在当前 HEAD 上复现，复现不出来就回报 needs-review 并附测量。\n设计文档：工作区台账 module-review-2026-10-01/redaction-design-2026-10-19.md，先读 4.2（不变量 S、A、R、I）、4.4、4.6、6（阶段 4 的门禁与复查口径）、8（D3、D8、D10、D13）节。总控性能口径见同目录 checkpoint-2026-10-12.md 中 2026-10-21、10-22 的条目：阶段 4 的 4× 在 RED-P4f 统一验收；4f 之前门面断言 ≤2.5×（语料）/≤8×（对抗）且线性；台账入口断言线性、相对门面额外开销 ≤5 个 HEAD（EXTRA_GATE=5）、第一轮版本结果复用不重做整轮。硬约束：不变量 S（四个历史版本 246055e、1b394ce、d113986、b60a61e 任一遮住的非换行字符新输出必须遮住）、检测只增不减（A）、标记文字不变、redactDeveloperText 签名不变、公开出口与绑定数不变（以 config/agent-public-api-signatures.json 当前值为准）、幂等与裸换行守恒、不用模块级可变状态；失败即关、降级、跳过路径都要可观测。\n【跨运行文件守护】本包与 run24（脱敏 4c→4d→4f、RED-P3b）并行，两次运行之间没有文件锁。开工前与提交前各做一次 git status：本包文件若有不属于本包的未提交改动，停止并回报 needs-files，不要覆盖。不要改 src/agent/utils/Redaction.ts、src/agent/utils/redaction/legacyFloor.ts、src/agent/utils/redaction/detectors.ts、src/agent/utils/redaction/render.ts、test/redaction-floor-performance.test.ts、test/redaction-floor-fuzz.test.ts、test/fixtures/redaction-catalog/ 下已有文件（run24 在途或即将修改）；修复若必须改它们，回报 needs-files 并说明原因。\n【缺陷】trackedReplay.ts 中 analyzeStructure 下的 collectStructure 是平方级：对每个可解析为 JSON 的整行区间 [from, to)，JSON_STRING 扫描器从行首开始扫，正则搜索会越过 to，一直找到后面任意位置的下一个双引号才 break。触发条件：大量“能解析成 JSON 但不含引号”的行（如 [1]、{}、[]、数字、true），后面远处有一段带引号的文本。实测（含 RED-P4a3 修复）：'[1]\\n'×N + '\"password\": \"x\"' 在 80KB→320KB 上 analyzeStructure 从 387ms 涨到 6135ms，门面约为 v3 的 707 倍；'{}\\n'×N + 'token=\"abcdefgh\"' 在 60KB→240KB 上从 243ms 涨到 4590ms；collectStructure 自身占 99.4%。\n【要做的事】\n1. RED：把上述两种形态与变体（[]、数字行、true/false/null 行、嵌套 [[1]]、行间夹空行、CRLF、远处引号在载体内或裸文本中）加进线性门禁，断言 4 倍输入耗时增长 ≤7 倍，先在 HEAD 上证明失败。\n2. 修法：扫描只在文档区间 [from, to) 内进行（例如对 text.slice(from, to) 跑扫描器再加 from 偏移，或用带边界的逐码元扫描），合法 JSON 文档里的引号都属于字符串记号，匹配集合不变。新建 test/redaction-tracked-replay-structure.test.ts：把修改前的 collectStructure/analyzeStructure 原样副本作基准，在阶段 1 全部语料、对抗语料、模糊语料、载体三明治、混合换行缺口、链式标记与上述形态上逐例比较 marks/tokens 与重放结果，必须完全相同。\n3. 同类排查：在 trackedReplay.ts 里找出所有“在区间循环里用全文 indexOf、正则 lastIndex、search 越过区间末尾”的写法（RED-P4a3 已修 decodeLiteral 一处），本文件内的一并改为有界扫描并纳入差分；src/agent/utils/redaction/ 下其它文件（render.ts、legacyFloor.ts、detectors.ts、sourcePolicy.ts、pemStateMachine.ts 等，均为其它包在途或刚落地）中同类写法只在 notes 里逐条列出位置与触发形态，不要修改。\n4. 测试改名隔离：把 RED-P4a3 新建的 test/redaction-tracked-replay-linearity.test.ts 用 git mv 改名为 test/redaction-tracked-replay-performance.test.ts，让快照脚本把它与其它性能门禁一样单线程隔离、带重试运行，全量 vitest 也不再与其它测试并行跑它；本包新增的线性用例放在改名后的文件里。\n5. 报告修复后两种形态门面相对 v3 的倍数（作为 RED-P4f 的验收输入）；线性必须达到。阶段 1 的全部门禁、fuzz、properties、攻击输入照旧通过。\n【排除项（待用户决定，本包不得修改）】超线性排查已确认 trackedReplay.ts 里另有两处与冻结版本 frozenBaselines.ts 同构的平方级扫描：replayLiterals 的 JSON_STRING 全局正则（第 380/388 行附近，没有 (?<!\\\\) 起点限制，大量转义引号且无闭引号时平方级）与 trackedReplaceAssignments 在 replacer 返回 null 时只跳过键名的重扫（第 780-785 行附近）。它们的根源在冻结 v2/v3 自身（旧 HEAD 原有），只改重放不能让门面线性，而改冻结版本违反设计“原样副本、禁止修改、运行时自检对照原版输出”，已交用户决定。本包第 3 步的同类排查不得修改这两处，也不得修改 frozenBaselines.ts；只在 notes 里确认它们仍是唯一剩余的同类写法。"
+    }
+  ],
+  "maxRunning": 1
+}

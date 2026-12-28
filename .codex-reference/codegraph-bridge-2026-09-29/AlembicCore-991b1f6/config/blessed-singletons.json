@@ -1,0 +1,215 @@
+{
+  "schemaVersion": 1,
+  "owner": "AlembicCore",
+  "title": "Blessed singletons — exhaustive doctrine exception list (AD4)",
+  "doctrineRef": "AD0 side-effect doctrine (user-confirmed 2026-06-12): no import-time work; effects behind injected, disposable boundaries; mandatory listener disposal; module-scope mutable state only inside managed lifecycles; blessed singletons enumerated here exhaustively — a module-scope singleton or mutable cache NOT on this list is a doctrine violation, not an implicit exception. Census evidence: P2 state-root ad4-core-doctrine-census-2026-06-12.md.",
+  "blessed": [
+    {
+      "id": "path-guard",
+      "module": "src/shared/PathGuard.ts",
+      "export": "pathGuard (default)",
+      "kind": "eager-singleton",
+      "owner": "AlembicCore window",
+      "reason": "Process-global write-safety boundary; only unbypassable as a singleton. 53 cross-repo direct imports; two-layer checks rated healthy by the AD findings.",
+      "lifecycle": "process; configure() per host start; exclusion verdict frozen per configure (documented staleness policy)",
+      "resetHook": "_reset (test-only)"
+    },
+    {
+      "id": "timer-registry",
+      "module": "src/shared/TimerRegistry.ts",
+      "export": "timerRegistry",
+      "kind": "eager-singleton",
+      "owner": "AlembicCore window",
+      "reason": "The disposal manager itself — the boundary other effects dispose through. Idempotent dispose, unref discipline, post-dispose registration diagnostics (CO3 C8).",
+      "lifecycle": "process; dispose() at shutdown",
+      "resetHook": "_resetForTesting"
+    },
+    {
+      "id": "logger",
+      "module": "src/infrastructure/logging/Logger.ts",
+      "export": "Logger (static instance)",
+      "kind": "static-lazy-singleton",
+      "owner": "AlembicCore window",
+      "reason": "Winston logger with in-place reconfiguration preserving module-level references; transports are the managed resource.",
+      "lifecycle": "process; getInstance(config) reconfigures in place; close() releases transports",
+      "resetHook": "instance.close() + instance=null (test idiom)"
+    },
+    {
+      "id": "config-loader",
+      "module": "src/infrastructure/config/ConfigLoader.ts",
+      "export": "ConfigLoader (static getInstance)",
+      "kind": "static-lazy-singleton",
+      "owner": "AlembicCore window",
+      "reason": "Single parsed-config authority per process; construction-time file reads (no import-time work).",
+      "lifecycle": "process",
+      "resetHook": null
+    },
+    {
+      "id": "drizzle-handle",
+      "module": "src/infrastructure/database/drizzle/index.ts",
+      "export": "_drizzle via getDrizzle/initDrizzle",
+      "kind": "lazy-module-singleton",
+      "owner": "AlembicCore window",
+      "reason": "better-sqlite3 single-connection design; raw db and ORM share one handle. Known limitation (t1 probe): no :memory: targeting, global mutation — the recorded removal trigger for the drizzle keep-alive row is a future test-fixture facade, not an AD4 repair.",
+      "lifecycle": "process; initialized by DatabaseConnection.connect()",
+      "resetHook": "resetDrizzle"
+    },
+    {
+      "id": "enhancement-registry",
+      "module": "src/core/enhancement/index.ts",
+      "export": "_instance (lazy EnhancementRegistry)",
+      "kind": "lazy-module-singleton",
+      "owner": "AlembicCore window",
+      "reason": "Registry of the 16 stateless enhancement packs (constant-class instances); built once on first use.",
+      "lifecycle": "process; deterministic rebuild on restart",
+      "resetHook": null
+    },
+    {
+      "id": "discoverer-registry",
+      "module": "src/core/discovery/index.ts",
+      "export": "_registry (lazy DiscovererRegistry)",
+      "kind": "lazy-module-singleton",
+      "owner": "AlembicCore window",
+      "reason": "Project-type discoverer catalog; built once on first use.",
+      "lifecycle": "process; deterministic rebuild on restart",
+      "resetHook": "resetDiscovererRegistry"
+    },
+    {
+      "id": "knowledge-graph-service",
+      "module": "src/service/knowledge/KnowledgeGraphService.ts",
+      "export": "instance via initKnowledgeGraphService/getKnowledgeGraphService",
+      "kind": "init-once-handle",
+      "owner": "AlembicCore window",
+      "reason": "Host wires the edge repository once at startup; consumers read the handle (constructed injection at the composition root, held as a module handle).",
+      "lifecycle": "process; re-init on host restart",
+      "resetHook": null
+    },
+    {
+      "id": "bootstrap-session-manager",
+      "module": "src/workflows/surfaces/host-agent/session/SessionSupport.ts",
+      "export": "sessionManagers (lazy per dataRoot)",
+      "kind": "lazy-module-singleton",
+      "owner": "AlembicCore window",
+      "reason": "Host-agent bootstrap sessions; managers are keyed by dataRoot and persist session/lease snapshots under .asd/bootstrap-sessions so process restarts can resume by bootstrapSessionRef.",
+      "lifecycle": "process plus dataRoot-local durable index; sessions expire by 2h TTL; same-project concurrent bootstrap is refused as bootstrap_in_progress",
+      "resetHook": "_resetGenerateSessionManagersForTesting"
+    },
+    {
+      "id": "ast-grammar-family",
+      "module": "src/core/ast/* (parserInit.ts, index.ts, lang-*.ts _grammar x10)",
+      "export": "WASM runtime, grammar-load cache and plugin registration lifecycle",
+      "kind": "lazy-native-handle-family",
+      "owner": "AlembicCore window",
+      "reason": "Core owns the process WASM runtime. Unchanged grammar bytes reuse one Language load per path; initialization and plugin registration share in-flight promises. Explicit reload still observes new or repaired grammar bytes.",
+      "lifecycle": "process-owned WASM modules (no unloading API); one current fingerprint/promise per registered grammar path; one pending initialization and registration; reload revisions coalesce refreshes, failed loads remain retryable",
+      "resetHook": "_resetForReload (invalidates registration; does not unload WASM)"
+    },
+    {
+      "id": "ast-analyzer-caches",
+      "module": "src/core/AstAnalyzer.ts",
+      "export": "_langPlugins (plugin registry), _parserCache (parser cache)",
+      "kind": "bounded-cache",
+      "owner": "AlembicCore window",
+      "reason": "Both maps are bounded by the registered language set (about a dozen entries); replacement/reset disposes each owned Parser, and failed grammar binding releases the unregistered instance. Returned Trees remain caller-owned.",
+      "lifecycle": "process registry; parser cache bounded by language count with explicit native disposal",
+      "resetHook": "_resetAstParserCacheForTesting"
+    },
+    {
+      "id": "memo-caches",
+      "module": "src/shared/isOwnDevRepo.ts (_cache/_excludeCache), src/shared/developerIdentity.ts (_cached), src/service/guard/GuardPatternUtils.ts (_regexCache)",
+      "export": "memoization caches",
+      "kind": "bounded-memo-family",
+      "owner": "AlembicCore window",
+      "reason": "Per-key memoization bounded by distinct probed paths / one identity value / distinct guard rule patterns; deterministic recomputation.",
+      "lifecycle": "process",
+      "resetHook": "_resetDevRepoCache (isOwnDevRepo); others rebuild deterministically"
+    }
+  ],
+  "constantClass": {
+    "note": "NOT singletons under the doctrine — deterministic constant construction with no I/O and no mutation after build: the 16 enhancement pack instances (core/enhancement/*-enhancement.ts), language tables (shared/LanguageProfiles.ts, shared/LanguageService.ts lazy regex), CallSiteExtractor._extractors literal map, ASTChunker set-once wiring probes."
+  },
+  "notInThisRepo": {
+    "ModelRegistry/getModelRegistry": "AlembicAgent owns it (zero hits in Core src/); the Agent AD4 leg rules its disposition",
+    "F2 Alembic-side sites": "auth TOKEN_SECRET, SSE sessions, RateLimiter buckets, guard handler review state, DaemonJobRunner fallbacks, HttpServer listeners — all lib/ paths owned by the Alembic AD4 leg"
+  },
+  "lintExemptions": [
+    {
+      "file": "src/core/AstAnalyzer.ts",
+      "binding": "_langPlugins",
+      "blessedId": "ast-analyzer-caches",
+      "reason": "Plugin registry bounded by the registered language set (AD4 S11)."
+    },
+    {
+      "file": "src/core/AstAnalyzer.ts",
+      "binding": "_parserCache",
+      "blessedId": "ast-analyzer-caches",
+      "reason": "Parser cache bounded by language set; replacement/reset disposes native instances; test reset hook present (AD4 S11)."
+    },
+    {
+      "file": "src/core/ast/index.ts",
+      "binding": "_loaded",
+      "blessedId": "ast-grammar-family",
+      "reason": "Completed plugin-registration flag; invalidated by _resetForReload and published only after an asynchronous registration pass finishes."
+    },
+    {
+      "file": "src/core/ast/index.ts",
+      "binding": "reloadRevision",
+      "blessedId": "ast-grammar-family",
+      "reason": "Single invalidation counter owned by the shared plugin-loading lifecycle; requests received during a pass schedule a subsequent refresh, preventing stale registration from overwriting updated grammar."
+    },
+    {
+      "file": "src/core/ast/parserInit.ts",
+      "binding": "grammarLoads",
+      "blessedId": "ast-grammar-family",
+      "reason": "Bounded by registered grammar resource paths; each retains only the current content fingerprint and one successful/in-flight Language promise; failed entries are evicted for retry."
+    },
+    {
+      "file": "src/core/ast/parserInit.ts",
+      "binding": "_initialized",
+      "blessedId": "ast-grammar-family",
+      "reason": "Set-once tree-sitter namespace init flag (AD4 S10)."
+    },
+    {
+      "file": "src/infrastructure/vector/ASTChunker.ts",
+      "binding": "_astReady",
+      "constantClass": true,
+      "reason": "Set-once ast-availability wiring probe (AD4 census M5, constant-class after init)."
+    },
+    {
+      "file": "src/service/guard/GuardPatternUtils.ts",
+      "binding": "_regexCache",
+      "blessedId": "memo-caches",
+      "reason": "Per-pattern regex memo bounded by the loaded guard rule set (AD4 M4)."
+    },
+    {
+      "file": "src/workflows/surfaces/host-agent/session/SessionSupport.ts",
+      "binding": "sessionManagers",
+      "blessedId": "bootstrap-session-manager",
+      "reason": "Per-dataRoot GenerateSessionManager cache with durable .asd/bootstrap-sessions index and test reset hook."
+    },
+    {
+      "file": "src/shared/LanguageProfiles.ts",
+      "binding": "LANG_TO_FAMILY_MAP",
+      "constantClass": true,
+      "reason": "Built at module top from static tables, never mutated after (AD4 census M3, constant-class)."
+    },
+    {
+      "file": "src/shared/LanguageProfiles.ts",
+      "binding": "FAMILY_MAP",
+      "constantClass": true,
+      "reason": "Built at module top from static tables, never mutated after (AD4 census M3, constant-class)."
+    },
+    {
+      "file": "src/shared/isOwnDevRepo.ts",
+      "binding": "_cache",
+      "blessedId": "memo-caches",
+      "reason": "Per-path memoization with _resetDevRepoCache hook (AD4 M1)."
+    },
+    {
+      "file": "src/shared/isOwnDevRepo.ts",
+      "binding": "_excludeCache",
+      "blessedId": "memo-caches",
+      "reason": "Per-path exclusion memo with reset hook + documented staleness policy (AD4 M1/C6)."
+    }
+  ]
+}

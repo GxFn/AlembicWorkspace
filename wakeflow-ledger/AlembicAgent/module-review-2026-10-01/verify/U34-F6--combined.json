@@ -1,0 +1,12 @@
+{
+  "id": "U34-F6",
+  "verdict": "confirmed",
+  "reachable": "yes",
+  "adjustedSeverity": "low",
+  "behaviorChange": "internal",
+  "reasoning": "代码行为属实：append（ConversationStore.ts:117-147）先无条件写 {id}.jsonl，再在索引里 find；找不到条目时没有任何分支、日志或诊断，索引不更新。探针 tmp/review-probes/U34-F6/orphan.probe.test.ts 复现：对 'client-made-id' append 后文件存在、list 长度仍为 1；cleanup({maxAgeDays:-1}) 不删除该文件；对 delete 过的 id 再 append 会复活文件但不回到索引，load 仍能读出历史。没有注释、测试或上一轮台账（files.json R06 条目 findings 为空）把这一点记为有意设计；测试中所有 append 都先 create。可达性：宿主 Alembic/lib/http/routes/ai.ts:506-523 对请求体 conversationId（http-requests.ts:349 仅 z.string().optional()）不做存在性校验直接 load+append。但削弱严重度的事实：①唯一一方客户端 AlembicDashboard（src/api/ai.ts:108）从不发送 conversationId，每次都走 create；只有外部/手写 API 客户端才会触发。②宿主从不调用 list/cleanup/delete，没有会话列表 UI，因此审阅者所说『用户以为已保存但列表看不到』在当前产品中不可观察；load 仍读文件，客户端的上下文连续性并未受损。③实际损害只是索引外的孤儿文件逃离 100 条淘汰，需要客户端持续发送大量不同的未知 id 才会形成明显增长。因此行为与可观测性缺失（静默跳过分支违反仓库日志规则）属实，但影响限于本地磁盘残留，严重度下调为 low。scope 也不必是 cross-repo：可在 Agent 内自动登记条目并记日志，宿主无需改动。",
+  "realCallChain": "Dashboard 不触发；外部 API 客户端 POST /api/v1/ai/chat {conversationId:'x'} → Alembic/lib/http/routes/ai.ts:517 new ConversationStore(dataRoot)（无 WriteZone）→ :519 convStore.load('x')（返回 [] 或孤儿文件内容）→ :520 convStore.append('x', user) → ConversationStore.append 写 .asd/conversations/x.jsonl，index.find 未命中，静默跳过 → :555 再 append assistant 回复，同样不登记 → 响应把 'x' 作为 conversationId 返回。",
+  "probe": "tmp/review-probes/U34-F6/orphan.probe.test.ts：npx vitest run --config tmp/review-probes/vitest.probe.config.mts --maxWorkers=1 U34-F6 → 1 passed；断言 orphan=true、list 长度=1、cleanup 后孤儿仍在、delete 后再 append 文件复活且不在索引。",
+  "fixGuidance": "在 append 的 `if (entry)` 外补 else 分支：自动登记新条目（category 'user'、title 取首条 user 消息前 60 字、messageCount=1），复用 create 的 MAX_CONVERSATIONS 淘汰逻辑（抽成私有方法），并用 #log('warn'|'info') 记录『unknown conversation id registered on append』及 id；同时补一条 test/memory-context.test.ts 回归用例。这样只改 Agent 内部，宿主无需配合。若改为拒绝写入，则宿主 /api/v1/ai/chat 需在 id 不存在时改走 create，属 cross-repo，须用户决定，不建议作为首选。",
+  "contractRisk": "自动登记方案：ConversationStore 公开方法签名不变，list() 结果会多出此前不可见的条目，宿主当前不消费 list，无对外影响；与待决事项①–⑥无关。拒绝方案会改变宿主 /ai/chat 对外行为（返回新 id），属 cross-repo。"
+}

@@ -1,0 +1,264 @@
+{
+  "unitId": "U08",
+  "moduleSummary": "U08 覆盖工具层的目录与 schema 查询契约：src/tools/index.ts 是工具层聚合再导出；CapabilityCatalog 是泛型 manifest 注册表加 flat schema 投影；CapabilityManifest.ts 是 kernel 合同的旧类型入口；UnifiedToolCatalog 在 CapabilityCatalog 之上叠加 ToolDefinition（handler、modelOverrides）、router 绑定和 lazy 展开状态；schemaQuery.ts 是 AgentRuntime 消费任意宿主 schema 目录的唯一入口（新 querySchemas 端口优先，旧方法探测兜底），负责冻结授权快照、校验宿主返回并按 selection 重新收窄。校验与授权快照（schemaQuery）质量高、测试充分（tool-schema-projection 与 tool-system 共 156 条用例通过）。主要问题集中在 UnifiedToolCatalog：生产宿主只把它当作只写的 manifest 袋子（Dashboard/Skill manifest 注册后无人读取，setRouter 无调用方，getInternalTool 无消费者），而它的 lazy 展开状态挂在进程级单例上、永不重置；AgentRuntime 每次 reactLoop 只查询一次 schema，所以这套机制在单次运行内不起作用，跨运行时反而会让未用过的工具丢失参数 schema。生产路径当前不受影响，因为宿主的 capabilityCatalog 是 RuntimeCapabilityCatalog，它忽略 mode。schemaQuery 还有一个次要契约缺口：它不按 selection 过滤宿主返回的 unavailable 条目，也不拒绝重名 schema。",
+  "files": [
+    {
+      "path": "src/tools/index.ts",
+      "readCompletely": true,
+      "lines": 13,
+      "responsibility": "工具层内部聚合入口，把 catalog（CapabilityCatalog、CapabilityManifest 类型、UnifiedToolCatalog）、kernel 合同（context/decision/handler/presenter/request/result/routing）、runtime、toolsets 和 WorkflowRegistry 再导出给包根 src/index.ts。它不是 package.json 的公开子路径，不拥有任何实现；schemaQuery.ts 有意不导出（仅 AgentRuntime 内部使用）。",
+      "interface": [
+        {
+          "name": "export * from catalog/kernel/runtime/toolsets/workflow",
+          "kind": "re-export",
+          "contract": "只做 ESM 再导出，没有运行时逻辑；`export *` 不转发 default 导出，所以 CapabilityCatalog/UnifiedToolCatalog 的 default 导出不会经包根暴露。kernel 的 manifest/toolSchema/toolSelection/availability 不直接导出，manifest 类型经 CapabilityManifest.ts 转发。"
+        }
+      ],
+      "consumers": [
+        "src/index.ts:5（包根 `export * from './tools/index.js'`，构成 @alembic/agent 根公开面）",
+        "../Alembic/lib/injection/modules/AgentModule.ts:8（经包根导入 UnifiedToolCatalog、WorkflowRegistry）",
+        "../Alembic/lib/injection/ServiceMap.ts:26（经包根导入 UnifiedToolCatalog 类型）",
+        "../Alembic/lib/tools/adapters/DashboardOperations.ts:1、SkillCapabilities.ts:1（经包根导入 ToolCapabilityManifest 类型）"
+      ],
+      "dependencies": [
+        "./catalog/*",
+        "./kernel/{context,decision,handler,presenter,request,result,routing}.js",
+        "./runtime/index.js",
+        "./runtime/toolsets/index.js",
+        "./workflow/WorkflowRegistry.js"
+      ],
+      "failureHandling": "无运行时逻辑，不涉及错误、取消或部分结果。",
+      "testCoverage": "test/contract-surface.test.ts 与 config/agent-public-api-signatures.json 冻结根公开面（15 个子路径 / 451 个绑定），间接覆盖本文件的再导出集合。",
+      "layerFit": "合适：tools 层聚合点只依赖 tools 内部模块，符合 tools → shared 的分层契约。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/tools/catalog/CapabilityCatalog.ts",
+      "readCompletely": true,
+      "lines": 112,
+      "responsibility": "泛型能力 manifest 注册表：按 id 注册、拒绝重复、注销、按 surface/lifecycle/ids 列表（禁用项不参与发现），并实现 ToolSchemaQueryPort：用 kernel 的 selectToolActions 按注册 id 选择，返回原始 flat 参数 schema（full 时深拷贝，lightweight 时空参数）。它不拥有 handler、执行、可用性快照或内置 action envelope。",
+      "interface": [
+        {
+          "name": "CapabilityListFilter",
+          "kind": "interface",
+          "contract": "{ surface?, lifecycle?, ids?: readonly string[] | null }；ids 为 null/缺省表示不限制，空数组表示什么都不选。类型允许 lifecycle='disabled'，但 list 实现对它永远返回空数组（见 U08-F05）。"
+        },
+        {
+          "name": "CapabilityCatalog",
+          "kind": "class (implements ToolSchemaQueryPort)",
+          "contract": "constructor(manifests=[]) 逐个 register；register(manifest) 在 id 为空或重复时抛 Error，存储的是调用方传入的引用；registerAll 遇到第一个失败就抛错，之前注册的保留（部分注册）；unregister(id) 返回 boolean；has/getManifest（返回活引用或 null）；list(filter) 返回过滤后的 manifest 引用数组，lifecycle 为 'disabled' 的项永远排除；toToolSchemas(ids) = querySchemas({selection: ids}).schemas；querySchemas(query) 只看 selection 与 mode，selection 非法时由 selectToolActions/snapshotToolSelection 抛 Error，返回 {schemas, allowedTools}，泛型工具的 allowedTools 值为 null（不臆造动作词汇）；protected projectSchema(manifest, query) 供子类覆盖；size getter。全部同步，不涉及取消。"
+        },
+        {
+          "name": "default (CapabilityCatalog)",
+          "kind": "default export",
+          "contract": "与具名导出同一个类；包根 `export *` 不转发 default，深路径也不在 package exports 中，外部实际不可达。"
+        }
+      ],
+      "consumers": [
+        "src/tools/catalog/UnifiedToolCatalog.ts:16（基类）",
+        "src/agent/runtime/AgentRuntime.ts:2214-2241（经 queryToolSchemas 把 container 中的 capabilityCatalog 当作 ToolSchemaQueryPort 使用；生产宿主注入的是 RuntimeCapabilityCatalog，不是本类）",
+        "src/tools/index.ts:1 → src/index.ts（根公开面）",
+        "../Alembic/lib/injection/modules/AgentModule.ts:76（经继承的 register() 向 UnifiedToolCatalog 写入 Dashboard/Skill manifest）"
+      ],
+      "dependencies": [
+        "#tools/kernel/manifest.js（类型）",
+        "#tools/kernel/toolSchema.js（类型）",
+        "#tools/kernel/toolSelection.js（selectToolActions）"
+      ],
+      "failureHandling": "注册错误同步抛 Error；selection 非法时由 kernel 抛 Error；description 只按类型信任（缺失时 lightweight 投影会抛 TypeError，但宿主 manifest 有 TS 类型约束）。没有 I/O、取消或超时。",
+      "testCoverage": "test/tool-schema-projection.test.ts（generic schema query compatibility：flat schema 保留、selection 收窄、空 selection）、test/tool-system.test.ts（registration 相关）。缺口：list() 的 surface/lifecycle/ids 过滤没有直接测试，lifecycle='disabled' 的筛选语义也没有测试。",
+      "layerFit": "合适：tools/catalog 只依赖 kernel 合同。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/tools/catalog/CapabilityManifest.ts",
+      "readCompletely": true,
+      "lines": 18,
+      "responsibility": "旧 catalog 类型入口：只用 type-only 方式再导出 kernel/manifest.ts 的 15 个能力合同类型和 kernel/toolSchema.ts 的 ToolSchemaProjection，没有运行时代码。合同归 kernel，本文件不定义任何类型。",
+      "interface": [
+        {
+          "name": "CapabilityAbortMode, CapabilityAuditLevel, CapabilityKind, CapabilityLifecycle, CapabilityPolicyProfile, CapabilitySurface, ToolCapabilityManifest, ToolEvalProfile, ToolExample, ToolExecutionProfile, ToolExternalTrustProfile, ToolFailureMode, ToolGovernanceProfile, ToolRiskProfile",
+          "kind": "type re-export",
+          "contract": "与 src/tools/kernel/manifest.ts 定义一致；只在编译期存在。"
+        },
+        {
+          "name": "ToolSchemaProjection",
+          "kind": "type re-export",
+          "contract": "来自 kernel/toolSchema.ts：{ name: string; description: string; parameters: Record<string, unknown>; [key: string]: unknown }。"
+        }
+      ],
+      "consumers": [
+        "src/tools/index.ts:2 → 包根（例如 ../Alembic/lib/tools/adapters/DashboardOperations.ts:1、SkillCapabilities.ts:1 的 ToolCapabilityManifest 类型）"
+      ],
+      "dependencies": [
+        "../kernel/manifest.js",
+        "../kernel/toolSchema.js"
+      ],
+      "failureHandling": "仅类型，不涉及。",
+      "testCoverage": "由 tsc 与公开签名快照（config/agent-public-api-signatures.json，类型不计运行时绑定）间接覆盖。",
+      "layerFit": "合适：作为兼容转发保留，实体合同在 kernel。头注释的“兼容旧类型入口”属实。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/tools/catalog/UnifiedToolCatalog.ts",
+      "readCompletely": true,
+      "lines": 305,
+      "responsibility": "在 CapabilityCatalog 之上存储 ToolDefinition（handler、风险/治理/执行 profile、按模型覆盖），把 definition 派生成 manifest（owner 写死 'core'、lifecycle 写死 'active'、按 sideEffect/allowInRemoteMcp 推导 surfaces），并提供 handler 查询、可选 router 绑定、InternalToolHandlerStore 兼容视图，以及按模型覆盖与 lazy 展开（mixed/lightweight）的 schema 投影。它不执行工具，不持有可用性快照；生产中只被当作 Dashboard/Skill manifest 存储（toolRegistry 单例）。",
+      "interface": [
+        {
+          "name": "ToolHandler",
+          "kind": "type",
+          "contract": "(args: Record<string, unknown>, context: Record<string, unknown>) => unknown | Promise<unknown>；本层不保证取消，也不保证 context 的形状。"
+        },
+        {
+          "name": "ToolDefinition",
+          "kind": "interface",
+          "contract": "{ id, title, description, kind, inputSchema, outputSchema?, risk, governance, execution, handler, modelOverrides?: Record<glob, {description?, inputSchema?}> }；glob 只支持单个 '*'，按声明顺序取首个匹配（上一轮台账记录为有意设计）。"
+        },
+        {
+          "name": "UnifiedToolCatalog",
+          "kind": "class (extends CapabilityCatalog, implements InternalToolHandlerStore)",
+          "contract": "constructor(defs=[])；registerDefinition(def) 在 #defs 或基类已有同 id 时抛 Error（先注册 manifest 再写 #defs，没有半写状态）；registerDefinitions 逐个注册，失败时保留已注册的部分；unregister(id) 同时清理 manifest、definition 和展开状态；setRouter/getRouter 保存可选的 ToolRouterContract（生产中没有 setRouter 调用方）；getHandler/getDefinition 对仅有 manifest 的项返回 null；getInternalTool(name) 返回 InternalToolHandlerEntry 或 null（handler 经 unknown 转型）；toToolSchemasForModel(ids, model)、toLightweightSchemas(ids)、toMixedSchemas(ids, model, firstRound) 都是 querySchemas 的包装；markExpanded/markExpandedAll/resetExpanded 修改实例级展开集合，不校验 id；projectSchema 覆盖规则：mode='lightweight'，或 mode='mixed' 且非 firstRound 且未展开 → 空参数 schema，否则有 definition 且带 model 时套用模型覆盖（structuredClone）；definitionCount/expandedCount/listDefinitionIds 用于检视。全部同步。"
+        },
+        {
+          "name": "default (UnifiedToolCatalog)",
+          "kind": "default export",
+          "contract": "与具名导出同一个类；经包根不可达。"
+        }
+      ],
+      "consumers": [
+        "../Alembic/lib/injection/modules/AgentModule.ts:73-80（toolRegistry 单例：new UnifiedToolCatalog() 后用继承的 register() 写入 DASHBOARD_OPERATION_MANIFESTS 与 SKILL_CAPABILITY_MANIFESTS）",
+        "../Alembic/lib/injection/modules/AgentModule.ts:117 → src/agent/service/AgentRuntimeBuilder.ts:97-99（作为 toolRegistry 传入 AgentRuntime；调用 getRouter?.()，因为没有 setRouter，结果恒为 null）",
+        "../Alembic/lib/injection/ServiceMap.ts:204（类型声明）",
+        "src/agent/runtime/AgentRuntimeTypes.ts:214（RuntimeConfig.toolRegistry 的具体类型）",
+        "src/agent/runtime/AgentRuntime.ts:207-210（保存 toolRegistry 并做 getRouter?.() 兜底）",
+        "src/agent/runtime/toolPipeline/duplicateCache.ts:51-56（getManifest?.(toolId) 用于判断重复调用缓存；运行时工具 id 如 code/graph 不在这里注册，所以恒为 null）"
+      ],
+      "dependencies": [
+        "#tools/catalog/CapabilityCatalog.js",
+        "#tools/kernel/index.js（InternalToolHandler、InternalToolHandlerEntry、InternalToolHandlerStore、ToolRouterContract 类型）",
+        "#tools/kernel/manifest.js（类型）",
+        "#tools/kernel/toolSchema.js（类型）"
+      ],
+      "failureHandling": "重复注册同步抛 Error，不产生半写状态；其余查询对未知 id 返回 null。展开状态没有作用域，也不会自动重置（见 U08-F01）；没有日志或诊断（纯数据结构），按类型信任 definition。",
+      "testCoverage": "test/tool-system.test.ts:874-925（投影、getInternalTool、轻量/混合、unregister 清理、重复注册拒绝）；test/tool-schema-projection.test.ts:289-436（带冒号的裸模型 id、apiModelId 匹配、firstRound 与展开的 lazy 行为、包装方法与 querySchemas 等价）。缺口：没有测试覆盖 AgentRuntime 跨多次 reactLoop 复用同一个目录实例时的展开状态；definitionToManifest 的 surfaces/evals 推导也没有断言。",
+      "layerFit": "目录位置合适（tools/catalog），但承担了生产中无人使用的职责：handler 存储、router 绑定和 InternalToolHandlerStore 兼容视图。真正的执行与 schema 投影分别由 ToolRouter 与 RuntimeCapabilityCatalog 负责。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/tools/catalog/schemaQuery.ts",
+      "readCompletely": true,
+      "lines": 286,
+      "responsibility": "AgentRuntime 读取宿主 schema 目录的唯一入口：调用前冻结 selection 快照；新端口（querySchemas）优先，同步性与结果形状不合法时一律拒绝；没有新端口时按固定优先级探测旧方法（toMixedSchemasForActions/toToolSchemasForActions/toMixedSchemas/toToolSchemasForModel/toToolSchemas），并发出 legacy 与降级诊断；最后按 selection（新端口还要与宿主 allowedTools 求交）重新筛选 schema、收窄 action enum、重算 allowedTools。它不执行工具，不计算宿主可用性，也不重新校验 schema 参数结构。",
+      "interface": [
+        {
+          "name": "queryToolSchemas(catalog: unknown, query: ToolSchemaQuery, onLegacy: (method: string) => void): ToolSchemaQueryResult",
+          "kind": "function",
+          "contract": "selection 非法 → 同步抛 Error（在接触 catalog 之前）。catalog 不是对象，或旧目录没有任何已知方法 → 返回 {schemas: [], allowedTools: {}}，本层不打日志（AgentRuntime:770-780 在空投影时补发 warn）。新端口返回 thenable → 观察迟到失败后抛 'must return synchronously'；结果、schemas 条目、allowedTools 或 unavailable 不合法 → 抛 Error，不回退到旧方法。旧路径：onLegacy(method) 只做观察，失败只记 warn；请求 full 但只能用 mixed 时记 legacy_mode_degraded warn。返回值：schemas 只包含 selection 与宿主授权的交集；action enum 收窄后为空的 schema 被丢弃；allowedTools 与保留的 schema 名对齐；新端口的 unavailable 原样透传（不按 selection 过滤，见 U08-F02）。没有取消或超时语义（同步）。"
+        }
+      ],
+      "consumers": [
+        "src/agent/runtime/AgentRuntime.ts:43,2214-2241（#initLoop:727 每次 reactLoop 调用一次；结果用作模型 schema、执行 allowedTools、诊断 recordStageToolset 与 tool_host_unavailable，以及 SystemPromptBuilder.injectToolAvailability 的输入）",
+        "宿主没有直接导入；../Alembic/lib/http/routes/ai.ts:719-729 自己实现了类似的新/旧端口探测（直连 querySchemas 或 toToolSchemas），没有经过本函数"
+      ],
+      "dependencies": [
+        "@alembic/core/logging（Logger）",
+        "#shared/observers.js（isThenable、observeSafely）",
+        "#tools/kernel/toolSchema.js（类型）",
+        "#tools/kernel/toolSelection.js（intersectToolActions、selectToolActions、snapshotToolActionAllowlist、snapshotToolSelection）"
+      ],
+      "failureHandling": "失败即关闭（fail-closed）：不合法的输入或返回都抛 Error，不用更宽的旧方法掩盖；异步端口被同步拒绝，迟到的 rejection 被静默观察（不记日志）；诊断回调失败只记 warn，不影响结果；空 catalog 短路本层不记日志，由调用方补 warn。",
+      "testCoverage": "test/tool-schema-projection.test.ts:496-1050 覆盖面很广：多能力合并、getter 重读快照、不合法 unavailable（含稀疏数组）、新/旧端口结果不合法、异步端口拒绝、旧方法优先级与 full/mixed 降级诊断、querySchemas 优先于旧方法、旧 provider 不放宽阶段动作、不合法 action 合同。缺口：重名 schema、宿主返回未被选择工具的 unavailable 条目都没有测试。",
+      "layerFit": "基本合适：目录查询适配属于 tools 层，只被 agent 层消费。旧方法探测分支在生产中不可达（唯一宿主注入的 RuntimeCapabilityCatalog 有 querySchemas），是否保留取决于待决事项③。",
+      "verdict": "minor-issues"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U08-F01",
+      "file": "src/tools/catalog/UnifiedToolCatalog.ts",
+      "line": 278,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "lazy 展开状态挂在进程级目录实例上、从不重置，且 AgentRuntime 每次运行只查询一次 schema：运行内无效，跨运行时让未用过的工具丢失参数 schema",
+      "evidence": "UnifiedToolCatalog.ts:227 `readonly #expandedToolIds = new Set<string>();`，230 `markExpanded(toolId: string): void { this.#expandedToolIds.add(toolId); }`，278-282 `const lightweight = query.mode === 'lightweight' || (query.mode === 'mixed' && !query.firstRound && !this.#expandedToolIds.has(manifest.id)); if (lightweight) { return super.projectSchema(manifest, { ...query, mode: 'lightweight' }); }`；CapabilityCatalog.ts:101-102 的轻量投影是 `{ type: 'object', properties: {} }`。驱动方 AgentRuntime.ts:2222 `const expandedCount = (catalog as { expandedCount?: number } | undefined)?.expandedCount ?? 0;`，2232 `firstRound: expandedCount === 0`；这次查询只在 #initLoop（AgentRuntime.ts:727）里执行一次，之后每轮复用 ctx.toolSchemas（960-963）；而 1697 `this.#markToolsExpanded(roundToolNames)` 是在轮次结束后才标记。resetExpanded 在 src 与 ../Alembic/lib 中都没有调用方。头注释 259-260 声称能把 token 成本从 50-80% 降到 20-30%。",
+      "failureScenario": "任何把 UnifiedToolCatalog（公开导出的类，也是 RuntimeConfig.toolRegistry 的声明类型）注册为 container 中 capabilityCatalog 的宿主，在单例目录上会这样：第 1 次 reactLoop 时 expandedCount=0，firstRound=true，全部工具给完整 schema，运行中调用了 tool A，A 被标记为已展开。同一进程里第 2 次 reactLoop（下一个维度、会话或任务）时 expandedCount=1，firstRound=false，除 A 以外的所有工具都只得到 `properties: {}`，而且整次运行都不会再刷新。模型调用 B 时不带任何参数，handler 校验失败或拿到错误的默认值，并且这个状态会一直累积到进程结束。运行内的 lazy 展开从未生效过，因为 schema 不会按轮重新查询。当前生产不受影响：宿主的 capabilityCatalog 是 RuntimeCapabilityCatalog，它忽略 mode/firstRound。",
+      "suggestedFix": "需要用户决定（待决事项②，公开面收窄）。上一轮台账（files.json 中 UnifiedToolCatalog 的 retentionReasons）记录过“first-round/full/lightweight/mixed behavior must remain”，因此不擅自删除。若保留：把展开集合改为运行作用域，例如在 ToolSchemaQuery 中新增 `expandedTools?: readonly string[]`，由 AgentRuntime 按 run 维护，并在每轮重新查询 schema 时传入；目录实例不再保存跨运行状态，markExpanded/resetExpanded 保留为兼容空操作，或只作用于未传 expandedTools 的旧调用。若决定收窄：删除 mixed/lightweight 的 lazy 分支与 markExpanded 系列方法。两种方案都会改变公开类的方法语义或签名，属于 public-api 变更；生产宿主行为不变。还需补一个“同一个目录跨两次 reactLoop”的回归测试。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U08-F02",
+      "file": "src/tools/catalog/schemaQuery.ts",
+      "line": 210,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "新端口返回的 unavailable 条目不按调用方 selection 过滤，而 schemas/allowedTools 都被重新收窄，可能把阶段没请求的工具写进系统提示和诊断",
+      "evidence": "schemaQuery.ts:208-213 `const result = readModernResult(catalog.querySchemas(portQuery)); return { ...projectQueryResult(selection, result.schemas, result.allowedTools), ...(result.unavailable !== undefined ? { unavailable: result.unavailable } : {}), };`，readModernResult 90-118 只校验形状，不按 selection 过滤。消费方 AgentRuntime.ts:751-757 对每一条都 `diagnosticsCollector.warn({ code: 'tool_host_unavailable', ... })`，并在 759-770 经 SystemPromptBuilder.injectToolAvailability 把它们写进系统提示：“宿主没有接线下列工具……不要调用”。目前只有 RuntimeCapabilityCatalog.ts:55-57 自己用 isToolActionAllowed(selected, ...) 过滤。",
+      "failureScenario": "第二个实现 ToolSchemaQueryPort 的宿主（契约 kernel/toolSchema.ts 没有要求 unavailable 必须限定在 selection 内）返回全局可用性，例如 `unavailable: [{tool:'memory', reason:'store missing'}]`，而当前阶段 selection 只有 `{code:['read']}`。结果：schemas 与 allowedTools 都被正确收窄到 code，但系统提示会额外告诉模型“memory 不可用，不要调用”，诊断里出现与本阶段无关的 tool_host_unavailable 警告，阶段工具集诊断因此失真，提示词也多了无关噪音。同一模块对 schema 不信任宿主、对 unavailable 却信任宿主，两者不一致。",
+      "suggestedFix": "在 queryToolSchemas 的新端口分支，用调用前的 selection 快照过滤 reasons：selection 为 null/undefined 时全部保留；为数组时保留 tool 在数组中的条目；为 allowlist 时保留 `Object.hasOwn(selection, tool)` 且（条目值为 null/undefined，或没有 action，或 action 在列表中）的条目。被过滤掉的条数记一条 debug/info 诊断。不改变公开签名；只影响不符合约定的宿主（当前生产宿主已自行过滤，行为不变）。补一个测试：自定义端口返回未选择工具的 unavailable 条目。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U08-F03",
+      "file": "src/tools/catalog/UnifiedToolCatalog.ts",
+      "line": 149,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "UnifiedToolCatalog 的 definition/handler/router/InternalToolHandlerStore 表面在生产中没有消费者，toolRegistry 单例实际是只写的 manifest 袋子",
+      "evidence": "UnifiedToolCatalog.ts:149-155 `setRouter(...)`/`getRouter()`：src、../Alembic/lib、../Alembic/bin 中都没有 setRouter 调用，所以 AgentRuntimeBuilder.ts:99 `this.#toolRegistry.getRouter?.()` 与 AgentRuntime.ts:210 `config.toolRegistry.getRouter?.()` 的兜底恒为 null。193-212 的 `getInternalTool` 实现了 InternalToolHandlerStore，但 kernel/handler.ts:60 的这个接口没有任何读取方；registerDefinition/getHandler/getDefinition/modelOverrides 只在 test 中使用。宿主 AgentModule.ts:73-80 只做 `new UnifiedToolCatalog()` 加上继承的 `catalog.register(m)`（Dashboard/Skill manifest）；读取 toolRegistry 的只有 duplicateCache.ts:51-56 的 `registry.getManifest?.(toolId)`，而 toolId 是运行时工具（code/graph/...），永远查不到这些 manifest，结果恒为 null。",
+      "failureScenario": "目前没有错误结果，只有维护负担和误导：读者会以为 handler/router 在这里注册并参与执行，实际上执行只走 ToolRouterAdapter，schema 只走 RuntimeCapabilityCatalog。宿主注册的 Dashboard/Skill manifest 没有任何读取路径，duplicateCache 依赖 getManifest 判断“只读工具”的逻辑实际不可能命中。getInternalTool 和 definitionToManifest 还把 owner 写死为 'core'，即便有人用它，所有权信息也是错的。",
+      "suggestedFix": "需要用户决定：待决事项②（公开面收窄，UnifiedToolCatalog 及其方法都在 451 个冻结绑定内）与①（重复调用缓存去留，duplicateCache 的 getManifest 判定依赖它）。决定之前不改代码。可选方向：收窄为纯 manifest 存储（删除 router/handler/InternalToolHandlerStore 与 definition 路径），同时删除 AgentRuntime/AgentRuntimeBuilder 中恒为 null 的 getRouter 兜底；或者让 duplicateCache 改为读取 RuntimeCapabilityCatalog/TOOL_REGISTRY 的风险声明。两者都属于公开面或跨仓变更。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U08-F04",
+      "file": "src/tools/catalog/schemaQuery.ts",
+      "line": 64,
+      "severity": "low",
+      "category": "error-handling",
+      "title": "宿主 schema 结果不校验名称唯一，重名会一路透传到 provider 请求",
+      "evidence": "schemaQuery.ts:64-75 的 readSchemas 只校验每条 `typeof name !== 'string' || !record(parameters)`；projectQueryResult 171-185 `schemas.filter(({ name }) => Object.hasOwn(allowedTools, name)).map(...)` 会保留同名的每一条；selectToolActions 用 Object.fromEntries 合并后，allowedTools 只剩一条。",
+      "failureScenario": "一个新端口或旧端口宿主（例如由两个来源拼接 schema 的目录）返回两条 name='code' 的 schema（可能还带不同的 action enum）。queryToolSchemas 原样返回两条，AgentRuntime 把它们交给 chatWithTools，provider API 以“tool names must be unique”之类的错误拒绝整个请求，运行在第一次模型调用时失败，错误信息不指向目录。另一种情况是 provider 容忍重名，模型看到两套相互矛盾的动作枚举。这违反了仓库规则“外部输入在进入核心流程前必须校验”。",
+      "suggestedFix": "在 readSchemas 中用 Set 记录 name，出现重复时抛 `new Error(`${error}: duplicate tool schema '${name}'`)`，与现有的 fail-closed 语义一致。不改变公开签名；当前生产宿主（TOOL_REGISTRY 键唯一）不受影响。补一个新/旧端口返回重名 schema 被拒绝的测试。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U08-F05",
+      "file": "src/tools/catalog/CapabilityCatalog.ts",
+      "line": 67,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "list({ lifecycle: 'disabled' }) 永远返回空数组，与 CapabilityListFilter 的类型承诺不符",
+      "evidence": "CapabilityCatalog.ts:14-18 `lifecycle?: CapabilityLifecycle;`（含 'disabled'）；61-67 `if (filter.lifecycle && manifest.lifecycle !== filter.lifecycle) { return false; } ... return manifest.lifecycle !== 'disabled';`",
+      "failureScenario": "管理或诊断调用方想列出被禁用的能力（例如在 Dashboard 展示“已禁用工具”），调用 `catalog.list({ lifecycle: 'disabled' })` 时，先通过 lifecycle 相等检查，再被最后一行排除，结果恒为 []，调用方会误以为没有禁用项。目前 src 和宿主中都没有调用 list()，所以属于下一个调用方会踩的坑；list 的过滤器也没有任何测试。",
+      "suggestedFix": "只在调用方没有显式请求 lifecycle 时排除 disabled：`return filter.lifecycle !== undefined || manifest.lifecycle !== 'disabled';`，querySchemas 内部调用 `this.list()` 的行为不变（依旧排除 disabled）。另一种做法是把 CapabilityListFilter.lifecycle 类型收窄为 `Exclude<CapabilityLifecycle, 'disabled'>`，但这是公开类型变更。补 list 过滤测试（surface/lifecycle/ids 及组合）。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U08-F06",
+      "file": "src/tools/catalog/UnifiedToolCatalog.ts",
+      "line": 2,
+      "severity": "low",
+      "category": "doc-drift",
+      "title": "UnifiedToolCatalog 的头注释与方法注释描述了不存在的协作方和不成立的行为",
+      "evidence": "第 4-5 行“合并 `CapabilityCatalog`（manifest 查询）和 `ToolRegistry`（handler 查询）。继承 `CapabilityCatalog` 以保持对 `ToolRouter` 的兼容。”：src/tools/runtime/router.ts 不读取任何 catalog。第 8 行“兼容 GovernanceEngine”：AlembicAgent/src、Alembic/lib、AlembicCore/src 中都不存在 GovernanceEngine。第 216-218 行“Override parent's toToolSchemas”：toToolSchemasForModel 是新增方法，不是覆盖。第 229 行“called after the tool is used in a round”与 259-260 行的 token 节省比例：运行时每次 reactLoop 只查询一次 schema（见 U08-F01），按轮展开不成立。第 32 行“Types inlined from deleted ToolDefinition.ts”。",
+      "failureScenario": "维护者依据注释判断“ToolRouter/GovernanceEngine 依赖本类、lazy 按轮生效”，于是不敢收窄这个类，或者在排查 schema 丢参数时被引导去查不存在的组件，延长定位时间。",
+      "suggestedFix": "把头注释改成当前事实（简体中文）：生产中作为 Dashboard/Skill manifest 存储；definition/handler/router 为兼容公开面；lazy 展开状态是实例级的，按运行查询时才生效。删除 GovernanceEngine/ToolRouter 兼容的说法和未经验证的 token 比例，并把 toToolSchemasForModel 的注释改为“包装”。只改注释，不影响公开面。",
+      "confidence": "high",
+      "scope": "local"
+    }
+  ],
+  "crossFileNotes": [
+    "两个“目录”并存且职责错位：宿主把 UnifiedToolCatalog 注册为 toolRegistry（只写 manifest），把 RuntimeCapabilityCatalog 注册为 capabilityCatalog（真正的 schema 与 allowedTools 来源）。AgentRuntime 又从 toolRegistry 取 router 兜底（恒为 null），从 toolRegistry 取 manifest 给 duplicateCache（恒为 null），从 capabilityCatalog 取 schema 与 expandedCount。RuntimeCapabilityCatalog.getManifest 恒返回 null（RuntimeCapabilityCatalog.ts:121-123），宿主 ../Alembic/lib/http/routes/ai.ts:197 的 ensureDirectToolAllowed 依赖 capabilityCatalog.getManifest 做直连工具治理判断，也拿不到 manifest。这条跨 U08 与 runtime/adapter 单元以及宿主，应与待决事项①②一并决定“manifest 的唯一来源”。",
+    "RuntimeConfig.toolRegistry 在 AgentRuntimeTypes.ts:214 被声明为具体类 UnifiedToolCatalog，而 AgentRuntimeBuilder.ts:20-23 用的是鸭子类型 ToolRegistryLike（只有 getRouter?），测试中还传入 RuntimeCapabilityCatalog `as never`。真实依赖只有 getRouter?/getManifest?，类型契约过宽且不一致，建议收窄为最小端口接口（公开类型变更，随待决事项②处理）。",
+    "AgentRuntime 的 lazy 驱动（AgentRuntime.ts:2222-2232 用 expandedCount 推 firstRound，1697 每轮 markExpanded）与 schema 只在 #initLoop 查询一次相互矛盾；RuntimeCapabilityCatalog 也维护了一个永不被读取的 #expandedTools（只用于 expandedCount）。lazy 机制在整条链上要么无效要么有害（U08-F01），建议在 agent/runtime 单元的审阅中一并处理。",
+    "../Alembic/lib/http/routes/ai.ts:719-729 自己实现了一份“querySchemas 优先，否则 toToolSchemas”的探测，绕过了 schemaQuery.ts 的同步性、形状校验和 selection 快照。宿主代码不在本仓审阅范围内，但 schemaQuery 头注释“新查询端口的唯一消费入口”在跨仓范围内不成立（跨仓，待决事项③）。",
+    "schemaQuery.ts 的旧方法探测分支（queryLegacySchemas、LegacySchemaCatalog、legacy_mode_degraded 诊断）在唯一生产宿主下不可达（RuntimeCapabilityCatalog 已实现 querySchemas），RuntimeCapabilityCatalog 上的 toMixedSchemasForActions 等包装也只为它和测试存在。是否收敛取决于待决事项③（单宿主假设与旧宿主兼容分支）。旧路径的 narrowSchemas 只收窄 action enum，不收窄内置 schema 的 description 与 params 分支（这些由 projectRegistrySchemas 按完整动作集生成），在旧路径下模型看到的描述会比 enum 宽。",
+    "CapabilityCatalog.ts:112 与 UnifiedToolCatalog.ts:305 的 default 导出：包根经 `export *` 不转发 default，package.json exports 中也没有 catalog 深路径，因此两处 default 导出在包外不可达，可随公开面收窄一起清理。"
+  ]
+}

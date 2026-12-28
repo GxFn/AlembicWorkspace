@@ -1,0 +1,13 @@
+# 跨文件依赖与索引职责
+
+Gate conclusion: 用户确认继续CodeGraph改造与逐文件架构整理。本轮证据来自固定SDK1.6真实隔离工程、Core公共ProjectContext、SDK SourceGraph与SQLite；基线Core cda3842、Main3ff21a0、Plugin ebbc817，均main且干净。旧8月Wakeflow Demand与此次用户直接开发无关，不改state/TODO/dispatch。
+
+已复现：SDK SourceGraph漏掉.mjs→.mts、.cjs→.cts；export-from无目标文件导致layers/map和DB依赖断链；内容等长且mtime恢复时startup catch-up误判fresh-noop。最小闭环是同一真实模块语法→统一源码候选解析→file-flow/export目标→module layers/map及SDK SourceGraph持久化→真实Main/Plugin消费；同时按正文hash判定代际新鲜性。
+
+Core实现后先完整验证提交，再验证既有Main/Plugin消费者。root为唯一构建者；子agent只调查/探针和独立审查。Agent并行脏改动、vendor、release快照、安装缓存不修改，不push/publish。Core旧源码只读参考在.codex-reference/codegraph-cross-file-2026-09-26。
+
+兼容设计：imports普通顺序/ref保持；re-export继续kind=exports、原specifier关系ID，补目标file ref和unresolved诊断，不伪造本地symbol。module层只将有source specifier的exports计为依赖，普通本地exports不计；SDK SourceGraph沿既有文件依赖imports边保存export-from，metadata记录来源形式，重复来源到同目标不重复计数。旧默认SourceGraph解析入口保持兼容。共享候选函数只负责路径候选，不读取配置或磁盘；ProjectContext继续使用捕获reader，SourceGraph继续使用已扫描knownPaths。更新SDK文件分析与SourceGraph投影身份，旧代际由既有身份规则全量重建，旧artifact仍可读取。
+
+新鲜性用与索引一致的UTF-8正文hash，size/mtime不作为跳过正文核验的证据；只触碰时间戳且内容相同仍noop。增加读取成本是明确的正确性取舍，不声称原子全项目快照。真实SDK全图探针已证resolver重读磁盘、同名节点碰撞与查询混合边；本轮不把无闭包的全图结果塞进认证file-flow，也不恢复已撤销SourceGraph公共查询或Agent占位ports。
+
+正式回归集中既有SourceGraphIndexer、ProjectContextFileFlow、ModuleLayersModule、ProjectMap、CodeGraphProjectContext/EndToEnd及现有Foundation重放测试；先RED再实现，验证普通export/import ref、删除/恢复目标、同源hash、重开代际与跨层行为。最后独立审查、Core check、Main/Plugin实际消费与产物验证。完整调用图接入设计记录公开API实测、frozen workspace输入闭包、碰撞处理、heuristic证据及实际消费方边界，不新建无人消费的contract。

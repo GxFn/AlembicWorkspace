@@ -1,0 +1,44 @@
+{
+  "verdicts": [
+    {
+      "findingId": "U31-F09",
+      "verdict": "confirmed",
+      "reasoning": "PipelineStrategy.ts L1462-1475 的 7 个 sourceIdentities 别名与 L1456-1460 的 3 个 stageNodeMap 别名确实没有生产写入方。宿主唯一的维度运行入口 ../Alembic/lib/recipe-pipeline/generate/execution/SessionExecutionBuilder.ts:429-500 的 AgentRunInput 只在 message.metadata.context、context、strategyContext、sharedState 上放 pcvStageNodeMap/pcvChainNodes（及下划线别名），没有任何 sourceIdentities / projectScopeSourceIdentities / stageNodeMap 键。宿主把来源身份写在 DI 容器 container.singletons._projectScopeSourceIdentities（RuntimeInitializer.ts:68）和自己的 runtime 对象上，只在 Agent 返回后的投影 AgentRunProjections.ts:322-371 里用，不传入 Agent。src 内无写入方，只有 test/AgentRuntime.test.ts:866 与 test/evidence-recording-phase-chain.test.ts:436 写入。所以生产上 sourceIdentities 恒为 null，L1476-1494 的 _sourceIdentities 注入和 L1503 的上下文投影不生效；config/implicit-keys.json 对 _sourceIdentities 的描述（PipelineStrategy 从多个别名解析后写入）在生产中没有实际来源。001241e 删掉了 _projectScopeSourceIdentities 这一个别名（PipelineStrategy 只删了 1 行），其余别名都留着。补充：问题的实质并非只是死代码。PcvNodeEvidenceRecorder 的来源引用归一化这项能力在宿主路径上没有接线，宿主改为在 Agent 外部做 referencedFiles 归一化。是接线还是删除，取决于单宿主决定，属于跨仓问题。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "依赖待决事项③（单宿主假设与旧宿主兼容分支）。决定之前不改代码，只在 config/implicit-keys.json 的 _sourceIdentities 条目补 unwiredReason，写明宿主当前不向 Agent 传来源身份，PCV 记录器的来源归一化在生产上不生效，并修正 purpose 描述。决定之后有两条路，二选一：(a) 宿主在 SessionExecutionBuilder 的 strategyContext.sharedState 上写一个规范键（建议 _sourceIdentities），Agent 删掉其余 6 个 sourceIdentities 别名和 3 个 stageNodeMap 别名，同时让 PcvNodeEvidenceRecorder.collectCanonicalSourceIdentities 收窄到同一个键；(b) 确认 Agent 内不需要来源身份，就整体删除注入分支和记录器的对应读取。两条路都会改变 strategyContext/message context 接受的键集合，测试里的两处写入也要随之调整，按 cross-repo 处理。",
+      "behaviorChange": "cross-repo"
+    },
+    {
+      "findingId": "U31-F10",
+      "verdict": "confirmed",
+      "reasoning": "描述漂移属实。config/implicit-keys.json 说 _strictAnalysisLoopReceipt 由 PipelineStrategy「追加并校验连续性」，但 #appendStrictAnalysisLoopReceipt（L1390-1424）只是追加，不做跨 gate 的连续性检查。单次 transition 的内部一致性已由 StrictProductionStages.ts:207 的 validateStrictAnalysisEpochTransitionV1 校验（retry 要求 after.epoch === before.epoch+1、快照有进展、schedule 有推进）；before 每次从端口 readAnalysisEpoch 现读，所以跨 gate 的 epoch 连续性靠端口实现来保证，PipelineStrategy 本身不做断言。不过发现中建议的「afterSnapshotHash 与下一条 beforeSnapshotHash 衔接」断言不应采纳：两个 gate 之间 analyze 重跑会写入事实，端口快照哈希可能合法变化，这条断言可能误判。可以安全加上的只有 epoch 序号衔接（previous.finalEpoch === transition.before.epoch）。legacy*Calls=0 硬编码这一点影响很小：严格上下文下 #validateStrictRoleRoute 对名为 analyze/produce 且缺少严格角色标记的阶段会抛错，严格阶段名又由工厂固定生成，所以 'producer' 这个名字的缺口当前不可达。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "最小修复（不依赖待决事项⑤）：把 implicit-keys.json 中 _strictAnalysisLoopReceipt 的 purpose 改为「追加每次 gate 的 typed transition 回执；单条 transition 的一致性由 validateStrictAnalysisEpochTransitionV1 保证，跨 gate 连续性依赖端口」。如果要加防御，只断言 epoch 序号衔接（previous 存在时 previous.finalEpoch === transition.before.epoch，否则抛 STRICT_ANALYSIS_LOOP_DISCONTINUOUS），不要断言快照哈希衔接；同时补一条严格迭代测试锁定行为。#validateStrictRoleRoute 是否纳入 'producer' 可以顺手做，但不是必须。不改公开面。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U31-F11",
+      "verdict": "confirmed",
+      "reasoning": "L749-757 在 evaluation.status 为 error 或返回非对象时直接抛出，抛错前没有门级诊断，也没有 recordGateFailure（这个方法只在 L805 的正常失败分支调用）。异常一路冒泡到 execute 的循环（L356），不会写 _pipelineOutcome，然后由 AgentRuntime.ts:385-388 原样抛出，错误里不含门名和源阶段。严格链的 invokeStrictAnalysisGate 会自己 catch 并转成 reject，所以这条路径主要影响 insight/rejection 等非严格 evaluator 内部抛错的情况。场景真实，但只缺门名定位信息，原始错误消息还在，保持 low。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "在 L749 与 L755 的两个抛错点前，调用 ctx.diagnostics.warn({ code: 'pipeline_gate_evaluation_failed', stage: stage.name, message }) 并记录 recordGateFailure(stage.name, 'evaluation_error', message)（先确认 recordGateFailure 的 action 参数接受这个值）。重新抛出时用 new Error(`Pipeline gate ${stage.name} evaluation failed: ${原消息}`, { cause: err }) 包装，原 Error 保留在 cause 里。补一条测试：evaluator 抛错时 diagnostics 中有门名，错误带 cause。错误消息文本会变，宿主可见，但公开 API 不变。",
+      "behaviorChange": "visible"
+    },
+    {
+      "findingId": "U31-F12",
+      "verdict": "confirmed",
+      "reasoning": "L4「从 strategies.js 提取」是过时来源说明，仓内已没有 strategies.js。L11 的「三态 pass/retry/degrade」与实际动作集合不符，#processGate 还处理 analysis_retry、record_repair、summary_rewrite、reject 以及严格链 typed return，类内 L139 附近的注释已经提到 degrade 族终态。L434 的「回退索引 (i-1)」不准确，实际返回的是目标阶段索引减 1（previousStageIndex - 1 等）。注释漂移确实会误导维护者。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "只改注释：删掉 strategies.js 来源说明，按当前实现列出门动作表，区分终态和非终态，说明 skipOnFail、严格链 fail-closed、修复微阶段和 _pipelineOutcome 投影；把 #processGate 的 @returns 改为「'break' | 'continue' | 目标阶段索引 - 1（调用方 for 循环自增后落到目标阶段）」。如果 F01-F05 的修复会改变门语义，就在那些修复落地后再统一改，避免改两次。",
+      "behaviorChange": "none"
+    },
+    {
+      "findingId": "U31-F13",
+      "verdict": "confirmed",
+      "reasoning": "skipOnDegrade 残留属实：test/pipeline-outcome-abandoned.test.ts:183-184 仍传 skipOnDegrade: false。L182 有注释说明这个历史开关从未生效，但 18dba34 已删除这个字段，再传就是无效属性，容易误导。测试缺口也属实：在本批核实中，F01、F03、F04、F05 都被判定为 confirmed，现有测试没有锁定它们的场景。F02 的核实结论有分歧（部分视角 refuted），它的回归用例要等最终裁决。测试缺口本身不是独立缺陷，应和对应修复一起落地。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "只改测试：删掉 pipeline-outcome-abandoned.test.ts:183-184 的 skipOnDegrade 属性，保留 L182 的语义注释或改为「降级后管线直接结束」。F01/F03/F04/F05 的回归用例跟各自的修复提交一起加，修复后按新语义断言，可以放在新建的 test/pipeline-budget-and-retry.test.ts。F02 的用例只在其最终裁决为 confirmed 时添加。不要在修复前把现有错误行为写死成断言。",
+      "behaviorChange": "none"
+    }
+  ]
+}

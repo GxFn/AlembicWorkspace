@@ -1,0 +1,287 @@
+{
+  "unitId": "U21",
+  "moduleSummary": "U21 包含 Agent 执行层的三个小型基础文件：AgentExecutionTimeoutError（运行级硬超时错误加上按 owner 隔离的失败快照登记表）、AgentInterfaceContract（D5/D23/D25 公开接口契约清单与自检，从 Core failure taxonomy 投影）、AgentMessage（统一消息信封和 HTTP/CLI/MCP/internal 工厂）。生产主路径只用到其中很少一部分：AgentRuntime 抛超时错误并登记快照，AgentService 读快照；AgentService 用 new AgentMessage 构造消息，FanOutStrategy 用 AgentMessage.internal。AgentInterfaceContract 在生产代码里没有消费者，只被测试和公开面引用。主要问题：(1) 超时错误的稳定 code 没人读，AgentService 靠 /timeout/i 正则分类，provider 报错文案里带 timeout 时会被误判为运行超时，宿主随后可能把它当作“可恢复的生产者超时”；(2) D25 契约宣称普通输出带 failureTaxonomy，但生产投影从不附带，自检只拿常量对比常量，发现不了偏离；(3) 契约模块在加载时就投影 Core taxonomy，Core 一旦删掉非必需的 kind（如 needs-confirmation），整个 @alembic/agent 导入就会抛错；(4) fromHttp 直接把请求体里的 userId 当作发送者身份，SafetyPolicy 的发送者白名单可以被伪造（目前没有调用方）；(5) internal() 的 metadata 覆盖顺序会让显式选项失效。没有发现 critical/high 级别的生产路径问题。",
+  "files": [
+    {
+      "path": "src/agent/runtime/AgentExecutionTimeoutError.ts",
+      "lines": 34,
+      "readCompletely": true,
+      "responsibility": "定义运行级硬超时错误 AgentExecutionTimeoutError，携带 Runtime 边界生成的已确认部分结果快照；同时持有一个 WeakMap<Error, WeakMap<owner, AgentResult>> 登记表，供任意失败把 Runtime 已确认的工具调用和用量快照按 owner（AgentRuntime 实例）隔离后交给 Service。它不负责错误分类，也不负责超时计时：超时由 AgentRuntime 通过 runOperation 判定，分类由 AgentService.inferErrorStatus 完成。",
+      "interface": [
+        {
+          "name": "AgentExecutionTimeoutError",
+          "kind": "class (extends Error)，未进入公开面（runtime/index.ts 没有导出）",
+          "contract": "constructor(timeoutMs, partialResult)；message 固定为 `Agent timeout after ${timeoutMs}ms`，readonly code='AGENT_EXECUTION_TIMEOUT'，readonly partialResult 为 Runtime 的 snapshot()。没有设置 name（仍为 'Error'），也没有 cause。"
+        },
+        {
+          "name": "bindRuntimeFailureSnapshot",
+          "kind": "function",
+          "contract": "(owner, error, partial) => void：把 partial 登记到 error→owner 下，同一 error 和 owner 再次登记时覆盖旧值。WeakMap 不会强持有 Runtime 或 Error。"
+        },
+        {
+          "name": "readRuntimeFailureSnapshot",
+          "kind": "function",
+          "contract": "(owner, error: unknown) => AgentResult | null：非 Error 返回 null；先查 owner 登记，查不到时如果 error 是 AgentExecutionTimeoutError 就回退到 error.partialResult（这一步不检查 owner）；其余返回 null，不采信 provider Error 自带的 partialResult。"
+        }
+      ],
+      "consumers": [
+        "src/agent/runtime/AgentRuntime.ts:383（超时时 throw new AgentExecutionTimeoutError(timeoutMs, snapshot())）",
+        "src/agent/runtime/AgentRuntime.ts:463-471（catch 中对超时错误直接采用 error.partialResult，其它错误用 completedResult||snapshot()，随后 bindRuntimeFailureSnapshot(this, ...)）",
+        "src/agent/service/AgentService.ts:196（readRuntimeFailureSnapshot(runtime, err)，把 toolCalls/usage/phases/diagnostics 写回失败的 AgentRunResult）",
+        "宿主 ../Alembic/lib、../Alembic/bin：无直接引用；宿主只经 AgentService.run 拿到 status='timeout' 的结果（Alembic/lib/recipe-pipeline/generate/execution/AgentRunProjections.ts:115/171/498 对 timeout 做可恢复判断）"
+      ],
+      "dependencies": [
+        "./AgentRuntimeTypes.js（AgentResult 类型）"
+      ],
+      "failureHandling": "本文件不吞错误。超时错误本身就是失败信号，partialResult 保留已确认的工具调用和用量；owner 隔离能防止同一个 provider/policy Error 被多个 Runtime 共用时串改快照（test/agent-lifecycle.test.ts 有 A/B 双 Runtime 用例）。缺口：对超时错误的回退读取和 AgentRuntime catch 都不校验 owner；code 字段没有消费者。",
+      "testCoverage": "间接覆盖：test/agent-lifecycle.test.ts:253（scan 超时保留 1 条 toolCall）、:564（策略在 abort 时同步 resolve，硬超时仍然生效）、:2014（伪造的 error.partialResult 不被采信）、两个 Runtime 共享同一个 Error 的 owner 隔离用例；test/tool-resource-scope.test.ts:789（timeoutMs:10 时 rejects 'Agent timeout'）。缺口：没有直接单测 readRuntimeFailureSnapshot 在超时错误与 owner 不匹配时的行为；没有用例断言 provider 报错文案含 'timeout' 时的分类结果。",
+      "layerFit": "放在 agent/runtime 合适。但文件名只体现超时，实际还承载所有失败的快照登记表，命名有误导。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/runtime/AgentInterfaceContract.ts",
+      "lines": 528,
+      "readCompletely": true,
+      "responsibility": "声明 Agent 公开接口契约清单（D5 行 I02/I16/I17/I18、10 个结果分支 fixture、D23 普通输出字段策略、从 Core CORE_FAILURE_TAXONOMY 投影出的 D25 失败分类），并提供查询函数和自检函数 validateAgentInterfaceContract。它只是静态元数据：本身不执行任何结果归一化，也不被运行时生产路径消费。",
+      "interface": [
+        {
+          "name": "AgentInterfaceContractRowId / AgentInterfaceContractBranch / AgentInterfaceContractErrorKind / AgentInterfaceContractFailureKind",
+          "kind": "type",
+          "contract": "契约行 id、10 个分支名、错误种类与失败种类（CoreFieldFailureKind | 'none'）的字面量联合类型。"
+        },
+        {
+          "name": "AgentInterfaceOrdinaryOutputPolicy / AgentInterfaceFailureTaxonomyEntry / AgentInterfaceFailureTaxonomyPolicy / AgentInterfaceContractBranchFixture / AgentInterfaceContractManifest",
+          "kind": "interface",
+          "contract": "清单结构类型。AgentInterfaceFailureTaxonomyEntry 在 ToolResultFailureTaxonomy 基础上加 dashboardState/httpStatus/mcpErrorCode/publicMessage/toolStatus。"
+        },
+        {
+          "name": "AGENT_INTERFACE_CONTRACT_REQUIRED_BRANCHES / AGENT_INTERFACE_CONTRACT_REQUIRED_ROWS",
+          "kind": "const（frozen 数组）",
+          "contract": "必须覆盖的分支与行。"
+        },
+        {
+          "name": "AGENT_INTERFACE_FORBIDDEN_ORDINARY_OUTPUT_FIELDS",
+          "kind": "const",
+          "contract": "直接取自 tools/kernel 的 TOOL_RESULT_FORBIDDEN_ORDINARY_OUTPUT_FIELDS。"
+        },
+        {
+          "name": "AGENT_INTERFACE_D23_ORDINARY_OUTPUT_POLICY",
+          "kind": "const（frozen）",
+          "contract": "D23 普通输出策略：forbiddenFields、15 个 diagnosticSummaryKeys（与 ToolResultDiagnosticSummary 全部键一致）、refFields。"
+        },
+        {
+          "name": "AGENT_INTERFACE_D25_FAILURE_TAXONOMY_POLICY",
+          "kind": "const（frozen）",
+          "contract": "模块加载时对 CORE_FAILURE_TAXONOMY 做 map 投影；ordinaryOutputField 声明为 'failureTaxonomy'；upstreamEvidence 写死了三个仓库的 commit。"
+        },
+        {
+          "name": "ALEMBIC_AGENT_INTERFACE_CONTRACT",
+          "kind": "const（frozen manifest）",
+          "contract": "汇总以上全部内容。BRANCH_FIXTURES 在模块加载时调用 projectAgentToolFailureTaxonomy，Core 缺少对应 kind 时直接 throw Error。"
+        },
+        {
+          "name": "getAgentInterfaceFailureTaxonomyEntry",
+          "kind": "function",
+          "contract": "(kind: CoreFieldFailureKind) => entry | null，按 kind 线性查找。"
+        },
+        {
+          "name": "getAgentInterfaceContractBranch",
+          "kind": "function",
+          "contract": "(branch) => fixture | null。"
+        },
+        {
+          "name": "validateAgentInterfaceContract",
+          "kind": "function",
+          "contract": "() => string[]：对模块内常量做覆盖、隐藏字段、taxonomy stableId/privateDataSafe/toolStatus 自检，返回失败描述数组。不抛错，也不检查任何运行时行为。"
+        }
+      ],
+      "consumers": [
+        "src/agent/runtime/index.ts:3-23（公开再导出，进入 @alembic/agent/runtime 和根 facade；config/agent-public-api-signatures.json 冻结了 9 个运行时绑定）",
+        "src/agent/index.ts（经 runtime/index 再导出）",
+        "test/contract-surface.test.ts:69-84、:213-330（清单形状与自检）",
+        "test/agent-dcr-retirements.test.ts:4（清单字段退役断言）",
+        "src 中没有生产消费者：getAgentInterfaceFailureTaxonomyEntry/getAgentInterfaceContractBranch/validateAgentInterfaceContract 的调用都只出现在测试里",
+        "宿主 ../Alembic/lib、../Alembic/bin：无引用"
+      ],
+      "dependencies": [
+        "@alembic/core/shared（CORE_FAILURE_TAXONOMY、CORE_D25_REQUIRED_FAILURE_KINDS、CORE_FAILURE_TAXONOMY_VERSION、类型）",
+        "#tools/kernel/index.js（TOOL_RESULT_FORBIDDEN_ORDINARY_OUTPUT_FIELDS、ToolResult* 类型）",
+        "./AgentRuntimeBoundary.js（AgentRuntimeBoundaryArea 类型）"
+      ],
+      "failureHandling": "自检函数用返回字符串数组的方式报告失败。但 BRANCH_FIXTURES 和 D25 entries 在模块求值时就调用会 throw 的 projectAgentToolFailureTaxonomy，所以“Core 缺少 kind”这类失败不会走到自检，而是在 import 阶段直接抛错。",
+      "testCoverage": "test/contract-surface.test.ts 覆盖清单形状、validateAgentInterfaceContract() 返回 []、provider-error/partial/needs-confirmation/host-failure 字段、D23/D25 策略内容；test/agent-dcr-retirements.test.ts 覆盖退役字段。缺口：没有任何测试把 fixture 和真实 ToolRouter / runtimeBridge 产出的普通输出做对照（failureTaxonomy 是否附带、toolStatus 是否一致），也没有校验 fixture.branch 与 taxonomy.agentBranch 是否一致。",
+      "layerFit": "依赖方向合法（agent → tools/kernel、core 子路径）。但它本质上是契约 fixture 或文档型元数据，放在 runtime 目录并作为运行时公开面导出，承担了不属于运行时的职责；是否收窄取决于待决事项②。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/runtime/AgentMessage.ts",
+      "lines": 282,
+      "readCompletely": true,
+      "responsibility": "统一消息信封：保存 id、content、channel、session(id、history)、sender、metadata、replyFn、timestamp，并提供 history getter、reply()、toJSON()。附带 fromHttp/fromCli/fromMcp/internal 四个 transport 工厂，以及 Channel 枚举。它不负责校验和鉴权；宿主身份与 MCP server 路由不归本仓库。",
+      "interface": [
+        {
+          "name": "Channel",
+          "kind": "const（frozen 对象）",
+          "contract": "{HTTP:'http', CLI:'cli', MCP:'mcp', INTERNAL:'internal'}。"
+        },
+        {
+          "name": "AgentMessage",
+          "kind": "class（同时 default export）",
+          "contract": "constructor(opts={})：缺省时 content=''、channel='http'、session={id:randomUUID(),history:[]}、sender={id:'anonymous',type:'user'}、metadata={}、replyFn=null；不校验字段类型。字段没有显式类型标注，靠构造器推断（channel 推断为 string，而不是 Channel 联合类型）。history getter 在 session.history 缺失时返回新的空数组。reply(text) 有 replyFn 时 await 它，异常原样向上传播（上一轮已记录为有意设计）。toJSON() 去掉 replyFn 和 history 正文，但保留 content/metadata/sender。"
+        },
+        {
+          "name": "AgentMessage.fromHttp",
+          "kind": "static method",
+          "contract": "(req:{body?,ip?}, replyFn?)：content 取 prompt||message||content；sender.id 取 body.userId||req.ip||'http-user'；metadata.stream 缺省为 true。无生产调用方。"
+        },
+        {
+          "name": "AgentMessage.fromCli",
+          "kind": "static method",
+          "contract": "(input, opts)：session id 缺省为常量 'cli-session'，metadata.cwd 缺省为 process.cwd()，opts.metadata 会覆盖 cwd/mode。无生产调用方。"
+        },
+        {
+          "name": "AgentMessage.internal",
+          "kind": "static method",
+          "contract": "(content, opts)：channel='internal'，sender={id:sourceAgentId||'system',type:'agent'}；metadata 是 {parentAgentId, dimension, phase, ...opts.metadata}，opts.metadata 会覆盖显式选项；InternalMessageOptions 带 [key:string]:unknown 索引签名，但多余的键会被丢弃。"
+        },
+        {
+          "name": "AgentMessage.fromMcp",
+          "kind": "static method",
+          "contract": "(mcpReq, replyFn?)：content 取 prompt||content||arguments.prompt；sender.id 取 clientId||'mcp-client'。无生产调用方。"
+        }
+      ],
+      "consumers": [
+        "src/agent/service/AgentService.ts:241-260（生产主路径：new AgentMessage，channel 由 toChannel 推导，sender 来自 context.actor.user）",
+        "src/agent/strategies/FanOutStrategy.ts:109-118（AgentMessage.internal 构造每个维度的子消息）",
+        "src/agent/runtime/AgentRuntime.ts:276/307/432（execute 入参；有 replyFn 且有 reply 时 await message.reply）",
+        "src/agent/strategies/SingleStrategy.ts:15-16、PipelineStrategy.ts:1448/1497（读取 message.history 和 metadata.context）",
+        "src/agent/policies/SafetyPolicy.ts:72-76（读取 message.sender.id 做 allowedSenders 白名单）",
+        "src/agent/service/AgentRunContracts.ts:249、strategies/Strategy.ts:43（类型）",
+        "src/agent/runtime/index.ts:24、src/agent/index.ts:34（公开再导出）",
+        "宿主 ../Alembic/lib、../Alembic/bin：无引用（宿主经 AgentService.run 传 AgentRunInput）"
+      ],
+      "dependencies": [
+        "node:crypto randomUUID",
+        "process.cwd（fromCli）"
+      ],
+      "failureHandling": "本文件不做校验，也不做错误处理：工厂不校验外部输入类型；reply 把 transport 异常透传给 AgentRuntime（AgentRuntime.ts:432 在 try 内 await，会把已完成的运行改判为失败）。",
+      "testCoverage": "构造器在大量策略/运行时测试中使用（agent-lifecycle、pipeline-outcome-abandoned、tool-resource-scope 等），internal() 在 test/evidence-recording-phase-chain.test.ts:543 等处使用；test/feishu-remote-removal.test.ts 只断言已退役的渠道和工厂不存在。缺口：fromHttp/fromCli/fromMcp 没有任何行为测试；internal() 的 metadata 覆盖顺序、toJSON 内容、reply 失败语义都没有直接测试。",
+      "layerFit": "作为 Agent 内部消息信封，放在 agent/runtime 合适。fromHttp/fromCli/fromMcp 是宿主 transport 适配逻辑，按仓库定位应由宿主负责，目前是无人使用的兼容公开面。",
+      "verdict": "minor-issues"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U21-F1",
+      "file": "src/agent/runtime/AgentExecutionTimeoutError.ts",
+      "line": 5,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "超时错误的稳定 code 没有消费者，Service 用 message 正则分类，provider 报错文案含 timeout 会被误判为运行超时",
+      "evidence": "AgentExecutionTimeoutError.ts:5 `readonly code = 'AGENT_EXECUTION_TIMEOUT';`、:11 `super(`Agent timeout after ${timeoutMs}ms`);`（没有设置 name）；src 中没有任何地方读取 code。消费方 AgentService.ts:359-363 `const message = err instanceof Error ? err.message : String(err); if (/timeout/i.test(message)) { return 'timeout'; }`。宿主 Alembic/lib/recipe-pipeline/generate/execution/AgentRunProjections.ts:115/171/498 把 status==='timeout' 当作可恢复的生产者超时处理。",
+      "failureScenario": "provider adapter 抛出 new Error('Upstream gateway timeout (504)')，或工具/策略抛出文案中含 'timeout' 的普通 Error（并非 Runtime 硬超时）→ AgentRuntime 把它原样 rethrow → AgentService.inferErrorStatus 返回 'timeout' → 宿主 isRecoverableProducerTimeoutIssue 可能把一次 provider 失败当成“已有候选的超时”接受部分结果；反过来，日志和堆栈里错误名是 'Error'，看不出是运行级硬超时。",
+      "suggestedFix": "AgentService.inferErrorStatus 先用 `err instanceof AgentExecutionTimeoutError`（或 `code === 'AGENT_EXECUTION_TIMEOUT'`）判定 'timeout'，其余 provider 错误改为基于结构化的 provider 错误分类，不再用正则匹配文案；AgentExecutionTimeoutError 构造器里设置 `this.name = 'AgentExecutionTimeoutError'`。类型不在公开面，不影响 451 个绑定；但 provider 文案含 timeout 的失败对宿主可见的 status 会从 'timeout' 变为 'error'，属于宿主可见行为变化，需要配合 AgentService 单元一起改并补用例。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U21-F2",
+      "file": "src/agent/runtime/AgentInterfaceContract.ts",
+      "line": 147,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "D25 契约宣称普通输出带 failureTaxonomy，生产投影从不附带；自检只对比常量，无法发现偏离",
+      "evidence": ":151 `ordinaryOutputField: 'failureTaxonomy',`；fixture :187 `failureTaxonomy: projectAgentToolFailureTaxonomy('internal-error'),`（failure/cancellation/timeout/permission-denial 等 9 个分支都声明了 taxonomy）。生产调用 projectToolResultOrdinaryOutput 时都不传 failureTaxonomy：src/agent/runtime/toolPipeline/runtimeBridge.ts:28 `return projectToolResultOrdinaryOutput(envelope);`、src/agent/tasks/AgentTaskHandlers.ts:369、src/tools/kernel/presenter.ts:10、src/tools/runtime/adapter/ToolRouterAdapter.ts:261；而 kernel/result.ts:181 `const failureTaxonomy = options.failureTaxonomy ?? undefined;`。自检 :465 只检查 `fixture.failureTaxonomy?.stableId`，即模块常量自身。",
+      "failureScenario": "工具 handler 抛异常 → ToolRouter 产出 status:'error' 的 envelope → runtimeBridge 投影后的普通输出里没有 failureTaxonomy；而对外公开的 ALEMBIC_AGENT_INTERFACE_CONTRACT 声明该分支会附带 stableId 'core.failure.internal-error'。按清单实现的下一个消费方（Dashboard/Plugin 读取 failureTaxonomy 做重试或展示）拿到 undefined。validateAgentInterfaceContract() 仍然返回 []，test/contract-surface.test.ts:218 通过，偏离长期不会被发现。",
+      "suggestedFix": "二选一，取决于待决事项②（公开面收窄）：(a) 真正接线：在 runtimeBridge/ToolRouterAdapter 投影时按 envelope.status 用 getAgentInterfaceFailureTaxonomyEntry 解析出 taxonomy 并传入（模型可见输出会多出 failureTaxonomy 字段，属于行为变化），同时加一个用真实 ToolRouter 失败路径对照 fixture 的测试；(b) 承认它只是文档 fixture：把清单移到测试或契约 fixture 位置，从 runtime 公开面移除（属于 public-api 变更，需要用户决定）。在决定之前，至少给 validateAgentInterfaceContract 的注释写明“只校验静态清单，不代表运行时行为”。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U21-F3",
+      "file": "src/agent/runtime/AgentInterfaceContract.ts",
+      "line": 385,
+      "severity": "medium",
+      "category": "error-handling",
+      "title": "模块求值时投影 Core taxonomy 并可能 throw，Core 删掉非必需 kind 时整个 @alembic/agent 导入失败",
+      "evidence": ":152 `entries: CORE_FAILURE_TAXONOMY.map(projectAgentFailureTaxonomyEntry),`；:251 `failureTaxonomy: projectAgentToolFailureTaxonomy('needs-confirmation'),`（BRANCH_FIXTURES 是顶层常量，在模块加载时求值）；:386-389 `const entry = CORE_FAILURE_TAXONOMY.find(...); if (!entry) { throw new Error(`Missing Core failure taxonomy entry for ${kind}.`); }`。Core FailureTaxonomy.ts:11-15 明确说明 'needs-confirmation' “deliberately NOT required”，只是暂时保留。",
+      "failureScenario": "AlembicCore（本地 file:../AlembicCore）按自己的 D25 规则删除不再必需的 'needs-confirmation' 条目 → Core 自检通过 → 宿主 import '@alembic/agent'（根 facade 再导出 runtime/index → AgentInterfaceContract）时在模块求值阶段抛 'Missing Core failure taxonomy entry for needs-confirmation.' → 整个 Agent 无法加载，宿主生产路径全部失败。validateAgentInterfaceContract 里本来用来报告这种情况的分支（:465-467）永远走不到。",
+      "suggestedFix": "把 projectAgentToolFailureTaxonomy 改为缺失时返回 null 并记录诊断，由 validateAgentInterfaceContract 报告 `branch X must attach matching Core failure taxonomy`；或者把 fixture 的 taxonomy 投影改成惰性 getter。另一个办法是跨仓约定：在 Core 侧把 Agent 依赖的 kind 列入必需列表（cross-repo，需要 Core 窗口授权）。前者不改变导出名和种类，但 fixture 的 failureTaxonomy 类型会变为可为 null（类型层面的 public-api 细微变化）。",
+      "confidence": "medium",
+      "scope": "cross-repo"
+    },
+    {
+      "id": "U21-F4",
+      "file": "src/agent/runtime/AgentMessage.ts",
+      "line": 186,
+      "severity": "medium",
+      "category": "security",
+      "title": "fromHttp 把请求体里的 userId 当作 sender 身份，SafetyPolicy 的发送者白名单可被客户端伪造；外部输入不做类型校验",
+      "evidence": ":186 `id: body.userId || req.ip || 'http-user',`；:179 `content: body.prompt || body.message || body.content || '',`、:183 `history: body.history || [],`（不校验类型）。SafetyPolicy.ts:72-76 `const senderId = context.message?.sender?.id; if (!senderId || !this.#allowedSenders.includes(senderId)) { return { ok: false, ... } }`，由 AgentRuntime.validateBefore 在执行前调用。",
+      "failureScenario": "某个宿主按公开 API 用 AgentMessage.fromHttp(req) 接入，并在 profile 里配置 SafetyPolicy allowedSenders=['admin'] → 未授权的客户端在 body 里传 {userId:'admin', prompt:'...'} → 白名单通过，越权执行。另外，body.prompt 如果是对象或数组，会原样进入 content，违反“外部输入先校验”的仓库规则。目前没有调用方（宿主使用 AgentService.run，sender 来自 context.actor.user），所以是下一个调用方会踩的契约陷阱。",
+      "suggestedFix": "取决于待决事项②：如果收窄公开面，就删除 fromHttp/fromMcp（public-api 变更）。如果保留，改为接收宿主已鉴权的身份参数（如 fromHttp(req, { authenticatedUserId }, replyFn)），不再从 body 读取身份；并对 prompt/history/sessionId 做 string/数组形状归一化，不合法时 throw Error。两种方式都会改变公开签名或行为，需要用户决定。",
+      "confidence": "medium",
+      "scope": "public-api"
+    },
+    {
+      "id": "U21-F5",
+      "file": "src/agent/runtime/AgentExecutionTimeoutError.ts",
+      "line": 30,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "超时快照的回退读取与 Runtime 的采用逻辑都不校验 owner，破坏了按 owner 隔离的设计",
+      "evidence": ":30-32 `runtimeFailureSnapshots.get(error)?.get(owner) ?? (error instanceof AgentExecutionTimeoutError ? error.partialResult : null)`；AgentRuntime.ts:464-466 `const partial = error instanceof AgentExecutionTimeoutError ? error.partialResult : completedResult || snapshot();`，随后 :467-471 原地修改 partial.state/durationMs/diagnostics 并登记到 this 名下。",
+      "failureScenario": "自定义 Strategy（Strategy 是公开扩展点）在 execute 里 await 另一个 AgentRuntime.execute 作为子 Agent，子运行硬超时后 rethrow AgentExecutionTimeoutError → 外层 Runtime 直接采用子运行的 partialResult，把子运行的 toolCalls/tokenUsage 当作自己的，并且原地改写子运行快照的 state 和 diagnostics。另一种情况：runtimeBuilder 返回包装对象（AgentService 接受注入的 AgentRuntimeLike）时，非超时错误的快照查不到（toolCalls 为 []），而超时错误能拿到，同一类失败的结果不一致。当前仓内策略都不嵌套调用 Runtime，所以没有生产影响。",
+      "suggestedFix": "在 AgentRuntime 抛出超时错误时记录 owner（例如 bind 或在错误上设置不可枚举的 owner 引用），catch 中只在 owner===this 时采用 error.partialResult，否则按普通错误处理（completedResult||snapshot()）；readRuntimeFailureSnapshot 删除不检查 owner 的回退分支，一律走登记表。这些符号不在公开面，不影响宿主。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U21-F6",
+      "file": "src/agent/runtime/AgentMessage.ts",
+      "line": 231,
+      "severity": "low",
+      "category": "correctness",
+      "title": "internal() 让 opts.metadata 覆盖显式的 parentAgentId/dimension/phase，FanOut 子消息的 dimension 被替换成整个 item 对象；注释声称的透传键实际被丢弃",
+      "evidence": "AgentMessage.ts:231-236 `metadata: { parentAgentId: opts.parentAgentId, dimension: opts.dimension, phase: opts.phase, ...opts.metadata, }`；FanOutStrategy.ts:113-117 传入 `dimension: item.id, parentAgentId: runtime.id, ... metadata: { ...message.metadata, dimension: item }`；AgentMessage.ts:87-88 `/** Extra pass-through keys (e.g. 'source') */ [key: string]: unknown;`，但 internal() 不读取这些额外键。",
+      "failureScenario": "FanOut 为维度 'arch' 构造子消息 → 显式的 dimension:'arch' 被 metadata.dimension（FanOutItem 对象）覆盖 → itemMessage.metadata.dimension 是对象而不是 id。嵌套 FanOut 时，父消息 metadata 里的旧 parentAgentId/phase 也会覆盖本层传入的值。调用方传 { source: 'x' } 期待透传，结果静默丢失。目前子策略只读 metadata.context，所以没有可见错误，但下一个按 dimension 读取的消费方会拿到错误类型。",
+      "suggestedFix": "把 internal() 改为 `{ ...opts.metadata, parentAgentId, dimension, phase }`（显式选项优先，undefined 时不覆盖），去掉 InternalMessageOptions 的索引签名和误导性注释；FanOutStrategy 若确实需要整个 item，换一个键名（如 dimensionItem）。导出名和种类不变；metadata.dimension 的取值会从对象变为字符串（仓内无读取方，宿主不可见）。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U21-F7",
+      "file": "src/agent/runtime/AgentInterfaceContract.ts",
+      "line": 312,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "host-adapter 分支 fixture 与它附带的 Core taxonomy 自相矛盾，自检不检查 branch/agentBranch 与 toolStatus 是否一致",
+      "evidence": ":312-320 `branch: 'host-adapter', ... toolStatus: null, ... failureKind: 'capability-mismatch', failureTaxonomy: projectAgentToolFailureTaxonomy('capability-mismatch'),`；Core FailureTaxonomy.ts:184-200 中 capability-mismatch 的 `agentBranch: 'failure'`、`status: 'blocked'`，经 toolStatusForCoreFailure 投影后 entries 里的 toolStatus 为 'blocked'。validateBranchFixtures(:439-479) 只比对 stableId 和 privateDataSafe。另外 :403-420 把 Core status 'degraded' 投影为 'error'。",
+      "failureScenario": "消费方按 fixture.branch='host-adapter' 去筛选 failureTaxonomy.agentBranch==='host-adapter' 的 taxonomy，结果拿到的是 agentBranch='failure'；fixture 的 toolStatus=null 与 D25 entries 中同 kind 的 toolStatus='blocked' 不一致。降级但仍可用的 degraded 结果会被投影成 ok=false 的 'error'。自检照样返回 []。",
+      "suggestedFix": "在 validateBranchFixtures 中加两项交叉检查：fixture.failureTaxonomy.agentBranch 应等于 fixture.branch（或显式列出允许的映射）；fixture.toolStatus 应等于 getAgentInterfaceFailureTaxonomyEntry(failureKind).toolStatus。然后修正 host-adapter fixture（改用 Core 的 unavailable kind，或把 toolStatus 改为 'blocked'），并决定 degraded 的工具状态映射。会改变公开常量的取值（不改变导出名），与 U21-F2 一样取决于待决事项②。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U21-F8",
+      "file": "src/agent/runtime/AgentMessage.ts",
+      "line": 204,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "fromHttp/fromCli/fromMcp 无任何调用方，且语义已与生产路径漂移（stream 默认值、mode 选 preset、共享的 CLI session）",
+      "evidence": ":194 `stream: body.stream ?? true,`，而生产路径 AgentService.ts:258 用的是 `stream: input.presentation?.stream || false`；:192 `mode: body.mode, // 手动指定 preset`，而 AgentService.ts:302-304 stripProfileSelectionMetadata 会删掉 mode/preset/profile；:208 `session: { id: opts.sessionId || 'cli-session', ... }`；:211 `cwd: opts.cwd || process.cwd()`。rg 在 src 和 ../Alembic/lib、../Alembic/bin 中都找不到这三个工厂的调用。",
+      "failureScenario": "下一个宿主照着这三个工厂接入时会得到和 AgentService 不一致的行为：HTTP 默认开启 stream；以为 mode 能选 preset，实际不生效；所有没传 sessionId 的 CLI 调用共用 'cli-session'，记忆和历史会串到一起。上一轮审阅已把它们记为有意保留的公开兼容工厂，所以这里只登记漂移。",
+      "suggestedFix": "依赖待决事项②（公开面收窄）：如果收窄，就删除这三个静态方法（public-api 变更，AgentMessage 绑定本身保留），并同步更新 feishu-remote-removal 测试；如果保留，至少把 stream 默认值和 mode 注释与 AgentService 对齐，CLI 缺省 session 改为 randomUUID()，并补行为测试。",
+      "confidence": "high",
+      "scope": "public-api"
+    }
+  ],
+  "crossFileNotes": [
+    "AgentExecutionTimeoutError.ts 实际是“Runtime 失败快照登记表 + 超时错误”两件事，建议改名或拆分（例如 RuntimeFailureSnapshot.ts），以免后来者以为登记表只服务超时。",
+    "超时分类的真正问题在 AgentService.inferErrorStatus（/timeout/、/abort/、/forbidden|blocked|denied/ 都是文案正则），应在 AgentService 单元审阅时一起处理：改用 AgentExecutionTimeoutError、AbortError 和 provider 结构化错误分类，并与 U21-F1 联动。",
+    "AgentInterfaceContract 与 tools/kernel/result.ts 都描述普通输出的 failureTaxonomy：kernel 提供可选参数，契约清单声明一定会附带，生产路径从不传。三方需要定一个单一来源（与待决事项②⑤相关：契约归属 Agent 还是 Core，以及是否保留在公开面）。",
+    "AgentMessage.reply 的异常透传由 AgentRuntime.ts:432 在 try 块内 await，会把已经 transition('finish') 的成功运行改判为失败（发布 AGENT_FAILED，AgentService 返回 status='error'）。上一轮已记录为有意设计，而且生产路径从不设置 replyFn，这里不重复报告；如果以后宿主接入 replyFn，建议在 AgentRuntime 单元重新评估“回复失败是否应该覆盖运行结果”，并补诊断事件。",
+    "AgentMessage 的字段没有显式类型，Sender/Session/Options 接口也没有导出：公开 Strategy 实现者无法命名 message.session/sender 的类型，channel 被推断为 string 而不是 Channel 联合类型。和公开面收窄（待决事项②）一起处理更合适。",
+    "SafetyPolicy.validateBefore 读 message.sender.id，而 AgentService 把 sender.id 设为 context.actor?.user || 'agent-runner'。只要宿主没有传 actor，白名单就会拿 'agent-runner' 去比对，建议在 policies 单元确认这一默认值的语义。"
+  ]
+}

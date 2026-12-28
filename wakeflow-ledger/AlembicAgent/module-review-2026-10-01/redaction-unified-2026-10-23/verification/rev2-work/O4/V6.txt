@@ -1,0 +1,108 @@
+### VERDICT
+[gap] RED-P3b 夹具外迁与投影守卫（含 SYNTHETIC 规范化）
+[status] partial
+[evidence] 已补上的部分：设计 §9.10（第 1616–1619 行）加了投影守卫、PEM 迁移、生成器改写和合成值守护；§9.1（第 1436 行）加了 SYNTHETIC 规范化；RU-0 新增锚点 H5、H6、H7（第 1719 行）；迁移计划 RU-03 第 231–238 行也有对应条目。
+
+仍有问题，核心是迁移名单没有对照守卫的实际命中。我在 tmp/verify-redesign/V6/gate-scan.ts 和 gate-lines.ts 里，用现行 WITNESS_GATE_RULES（逐条规则，含 confirm）扫描了 src、test、scripts 下全部 528 个 .ts/.tsx/.mts/.js/.mjs 跟踪文件。结果：src 零命中，fuzzCorpus.ts、credentialGrammar.ts 也是零命中。只有 5 个文件命中：
+- test/Redaction.test.ts：第 327、348、349、430 行
+- test/redaction-differential-safety.test.ts：第 416、426 行
+- test/redaction-legacy-floor.test.ts：第 113 行
+- test/redaction-render.test.ts：第 161、391、456 行
+- test/redaction-source-policy.test.ts：第 628 行
+
+设计第 1617 行和 RU-03 文件清单点名的另外 4 个文件都是零命中：
+- agent-runtime-internal-cleanup.test.ts 第 333 行、evidence-ledger-readback.test.ts 第 277 行：只有头行字符串，没有正文；
+- production-evidence-witness-profile.test.ts 第 122、136 行、witness-gate-rules.test.ts 第 41、43 行：运行时用 join 拼接。
+这 4 个里有 3 个（readback、witness-profile、witness-gate-rules）在 §9.10 第 1608 行的“以下集成测试不改”名单里，与迁移名单直接矛盾。
+
+RU-03 的 RED 用例写“witness-gate-rules.test.ts 15 处、fuzzCorpus.ts 11 处”，这是裸子串计数，不是闸门命中：witness-gate-rules 只有 2 处 `-----BEGIN`，闸门命中为 0。
+
+迁移计划第 234 行的豁免清单含 differential-safety、legacy-floor、source-policy。按它算，真正要迁移的只有 Redaction.test.ts 和 redaction-render.test.ts。但设计里的 H5 写“零命中”、不含豁免，计划里的 H5 写“豁免清单除外”，两者没有对齐。另外，设计 §9.11 把 redaction-source-policy 和 redaction-detectors 列为“改写”，计划却按“RU-11 整体删除”处理并豁免，口径不一致。合成值守护的范围同样不一致：设计第 1619 行写“夹具与测试源码”，计划 RU-01 的 H6 只写“夹具”（详见新问题）。
+[requiredFix] 1. 以守卫首跑的闸门命中改写设计第 1617 行和 RU-03 的名单：需迁移的是 Redaction.test.ts 和 redaction-render.test.ts；differential-safety、legacy-floor、source-policy 三个文件要么豁免，要么迁移，由总控定。把零命中的 4 个文件从 RU-03 文件清单删掉，保住 §9.10 的“不改”名单。
+2. RED 用例改用闸门命中数，不用 BEGIN 子串数。
+3. 在设计里写明 H5 的豁免口径（豁免哪些文件、何时清空），并统一 §9.11 与计划中对 redaction-source-policy、redaction-detectors 的去向。
+4. SYNTHETIC 规范化加一项推导期自检：改写前后输入等长，逐位比较 m 和 HEAD 的泄漏状态必须一致；不一致就登记进 syntheticExceptions，避免审计主张在改写后悄悄失效。
+### VERDICT
+[gap] YAML 子集引理（内层悬空子键跳过）
+[status] partial
+[evidence] 已修的部分：§3.5.5 第 614–621 行让外层模式栈识别 `子键: |` 和 `子键: >`，并整块遮住；§9.8 第 1594 行加了对应变异体；K7 加了 `k: hello SYNTH`。原缺口的块标量例子在文本上已经堵上。
+
+问题一：引理只覆盖“内层走分支 1”的情况。第 621 行规定，外层覆盖后代行后，内层悬空子键的候选“直接跳过”；但内层悬空键的下一非空行不更深时，内层走分支 2（第 623 行），它的目标行可以落在外层块之外。我在 tmp/verify-redesign/V6/yaml-probe.ts 实测，输入为 `password:\n  token:\nabcdefgh1234SYNTH\n`：
+- v0、v1 输出 `password:\n  token:\n[redacted]\n`；
+- HEAD 和 HEAD-terminal 输出 `password:\n  [redacted]\n[redacted]\n`；
+- v2、v3 不遮。
+按修订后的 §3.5.5，外层块只有 `  token:` 一行（第 3 行缩进为 0，块结束），内层 `token:` 被跳过，`abcdefgh1234SYNTH` 外露。这是位 1、2、16、32 上的回退，形态与 K7 的必遮项 `Token:\nabcdefgh1234` 相同。行号栏变体 `10: password:\n11:   token:\n12: abcdefgh1234SYNTH` 同样外露，HEAD 也漏遮，但这违背 §3.5.6 “悬空键后带 NN: 的下一行值 → 遮值”。
+
+问题二：“内层 ⊆ 外层”在目标行落在外层块内时也不成立。输入 `password:\n  token:\n  hunter2SYNTHkey: x`：v0、v1、HEAD 都遮 `hunter2SYNTHkey:`，外层按“子键: 值”保留子键可见。这一类可归入 DB-06 的“嵌套子键名”，但引理原文已经不成立。
+
+问题三：跳过判据与别处冲突。§3.5.5 的“按行归属直接跳过”，与 §6.2 A2（第 1014 行“不得按键位置跳过”）和 §9.8 的变异体口径相矛盾。反过来，若照 A2 的值起点判据，内层分支 1 键的下一行是 `子键: 值` 时，值起点落在外层可见的子键上，不会被跳过，O(n·d) 会重新出现。
+
+问题四：外层对“`子键:` 悬空、但下一行不更深”的行怎么处理，五条规则里都没有覆盖。
+[requiredFix] 1. 跳过判据改成：只有内层候选本身会走分支 1（下一非空行更深，此时它的块必在外层块内，逐行处理相同）时才跳过；其余内层悬空键一律执行分支 2。每条非空行至多是它前一条非空行的分支 2 目标，所以总量仍为 O(n)。
+2. 按此重写子集引理，并统一 A2 和 §9.8 的措辞。
+3. 补上外层对“`子键:` 悬空、下一行不更深”这类行的处理规则。
+4. 把 `password:\n  token:\nabcdefgh1234SYNTH` 及其行号栏变体加入 K7、规则正例和历史样本。
+### VERDICT
+[gap] 线性与内存论证的其余漏洞（§3.3、§4.1、§6.2、§6.3、MM-18）
+[status] partial
+[evidence] 已修（按原缺口编号）：
+(1) 全局视图预算已删：第 820、886 行，MM-18 第 1330 行，锚点 E8。同层区域互不重叠、解码不变长，每层 ≤ n，论证成立。
+(4) 记号属性预计算：§6.2 的放行行和禁止写法条目。
+(5) 语句终点改为逆向栈（第 1027 行），算法本身线性。
+(6) 快路径引理已纳入 `"data"` 及伴随触发词 secret（第 1029–1035 行）。我复核过：JSON 转义各自恰好解码为 1 个字符，非法转义按原字节保留，所以字母型触发词无法被拼出来。
+
+未完全修好：
+(2) 内存表。转义单元的伸缩求和（第 1056 行）正确，但另有三处不成立：
+- 收集器“按起点 maxEnd 加元数据各一张 Int32”（第 1059–1060 行）装不下 MappedSpan 的字段（第 214–223 行：marker 7 种、form 3 种、quote 2 种、keyQuoteRawAt 在 4 Mi 下需约 22 位、ruleIndex），合计 ≥35 位。
+- 合计 2+16+8+12+4+16+16+6 恰好等于 80，没有余量。若元数据要第二个 Int32，两个收集器各变 24，合计 96 字节/字符，4 Mi 时约 403 MB，INV-11 和“约 340 MB”的推算都不成立。80×4 Mi≈336 MB 这一步算术本身自洽。
+- 输出 ≤3n（第 874 行，以及“输出 ≤6”那一行）不成立：块标量 `password: |\n x\n x\n…` 按第 614 行逐行遮，各段之间隔着未遮的换行和空格，每 3 个输入字符输出 ` [redacted]\n` 共 12 个字符，即 4n。
+- 词法索引“合计 ≤|V| 个元素”（第 1057 行）没有证明：`"\\"` 重复时，每 4 个字符有 2 个引号、1 个 `\\"` 记号、字面量起止 2 条，共 5 条。
+(3) 映射指针。第 821、1003 行说指针“从不回退”，但第 818 行先映射 V 自身的区间、再处理子区域，所以祖先层的指针要为每个后代回卷；而且按起点顺序输出时，maxEnd 和 keyQuoteAt 并不单调（容器区间 [s1,e1) 包含内层键值区间 [s2,e2)，e2<e1）。总成本靠补充论证仍可保持线性（回卷 ≤ D·Σ转义单元；终点另做一趟计数排序或先归并再映射），但现在的写法不成立。
+(5) 的规格还与 §3.5.6 有口径冲突，见新问题。
+[requiredFix] 1. 给出元数据的位布局，例如 keyQuoteRawAt 只为 wrapped 区间存稀疏旁表，其余字段压进 32 位，然后重算内存表。
+2. 修正 §4.4 的输出上界：按块标量最坏情形写 ≤4n，或推出明确常数；同时说明渲染阶段与视图链不同时存活，峰值取两阶段的较大值而不是相加。
+3. 证明词法索引的元素数，或按 2|V| 预留。
+4. 把映射方案改为：进入子区域时保存或回卷指针，成本 ≤ D·Σ转义单元；终点和键引号位置单独排序后映射，或先在视图内归并再映射，并说明这样做对 §4.3 标记选择的影响。
+5. 同步更新 E6、E9、INV-11 和“4 Mi / 340 MB”的推算。
+### NEW
+[area] RU-8/RU-13 投影守卫改用新闸门（G5）
+[severity] major
+[issue] 新闸门参数比现行闸门宽：AIza 改为 ≥20，gh_ 和 npm_ 改为 36–255，fine-grained PAT 改为 50–255，Q-12 还可能把 sk- 和 AWS 加进来。投影守卫改用新闸门后，会命中 RU-13 文件清单以外的测试源码，其中有 §9.10 明令“不改”的文件。锚点 G5（零命中）在现有包范围内过不了。
+[evidence] 我在 tmp/verify-redesign/V6/new-gate-scan.ts 里按设计 §3.4.1 表格（第 427–436 行，google 行 gate=是、≥20）近似出新闸门，扫描结果：
+- 不论 Q-12 怎么定都会命中：test/Redaction.test.ts:36 的 `'AIzaxxxxxxxxxxxxxxxxxxxx'`（24 字符；现行闸门要求恰好 35 位，今天不命中）。
+- 若 fmt.openai-key 进入闸门子集，还会命中：Redaction.test.ts:31、32（`sk-xxxx…`、`sk-proj-…`），test/evidence-ledger-store-content-transformation.test.ts:33 和 test/production-evidence-ledger-authority.test.ts:497（两者都在第 1608 行的“不改”名单里），以及 test/redaction-render.test.ts:290、291、593。
+迁移计划 RU-13 第 528 行的文件只有 gate.ts、witnessGate.ts、witness-gate-rules、production-evidence-witness-profile 和守卫本身；RU-03 只迁 PEM，不迁 token 字面量。
+[suggestedFix] G5 的口径要与 Q-12 的决定绑定：
+- RU-13 的文件清单加入需要改写的 token 字面量文件，改为运行时拼接或从 JSON 读取；
+- 对“不改”名单里的两个文件，要么请用户批准修改，要么写入带移除条件的豁免；
+- RU-13 的 RED 用例列出上述命中。
+### NEW
+[area] 合成值守护（HIS-09）的判定口径与范围
+[severity] minor
+[issue] 守护用“格式层完整命中”来判定。遮蔽参数里 sk- 没有左边界，于是本来就该保留、用来防误伤的探针也会被判为未合成的秘密，测试源码里的占位值同样会触发。syntheticExceptions 的准入条件只有“字符类放不下 SYNTH”，收不下这几类。另外，守护范围在设计和计划里写法不同。
+[evidence] 范围：设计第 1619 行写“夹具与测试源码中”，计划 RU-01 的 H6 只写“夹具”。
+命中情况：
+- catalog.json 第 682 行 V3-5 `npm run task-orchestrator-build` 和第 687 行 V3-6 `See docs/risk-assessment-report.md` 都是 expect=keep，按遮蔽参数是 sk- 完整命中、且不含 SYNTH。它们作为 catalog 样本进入字面分片；§9.1 的规范化只作用于审计攻击输入，不会改写它们。
+- test/task-tool-outcomes.test.ts:25 的 `task-tool-outcomes` 也会命中。
+- 不含 SYNTH 的占位值：Redaction.test.ts:31、32、36，evidence-ledger-store-content-transformation.test.ts:33，production-evidence-ledger-authority.test.ts:497。
+[suggestedFix] 三处调整：
+- 守护改用闸门参数（带左边界），或对 class=keep 的误伤探针设一个独立的豁免类别；
+- 明确范围：只管夹具，或者同时管测试源码并指定由哪个包改写占位值；
+- 设计与计划统一表述。
+### NEW
+[area] RED-P3b 迁移名单与“不改”名单
+[severity] minor
+[issue] 修订轮写进去的迁移名单照抄了原缺口的说法，没有对照闸门实测，与 §9.10 的“不改”名单互相矛盾。RED 证据用的是子串计数。
+[evidence] 设计第 1617 行和 RU-03 点名的 agent-runtime-internal-cleanup、evidence-ledger-readback、production-evidence-witness-profile、witness-gate-rules 四个文件，闸门命中都是 0，其中后三个在第 1608 行“不改”名单内。真正有命中却没被单独点名的，是 redaction-differential-safety、legacy-floor、render、source-policy（设计只写了“redaction-*.test.ts 中的同类夹具”）。RU-03 第 235 行引用的“witness-gate-rules 15 处、fuzzCorpus 11 处”是 grep 子串计数。设计 §9.11 把 redaction-source-policy 和 redaction-detectors 列为“改写”，计划第 234 行却当作“整体删除”并豁免。
+[suggestedFix] 按实测命中改写名单（见第一条判定），把零命中的文件从迁移清单中删掉，统一 source-policy 和 detectors 的去向，RED 用例改用闸门命中数。
+### NEW
+[area] 类型标注赋值的语句终点（§3.5.6 与 §6.2）
+[severity] minor
+[issue] 两节对语句终点的定义不同：§3.5.6 写“到 `;`、与键同深度的 `,`”，即任意深度的 `;` 都算终点；§6.2 写“p 所在深度上最近的 `;`/`,`”。常见的 TS 写法在两种读法下遮蔽结果不同。另外，尖括号泛型里的逗号也会提前结束语句。
+[evidence] §3.5.6 见第 632 行，§6.2 见第 1027 行。
+- `let token: { a: string; b: number } = SYNTH;`：按 §3.5.6，花括号内的第一个 `;` 就结束语句，`= SYNTH` 不在语句内；值读法的容器停在 `}`，后面的 `=` 不紧跟，也不吞进来，所以 SYNTH 不遮。按 §6.2，花括号内的 `;` 在更深一层，不算终点，SYNTH 被遮。
+- `let token: Record<string, string> = SYNTH;`：`<>` 不算括号，逗号处于深度 0，两种读法都在这里结束语句，SYNTH 不遮。
+[suggestedFix] 三件事：
+- 统一成“与键同深度的 `;` 或 `,`”；
+- 明确 `:` 之后的类型上下文里 `<…>` 是否计入深度；
+- 把上面两例分别作为正例或已知残余写进 K 锚点和 backlog。

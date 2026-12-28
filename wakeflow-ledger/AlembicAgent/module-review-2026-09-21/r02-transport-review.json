@@ -1,0 +1,470 @@
+{
+  "task": "R02 transport and AI error boundary review",
+  "baselineCommit": "0ed814946795e3084e71afad32aae7fd193be353",
+  "branch": "main",
+  "status": "delegated-fixes-frozen-root-aggregate-pending",
+  "files": [
+    {
+      "path": "src/ai/transport/LLMTransport.ts",
+      "reviewed": true,
+      "reviewMethod": "Full initial source read at baseline plus owned implementation/root import-and-DTO diff recheck",
+      "baselineSha256": "sha256:1e08a52e69ec0b83b7d940dfc35b939410c029feb7f2cf1ef7455bd1a2949afe",
+      "observedSha256": "sha256:6e1277a9b59e3313b9a5b7873e018b1dc5745e1650b4faade6d9e507b1b074ed",
+      "role": "HTTP lifecycle/proxy ownership and the public transport contract seam",
+      "consumers": [
+        "All four concrete SDK transports",
+        "DeepSeekTransport.embed compatibility POST",
+        "LLMGateway transport creation and batching",
+        "src/ai/transport/index.ts"
+      ],
+      "tests": [
+        "test/transport-proxy.test.ts (15 passed)",
+        "test/transport-protocols.test.ts (28 passed)",
+        "test/native-provider-sdk.test.ts (HTTP/status/timeout/abort/batch paths)"
+      ],
+      "findings": [
+        "TR-01",
+        "TR-02",
+        "TR-04",
+        "TR-05"
+      ],
+      "keepReason": "Keep HTTP/proxy lifetime here and retries/circuit state in ReliabilityController. One existing bounded cache now owns shared pending entries and temporary fetch borrows; no resource-manager layer was introduced. Root-owned DTO aliases remain public-compatible.",
+      "recommendationPriority": "P2 fixes complete; final aggregate belongs to root"
+    },
+    {
+      "path": "src/ai/transport/OpenAiTransport.ts",
+      "reviewed": true,
+      "reviewMethod": "Full initial source read at baseline plus owned implementation/root import-and-DTO diff recheck",
+      "baselineSha256": "sha256:cd1541c86317d9645a49b59fcb824ee7f70a0891d20fcddacbfd6cec9fd3a770",
+      "observedSha256": "sha256:262e16f985c62baf69a39a80357bce8f1a8e696242e61fea5abf866048957758",
+      "role": "Versioned OpenAI SDK Chat/Responses and embedding adapter, also used for OpenAI-compatible/Ollama routes",
+      "consumers": [
+        "LLMGateway.#getTransport",
+        "OpenAiProvider/OllamaProvider through Gateway",
+        "@alembic/agent/ai transport exports"
+      ],
+      "tests": [
+        "test/transport-protocols.test.ts OpenAI Chat/Responses sections",
+        "test/native-provider-sdk.test.ts OpenAI SDK batch/local rejection coverage"
+      ],
+      "findings": [
+        "TR-03"
+      ],
+      "keepReason": "Keep Chat vs Responses selection and index/order/dimension checks; SDK remains a single attempt, while Gateway controls batching and retries. Root now obtains the finite native maxEmbeddingsPerCall from the pinned SDK instead of advertising Infinity.",
+      "recommendationPriority": "P2 addressed by root; do not duplicate SDK codecs or change Tool permission semantics"
+    },
+    {
+      "path": "src/ai/transport/ClaudeTransport.ts",
+      "reviewed": true,
+      "reviewMethod": "Full initial source read at baseline plus owned implementation/root import-and-DTO diff recheck",
+      "baselineSha256": "sha256:f6e8322fb15b795cf0086f087d3524f8b113850763cd29ec9f224c74d20f91bb",
+      "observedSha256": "sha256:c4af8e364df6923cb4d9196372ec1eac972cc91697dde8fd0ccbf082b5ea6d8b",
+      "role": "Anthropic Messages adapter with explicit none and native structured-output mode",
+      "consumers": [
+        "LLMGateway",
+        "ClaudeProvider via Gateway",
+        "@alembic/agent/ai export"
+      ],
+      "tests": [
+        "test/transport-protocols.test.ts Anthropic tool_result/system/none/usage/header cases",
+        "test/native-provider-sdk.test.ts Claude thinking/reasoning replay, deadline and retry isolation"
+      ],
+      "findings": [],
+      "keepReason": "Provider-specific defaults, tool-disable projection and outputFormat selection are real behavior; the thin class should remain a provider adapter rather than be merged into a universal codec. No independent defect was confirmed in this file.",
+      "recommendationPriority": "retain"
+    },
+    {
+      "path": "src/ai/transport/GoogleTransport.ts",
+      "reviewed": true,
+      "reviewMethod": "Full initial source read at baseline plus owned implementation/root import-and-DTO diff recheck",
+      "baselineSha256": "sha256:0b7f87f29e8bbc128ff3c95bd4564af4e7bda63213a8b86b360265328790e6c8",
+      "observedSha256": "sha256:3a339c09665336f665aec898998318fdd0411550dd684772f4dcd15255d717cc",
+      "role": "Gemini SDK adapter plus native embedding batching/shape checks",
+      "consumers": [
+        "LLMGateway",
+        "GoogleGeminiProvider via Gateway",
+        "@alembic/agent/ai export"
+      ],
+      "tests": [
+        "test/transport-protocols.test.ts Google schema/auth/tool parts",
+        "test/native-provider-sdk.test.ts Google completed-batch cancellation, retry only failed batch, thinking signatures and usage"
+      ],
+      "findings": [],
+      "keepReason": "maxEmbeddingBatchSize=100 lets Gateway preserve completed batches outside retry closures. Direct transport calls also withhold incomplete vectors on failure. Keep provider-specific native format and input truncation boundary; no additional confirmed defect.",
+      "recommendationPriority": "retain"
+    },
+    {
+      "path": "src/ai/transport/DeepSeekTransport.ts",
+      "reviewed": true,
+      "reviewMethod": "Full initial source read at baseline plus owned implementation/root import-and-DTO diff recheck",
+      "baselineSha256": "sha256:45226f97d51a5c29bd3b99764d00e72461626a5fd269ef6f1151ce7657dab036",
+      "observedSha256": "sha256:13b48c8ce512bffab809b1b29e45fbc51815b057a007848e64e4cbe46f18e937",
+      "role": "DeepSeek SDK chat with explicit V4 policy/text-tool compatibility and a legacy configurable embedding POST",
+      "consumers": [
+        "LLMGateway",
+        "DeepSeekProvider via Gateway",
+        "@alembic/agent/ai export"
+      ],
+      "tests": [
+        "test/transport-protocols.test.ts DeepSeek transcript/V4/text-tool/malformed-body cases",
+        "new compatibility POST failure metadata cases",
+        "test/native-provider-sdk.test.ts explicit embedding endpoint and reasoning binding"
+      ],
+      "findings": [
+        "TR-04 (fixed in shared POST/error projection)"
+      ],
+      "keepReason": "The SDK has no embedding model, so the explicit configurable compatibility endpoint remains real functionality. Text tools still pass the allowed-name list and sdkResponse validation; no hidden tool executor/retry loop. V4 minimum reasoning budget is existing tested provider policy and was not changed.",
+      "recommendationPriority": "P2 shared error fix complete; retain compatibility adapter"
+    },
+    {
+      "path": "src/ai/transport/index.ts",
+      "reviewed": true,
+      "reviewMethod": "Full initial source read at baseline plus owned implementation/root import-and-DTO diff recheck",
+      "baselineSha256": "sha256:1e43d9cd912fd68e0b101fa53f92a7335001e97c52059806267936c40c488022",
+      "observedSha256": "sha256:1e43d9cd912fd68e0b101fa53f92a7335001e97c52059806267936c40c488022",
+      "role": "Public transport class/type export surface",
+      "consumers": [
+        "src/ai/index.ts",
+        "@alembic/agent/ai consumers",
+        "contract-surface tests"
+      ],
+      "tests": [
+        "test/contract-surface.test.ts",
+        "all concrete transport imports"
+      ],
+      "findings": [],
+      "keepReason": "Keep the existing public import names while root derives DTO fields from common contracts. Deleting the barrel would break consumers without reducing runtime duplication.",
+      "recommendationPriority": "retain"
+    },
+    {
+      "path": "src/ai/transport/sdkErrors.ts",
+      "reviewed": true,
+      "reviewMethod": "Full initial source read at baseline plus owned implementation/root import-and-DTO diff recheck",
+      "baselineSha256": "sha256:7910f124205e9cf9291aafae1178b3165ac19cfbd67ec3bbeb171e9cfe7c8a6c",
+      "observedSha256": "sha256:6dbb6817cb0eb8d5fa722044df95ae4560ddddc995cf2d69ceff8e27fec05537",
+      "role": "SDK-specific exception classification into safe Agent error facts",
+      "consumers": [
+        "OpenAiTransport",
+        "ClaudeTransport",
+        "GoogleTransport",
+        "DeepSeekTransport chat"
+      ],
+      "tests": [
+        "test/native-provider-sdk.test.ts 401/429/503 and local SDK rejection",
+        "test/reliability.test.ts retry/circuit facts",
+        "test/transport-protocols.test.ts malformed responses"
+      ],
+      "findings": [
+        "TR-04 shared HTTP projection consolidation"
+      ],
+      "keepReason": "Retain SDK marker predicates and 2xx malformed-response handling here. Common safe HTTP metadata/Retry-After construction now comes from ai/errors.ts; no synthetic SDK exceptions are constructed by base HTTP. Local SDK rejection stays LLM_INVALID_REQUEST and never poisons the circuit.",
+      "recommendationPriority": "consolidation complete"
+    },
+    {
+      "path": "src/ai/errors.ts",
+      "reviewed": true,
+      "reviewMethod": "Full initial source read at baseline plus owned implementation/root import-and-DTO diff recheck",
+      "baselineSha256": "sha256:6f4ac599032075a0b4f59b7fa9e87998a722a3e6ac74f8dac7824db58d5c3669",
+      "observedSha256": "sha256:afeb22f15f07c77c7bd9abf477e45a24fcc91d47a19af283791c5239d22aad25",
+      "role": "Dependency-leaf AI error/abort creation and shared safe HTTP failure projection",
+      "consumers": [
+        "LLMTransport",
+        "sdkErrors",
+        "ReliabilityController",
+        "AiProvider/Gateway cancellation paths",
+        "sdkProtocol LlmResponseError"
+      ],
+      "tests": [
+        "test/transport-protocols.test.ts Retry-After seconds/date/ms and cleanup failures",
+        "test/native-provider-sdk.test.ts cancellation/invalid tool usage",
+        "test/reliability.test.ts abort reasons/local failures"
+      ],
+      "findings": [
+        "TR-04 shared factory added"
+      ],
+      "keepReason": "Keep this leaf independent of SDK, transport and gateway implementations. createLlmHttpError preserves only status/retry metadata and an optional sanitized cause name; abort helpers preserve caller reasons without claiming provider failure.",
+      "recommendationPriority": "P2 fix complete"
+    },
+    {
+      "path": "src/ai/shared/errorClassify.ts",
+      "reviewed": true,
+      "reviewMethod": "Full initial source read at baseline plus owned implementation/root import-and-DTO diff recheck",
+      "baselineSha256": "sha256:2d3be3ab7b9d3761c340d16a5b98ef9b83221ab7ae34a2f4bb86d3a42b8a2b26",
+      "observedSha256": "sha256:2d3be3ab7b9d3761c340d16a5b98ef9b83221ab7ae34a2f4bb86d3a42b8a2b26",
+      "role": "Existing provider-neutral retry/circuit classification policy",
+      "consumers": [
+        "ReliabilityController.run",
+        "AiFactory.isGeoOrProviderError",
+        "shared AI utility tests"
+      ],
+      "tests": [
+        "test/shared-ai-utils.test.ts errorClassify",
+        "test/reliability.test.ts 28 cases in combined run",
+        "test/AiFactory.test.ts"
+      ],
+      "findings": [],
+      "keepReason": "Keep Agent-owned retry policy rather than copying SDK retries. Live consumers prioritize isAbort before retry/failure fields; local input/key failures and programmer errors remain excluded from outage accounting. No newly proven classification bug in the reviewed paths.",
+      "recommendationPriority": "retain"
+    }
+  ],
+  "findings": [
+    {
+      "id": "TR-01",
+      "severity": "P2",
+      "path": "src/ai/transport/LLMTransport.ts",
+      "baselineLine": 102,
+      "issue": "Concurrent same-proxy cold starts construct separate dispatchers; the second cache insertion closes the first before fetch sees it",
+      "repro": {
+        "entry": "Promise.all of two real OpenAiTransport.chat calls with controlled global fetch and real undici",
+        "before": {
+          "sameDispatcher": false,
+          "closedAtFetch": [
+            true,
+            false
+          ]
+        }
+      },
+      "disposition": "fixed",
+      "fix": "Reserve/cache one entry before import and share its initialization promise; clear invalidates the entry generation so old waiters abort without repopulating or using a direct fallback."
+    },
+    {
+      "id": "TR-02",
+      "severity": "P2",
+      "path": "src/ai/transport/LLMTransport.ts",
+      "baselineLine": 44,
+      "issue": "close/destroy asynchronous rejection is ignored and becomes unhandled",
+      "repro": {
+        "entry": "Existing testing cache seam with close returning Promise.reject",
+        "before": "unhandledRejection: async close failed"
+      },
+      "disposition": "fixed",
+      "fix": "Existing shared observeSafely consumes both synchronous and asynchronous disposal failure; failure observer is non-recursive."
+    },
+    {
+      "id": "TR-03",
+      "severity": "P2",
+      "path": "src/ai/transport/OpenAiTransport.ts",
+      "baselineLine": 82,
+      "issue": "Transport advertises Infinity despite pinned native SDK batch maximum of 2048",
+      "repro": {
+        "entry": "Real OpenAiProvider.embed with 2049 fixture strings and controlled global fetch",
+        "before": {
+          "sdkMaximum": 2048,
+          "advertisedMaximum": "Infinity",
+          "fetches": 0,
+          "facadeResultLength": 0
+        }
+      },
+      "disposition": "addressed-by-root",
+      "fixObserved": "OpenAiTransport.maxEmbeddingBatchSize now returns the actual synchronous pinned SDK model limit; root owns Gateway/native-provider regression migration and aggregate acceptance."
+    },
+    {
+      "id": "TR-04",
+      "severity": "P2",
+      "path": "src/ai/transport/LLMTransport.ts",
+      "baselineLine": 276,
+      "issue": "Compatibility POST loses Retry-After and copies untrusted provider body into ordinary errors",
+      "repro": {
+        "entry": "Real DeepSeekTransport.embed compatibility POST with mock 429 response and Retry-After:120",
+        "before": {
+          "status": 429,
+          "retryAfterMs": null,
+          "includesResponseBody": true
+        },
+        "sdkComparison": {
+          "retryAfterMs": 120000,
+          "includesResponseBody": false
+        }
+      },
+      "disposition": "fixed",
+      "fix": "Pure createLlmHttpError in existing ai/errors.ts is used by both SDK and POST; body cancellation is observed without awaiting a possibly stuck cleanup, so known HTTP facts are retained."
+    },
+    {
+      "id": "TR-05",
+      "severity": "P2",
+      "path": "src/ai/transport/LLMTransport.ts",
+      "baselineLine": 59,
+      "issue": "At LRU capacity eight, nine distinct cold-start proxies still close the oldest dispatcher before its await handoff reaches fetch",
+      "repro": {
+        "entry": "Nine real undici instances with controlled per-transport resolveProxyUrl/global fetch",
+        "before": {
+          "cacheSize": 8,
+          "closedAtFetch": [
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false
+          ]
+        }
+      },
+      "disposition": "fixed",
+      "fix": "Borrowers are reserved before import/await on the shared entry. LRU/clear first remove ownership and mark retired; the last fetch borrower releases in finally and only then disposes. Tests cover success, rejection and cancellation; final cache size remains eight."
+    }
+  ],
+  "scope": {
+    "ownedProductRegions": [
+      "LLMTransport.ts proxy cache/fetch lifetime and compatibility POST",
+      "sdkErrors.ts safe HTTP factory delegation",
+      "errors.ts shared HTTP error factory"
+    ],
+    "ownedTests": [
+      "test/transport-proxy.test.ts",
+      "test/transport-protocols.test.ts"
+    ],
+    "rootOwnedConcurrentWork": [
+      "LLMTransport DTO aliases/common AI contracts",
+      "SDK context/continuation/protocol extraction and diagnostic tests",
+      "OpenAI batch-capability getter and native-provider-sdk regression migration"
+    ],
+    "forbiddenActionsRespected": [
+      "No build",
+      "No commit or branch mutation",
+      "No real API/network or user credentials",
+      "No adjacent repository writes"
+    ]
+  },
+  "newRuntimeDependencies": [
+    "sdkErrors.ts -> ai/errors.ts",
+    "LLMTransport.ts -> shared/observers.ts (existing shared helper; base already depended on ai/errors.ts)"
+  ],
+  "implementationNotes": [
+    "The public __testingProxyDispatcherCache keys/set/size/clear/maxSize surface is retained. Cache entries now include pending initializations, so ownership is bounded before import rather than only after initialization.",
+    "LRU capacity bounds cached entries; retired entries may remain alive only while an existing fetch borrower still owns them. Graceful undici.close remains responsible for an already-dispatched response body.",
+    "Ordinary factory/import failure retains the prior cached-null direct fallback with sanitized diagnostics. Cache invalidation is cancellation and does not silently choose direct fetch.",
+    "SDK-local input vs invalid-response branches and Agent-owned retry policy remain unchanged."
+  ],
+  "verification": [
+    {
+      "kind": "proxy-baseline",
+      "ref": "proxy-baseline.log",
+      "digest": "sha256:85cdb4b05056b20fea1e8f4a97d01f45ee4d230e7f9ccb5f2787174214efe8a9",
+      "exitCode": 0,
+      "result": "8 passed"
+    },
+    {
+      "kind": "proxy-red",
+      "ref": "proxy-red.log",
+      "digest": "sha256:d604ce59931702ca35fbdece2951ae335c50c6810c81496f4e0de53518a81043",
+      "exitCode": 1,
+      "result": "4 expected failures, 8 passed"
+    },
+    {
+      "kind": "proxy-green",
+      "ref": "proxy-green-final.log",
+      "digest": "sha256:c6b9b01313f00a9b4000dc2065509d4ff0b1f36c8b3d3ede65c5d14a2d72e98d",
+      "exitCode": 0,
+      "result": "12 passed before LRU follow-up"
+    },
+    {
+      "kind": "proxy-lru-red",
+      "ref": "proxy-lru-red.log",
+      "digest": "sha256:da47f2b72b36bdd4468eda6b0afc5239dbbd44d7f920e6c7cfccacfe5723e83f",
+      "exitCode": 1,
+      "result": "3 expected failures; remaining tests filtered"
+    },
+    {
+      "kind": "proxy-lru-green",
+      "ref": "proxy-lru-green.log",
+      "digest": "sha256:f4ee15cad0e68d25a084a79c4804a4b6df652bbd2ee93e5617956aa3e6e3c978",
+      "exitCode": 0,
+      "result": "15 passed"
+    },
+    {
+      "kind": "http-baseline",
+      "ref": "http-error-baseline.log",
+      "digest": "sha256:b986ba5a04acd63ef7fd0818258d71fed55c6a821f4abe07cbcf5f8d001da4f8",
+      "exitCode": 0,
+      "result": "23 passed"
+    },
+    {
+      "kind": "http-red",
+      "ref": "http-error-red.log",
+      "digest": "sha256:d4a5e3acc1900408c5eb04e6418430b8c19f6eb14c5b6020b41116ef697f2ebf",
+      "exitCode": 1,
+      "result": "5 expected failures; remaining tests filtered"
+    },
+    {
+      "kind": "http-green",
+      "ref": "http-error-green.log",
+      "digest": "sha256:784519ca47df192feaaf20ad2b80706ae943c33d87ec0befa5e672f9ffae1f6d",
+      "exitCode": 0,
+      "result": "28 passed"
+    },
+    {
+      "kind": "earlier-consumers",
+      "ref": "proxy-consumers.log",
+      "digest": "sha256:dcbd1c6b218f04e1ee45c54108e5a7d4b9797b49e8df5efdf63214f981b629fc",
+      "exitCode": 0,
+      "result": "3 files, 81 tests passed at that source snapshot"
+    },
+    {
+      "kind": "combined-current",
+      "ref": "transport-final-tests.log",
+      "digest": "sha256:c92da0abf87dd6f2717d6f99bdc04a48bee3358b35d40c95852b9de098b235d0",
+      "exitCode": 1,
+      "result": "4 files: 118 passed, 5 root-owned continuation diagnostic assertion mismatches"
+    },
+    {
+      "kind": "typecheck",
+      "ref": "transport-types.log",
+      "digest": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "exitCode": 0,
+      "result": "noEmit passed"
+    },
+    {
+      "kind": "lint",
+      "ref": "transport-lint-green.log",
+      "digest": "sha256:237a0e8c2cab7117db7ff68897f50d9ac235530ece0d6b1068d288602ce4858f",
+      "exitCode": 0,
+      "result": "5 delegated files passed"
+    },
+    {
+      "kind": "layer",
+      "ref": "transport-layer.log",
+      "digest": "sha256:6b1837337fc3139136c72590c8caa956a30ef83a47cfb93a6938741541c58344",
+      "exitCode": 0,
+      "result": "passed"
+    },
+    {
+      "kind": "core-import",
+      "ref": "transport-core-boundary-final.log",
+      "digest": "sha256:10140720b2a29253ec287b4d2cd1873c7327dbea03d5b8974d64064cf85a44fc",
+      "exitCode": 0,
+      "result": "passed"
+    }
+  ],
+  "knownAggregateIssue": {
+    "owner": "root",
+    "file": "test/native-provider-sdk.test.ts:331",
+    "cases": [
+      "append",
+      "prepend",
+      "omitted-part",
+      "overlap",
+      "reasoning-only"
+    ],
+    "observed": "Actual warn reason=projection_binding_changed; expected reason=text_projection_changed",
+    "status": "reported-to-root; no child edits to root-owned test"
+  },
+  "commands": {
+    "proxy": "node node_modules/vitest/vitest.mjs run test/transport-proxy.test.ts --maxWorkers=1",
+    "protocol": "node node_modules/vitest/vitest.mjs run test/transport-protocols.test.ts --maxWorkers=1",
+    "combined": "node node_modules/vitest/vitest.mjs run test/transport-proxy.test.ts test/transport-protocols.test.ts test/native-provider-sdk.test.ts test/reliability.test.ts --maxWorkers=2",
+    "types": "node node_modules/typescript/bin/tsc -p tsconfig.json --noEmit",
+    "lint": "node node_modules/@biomejs/biome/bin/biome check src/ai/transport/LLMTransport.ts src/ai/transport/sdkErrors.ts src/ai/errors.ts test/transport-proxy.test.ts test/transport-protocols.test.ts",
+    "layer": "node scripts/lint-layer-contract.mjs",
+    "coreImport": "node ../AlembicCore/scripts/lint-consumer-core-imports.mjs . --config config/core-import-boundary.json",
+    "runtime": "Node22 through Agent tmp/npm-cache/_npx/52027bd8fc0022aa/node_modules/.bin; controlled mocks only"
+  },
+  "selfReview": {
+    "spec": "All delegated proxy and HTTP failure repairs completed; root-owned DTO/context/2048 work retained. No public transport class or error-result channel deleted.",
+    "quality": "No remaining confirmed blocking defect in the delegated fixes. Initialization, LRU, clear, fetch settlement and HTTP cleanup each retain a single owner; no timer-based disposal guess or new resource framework was introduced.",
+    "limitations": "Full aggregate acceptance belongs to root. One combined run observed the documented five unrelated continuation diagnostic assertions; individual owned suites and static gates passed. Report hashes identify the reviewed worktree snapshot; root may update its owned files afterward.",
+    "commit": "No commit by explicit instruction"
+  }
+}

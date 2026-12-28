@@ -1,0 +1,60 @@
+{
+  "verdicts": [
+    {
+      "findingId": "U34-F9",
+      "verdict": "confirmed",
+      "reasoning": "ExitController.ts:132-133 先 tick() 再 shouldExit()；shouldExit 在 iteration>=maxIterations 时调用 #transitionTo 把 phaseRounds 置 0（ExplorationTracker.ts:725）。ExitController.ts:169 的 forceTerminal 也发生在同一轮 tick 之后。随后 AgentRuntime.ts:1364（AI 调用失败）或 1297（普通空响应）调用 rollbackTick，无条件 phaseRounds--，得到 -1。终结阶段 grace 判定 phaseRounds>=3（235）因此多给一轮，ExitController.ts:205-208 读取的 phaseRounds 与 getMetrics（628）也会暴露负值。影响有限（多一轮、硬上限 maxIterations+2 仍兜底），属低严重度正确性问题。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "tick 时记录 #phaseAtTick（或转换计数），rollbackTick 仅在阶段未变时递减 phaseRounds，否则保持 0；iteration 照常回退。补回归用例：maxIterations 强制转入终结阶段 + 同轮 rollbackTick 后 phaseRounds 为 0，以及 forceTerminal 后同轮回退。不改公开面。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U34-F10",
+      "verdict": "confirmed",
+      "reasoning": "ConversationStore.load（175-177）为裸 catch 返回 []，#deleteConversationFile（458-460）裸 catch /* ignore */，#loadIndex（486-488）裸 catch 重置为空，均无日志。宿主 ai.ts:517-519 对有效 conversationId 调用 load，读失败时 Agent 以空历史回答且无任何诊断；宿主自身的 catch 也静默。违反仓库规则（catch (err: unknown) + 降级必须有可定位日志）。功能结果不变，属可观测性/仓库规则低严重度。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "三处改为 catch (err: unknown)，通过模块 Logger 输出 warn，包含 conversationId（或索引路径）与错误 message；load 中对已提供 id 但文件不存在的情况记 info，以区分新对话与历史丢失。返回值与公开面不变。",
+      "behaviorChange": "internal"
+    },
+    {
+      "findingId": "U34-F11",
+      "verdict": "confirmed",
+      "reasoning": "resolve（186-193）对 'analyst'/'producer' 以外的任何策略名静默回退到 createGenerateStrategy。生产调用方：PipelineStrategy.ts:1267-1281 只传 'analyst'/'producer'；SystemRunContextFactory.ts:37 默认 'analyst'，参数类型为 string；ScanAgentRun.ts:56 传 'analyst'。没有调用方传 dimensionMeta，bootstrap 策略及 dimensionDigest nudge 在生产中不可达。当前无人触发，属契约漂移/死路径的低严重度问题。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "决定前只做本地改动：未知 strategy 名记 warn（含传入值与回退目标 bootstrap），可把 SystemRunContextFactory 的 trackerStrategy 内部类型收窄为字面量联合。删除 createGenerateStrategy、dimensionMeta 与 dimensionDigest 分支依赖决定④（旧 insight 链与 strict 链收敛）与决定②（公开面收窄，createGenerateStrategy 经 export * 公开）。",
+      "behaviorChange": "public-api"
+    },
+    {
+      "findingId": "U34-F12",
+      "verdict": "confirmed",
+      "reasoning": "宿主仅在 ai.ts:517-555 调用 new ConversationStore / load / create / append；src 与宿主中没有任何 MemoryCoordinator 构造传入 conversationLog（grep 仅见 MemoryCoordinator 自身与 MemoryPrompt 的同名预算键），onConversationUpdated（693）无调用方，summarize/list/delete/cleanup/estimateTokens 仅测试使用。描述属实，属公开面上的死代码。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "依赖决定②：保留则在宿主或 MemoryCoordinator 真实接线并补端到端用例；收窄则删除 summarize/cleanup/delete/list/estimateTokens 与 MemoryCoordinator 的 conversationLog/onConversationUpdated，并同步 config/agent-public-api-signatures.json。决定前可先修正文件头注释（见 F14）避免误导。",
+      "behaviorChange": "public-api"
+    },
+    {
+      "findingId": "U34-F13",
+      "verdict": "confirmed",
+      "reasoning": "signalBus 仅在构造（160）与 258/741 两处发射使用，src、测试和宿主中没有 ExplorationTracker 的构造/resolve 传入 signalBus（宿主的 signalBus 只注入 KnowledgeEvolution 模块）。endRound 的 skipped 早返回（414-416）位于重置 #currentRoundHasSearch（434）之前，所有调用方均不传 skipped。当前不触发，属死代码 + 潜在陷阱。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "本地可先做：skipped 早返回前同样重置 #currentRoundHasSearch，或删除无调用方的 skipped 参数（endRound 参数为内部调用）。signalBus 字段属 BudgetInput 构造类型，删除依赖决定②；若保留则需宿主接线并补测试。",
+      "behaviorChange": "public-api"
+    },
+    {
+      "findingId": "U34-F14",
+      "verdict": "confirmed",
+      "reasoning": "文件头第 8 行称超限自动摘要，但 load 只调用 #fitWithinBudget 截断，summarize 需显式调用且生产无调用方；第 12 行称 1 token≈3.5 字符中文，而 ConversationStore 委托的 shared/tokenUtils.estimateTokens 对 CJK 每字符 0.5 token（约 2 字符/token）、其余 0.25（约 4 字符/token）。纯注释漂移。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "改写头注释：load 仅做预算截断并插入截断标记；summarize 需显式调用（当前无生产调用方）；token 估算口径以 shared/tokenUtils.estimateTokens 为准。纯注释改动。",
+      "behaviorChange": "none"
+    },
+    {
+      "findingId": "U34-F15",
+      "verdict": "uncertain",
+      "reasoning": "事实属实：ConversationStore 以 node:fs 管理 JSONL/index.json，唯一生产消费者是宿主 ai.ts 的 HTTP 路由，Agent 运行时内部未接线。但仓库规则同时把 context assembly、memory handoff 划给 Agent，文件设计含 'system'(agent runtime) 类别与 MemoryCoordinator 端口，说明原意是 Agent 上下文的一部分；上一轮台账（R06）把它列为 Agent context 职责且未记录迁移意见。它是否越界取决于对话持久化归属的产品决定，而非可证伪的缺陷。",
+      "adjustedSeverity": "low",
+      "fixGuidance": "仅记录边界判断交用户决定（与决定②公开面收窄、F12 去留一起决定）：迁往宿主 Alembic lib 或 Core 持久化层时，Agent 只保留纯函数形式的历史预算裁剪；不迁则补齐 Agent 运行时接线理由。本单元不擅自迁移。",
+      "behaviorChange": "cross-repo"
+    }
+  ]
+}

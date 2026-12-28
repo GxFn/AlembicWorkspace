@@ -1,0 +1,126 @@
+{
+  "scope": "R04 final read-only cross-review; no product/test edits, build, commit or neighboring writes",
+  "reviewed": [
+    {
+      "path": "src/tools/runtime/handlers/knowledge/queries.ts",
+      "depth": "full + diff",
+      "conclusion": "search/prime/detail读口通过runOperation结束等待，迟到返回/拒绝被消费；prime每次详情读后重新检查取消，不启动后续详情。原this调用和非Error拒绝文案保留。"
+    },
+    {
+      "path": "src/tools/runtime/handlers/knowledge/management.ts",
+      "depth": "changed validate branch and immediate read/write callers",
+      "conclusion": "validate只读转入runOperation，update/reject/score/review/publish写仍等待真实回执；不能将父取消解释成回滚。"
+    },
+    {
+      "path": "src/tools/runtime/handlers/knowledge/operation.ts",
+      "depth": "full + diff",
+      "conclusion": "completedMutationMeta日志隔离有效；abortedKnowledgeResult仍有未处理async日志拒绝，见CROSS-R04-01。"
+    },
+    {
+      "path": "src/tools/runtime/handlers/knowledge/submissionResult.ts",
+      "depth": "full + diff",
+      "conclusion": "confirmed wrapper身份优先，raw getter/缺详情/日志/后续readiness失败仅降级；不以模型候选补造raw详情，不再次create。"
+    },
+    {
+      "path": "src/tools/runtime/handlers/knowledge/sources.ts",
+      "depth": "full touched helper + diff and authoring consumers",
+      "conclusion": "unsafe coreCode已移除后，将余下Core硬违规原样返回正确；没有复制或更改Core门槛。"
+    },
+    {
+      "path": "src/tools/runtime/handlers/recipeProductionAdapter.ts",
+      "depth": "changed realpath classification + preparation consumers",
+      "conclusion": "先验证realFile在realRoot内，再按真实相对路径判断文档；保留调用方bounded ref；docs经src symlink不能晋升为代码证据。"
+    },
+    {
+      "path": "src/tools/runtime/handlers/graph.ts",
+      "depth": "full + baseline diff + 13 real adapter probes",
+      "conclusion": "9类query优先级/参数/this保留；async完成后才判空或fallback；missing method与真实null结果区分；overview不补造零统计。"
+    },
+    {
+      "path": "src/tools/runtime/handlers/meta.ts",
+      "depth": "full touched function + diff + real adapter probe",
+      "conclusion": "sessionStore缺席记录recorded:false和诊断；有store时await save，已开始写不race取消。"
+    },
+    {
+      "path": "src/tools/runtime/handlers/memory.ts",
+      "depth": "full touched save path + diff + real adapter probe",
+      "conclusion": "await save不改变同步宿主；异步save完成前不提前成功，取消后的已确认写仍成功且仅一次。"
+    },
+    {
+      "path": "test/tool-system.test.ts",
+      "depth": "changed knowledge/graph/meta/memory tests and actual adapter fixture",
+      "conclusion": "回归使用真实adapter/native handler，mock仅在host ports；修正search优先级后的fallbackfixture与原代码一致。"
+    },
+    {
+      "path": "test/recipe-production-profile-adapter.test.ts",
+      "depth": "full changed tests/fixtures",
+      "conclusion": "Core authoring规则未mock；旧bare/out-of-range错误正向期待迁为零写负向矩阵；仍保留合法profile/whole-file/unrelated/documentation边界。"
+    }
+  ],
+  "findings": [
+    {
+      "id": "CROSS-R04-01",
+      "severity": "P2",
+      "status": "reported-to-root-and-owner",
+      "path": "src/tools/runtime/handlers/knowledge/operation.ts",
+      "line": 21,
+      "issue": "abortedKnowledgeResult的取消日志仍未隔离async observer；warn返回拒绝Promise可产生unhandledRejection。",
+      "realRepro": "ToolRouterAdapter→native knowledge.detail→不合作getById等待→父abort；Logger.warn在隔离probe进程中返回Promise.reject(Error(fixture marker))。工具返回aborted，但process收到unhandledRejection。",
+      "actual": {
+        "toolStatus": "aborted",
+        "unhandled": [
+          "fixture-abort-warning-rejected"
+        ]
+      },
+      "suggestion": "复用该文件已有observeSafely包裹取消日志；保持固定取消回执、零后续操作和既有写入等待，不新建logger框架。",
+      "origin": "本轮operation文件残余，非声称由read包装新引入；跨审查独立复现。"
+    }
+  ],
+  "independentProbe": {
+    "script": "tmp/agent-tool-runtime-review-2026-09-21/cross-runtime-probe.mjs",
+    "result": "tmp/agent-tool-runtime-review-2026-09-21/cross-runtime-probe.json",
+    "command": "node --experimental-transform-types --conditions=alembic-dev tmp/agent-tool-runtime-review-2026-09-21/cross-runtime-probe.mjs",
+    "graphCases": 13,
+    "graphTypes": [
+      "class",
+      "protocol",
+      "hierarchy",
+      "callers",
+      "callees",
+      "overrides",
+      "extensions",
+      "impact",
+      "search"
+    ],
+    "graphAssertions": "所有实际port调用顺序、参数数组、this引用均与原9种映射一致。class/callers/callees为project先；search为entities先；impact仅entities；剩余project-only。",
+    "writeAfterCancel": [
+      {
+        "tool": "memory",
+        "settledBeforeReceipt": false,
+        "writes": 1,
+        "status": "success"
+      },
+      {
+        "tool": "meta",
+        "settledBeforeReceipt": false,
+        "writes": 1,
+        "status": "success"
+      }
+    ],
+    "constraints": "只有内存host ports，无真实网络/shell/用户文件；unhandledRejection监听仅在独立probe进程记录证据，未修改产品运行环境。"
+  },
+  "supportingEvidence": [
+    "tmp/agent-tool-runtime-review-2026-09-21/knowledge-runtime-review.json (owner报告，已与六源diff核对)",
+    "tmp/agent-tool-runtime-review-2026-09-21/graph-search-probe.mjs",
+    "tmp/agent-tool-runtime-review-2026-09-21/graph-search-corrected-red.log (baseline graph source: fallback calls0，found缺失)",
+    "tmp/agent-tool-runtime-review-2026-09-21/graph-search-corrected-green.log (current graph: calls1/found:true/fallback:true)"
+  ],
+  "limits": [
+    "Graph当前Main ToolContextFactory仍projectGraph:null且未注入codeEntityGraph；本报告不声称Main图谱已接通。",
+    "只读runOperation能结束等待、消费迟到结果，不能替无signal宿主中止底层实际查询。",
+    "已开始写入继续等待真实回执，不声称取消回滚；异步宿主自己写后报错时缺失确认仍不能推导回滚。",
+    "不使用最初反向优先级的错误search fixture作为RED证据；采用修正后的baseline/current真实adapter对照。",
+    "除已报告取消日志残余外，审阅范围内未发现其他有证据的新P1/P2；不是全仓无缺陷声明。",
+    "没有重复跑正式suite或full check，最终全量验证仍由root负责。"
+  ]
+}

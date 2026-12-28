@@ -1,0 +1,429 @@
+{
+  "unitId": "U52",
+  "moduleSummary": "U52 是 Agent 的声明层：src/agent/profiles/definitions/* 提供 11 个可 JSON 序列化的内置 profile（scan/relation/evolution/plan/module-mining/translation/signal/generate），presets/* 提供 chat/insight/evolution 三个含闭包与 Policy 工厂的运行时默认块，presets/index.ts 负责 getPreset 合并快照与 resolveStrategy 实例化，profiles/index.ts 是 @alembic/agent/profiles 公开 barrel。真实调用链为 runXxx/宿主 → AgentService → AgentProfileCompiler（profile→runtimeOverrides）→ AgentRuntimeBuilder.getPreset（与 preset 合并）→ PipelineStrategy/AgentRuntime；generateDimensionPipeline 由 AgentStageFactoryRegistry 按阶段名取 insight/evolution preset 阶段。主要问题集中在“声明值没有到达执行面”：evolution-audit 的按 recipe 数伸缩预算被 evolve 阶段静态预算遮蔽、relation-discovery 的整体超时短于两阶段窗口之和、全部 memory 声明与 module-mining 的 persona.system 无读取者、fanout profile 的 abortPolicy/strategy 副本无读取者；另有一个真实的提示错误：produce 阶段的 retryPromptBuilder 劫持了 PipelineStrategy 的“硬超时 0 工具调用快速重试”，在上下文窗口被清空后只给模型一句“你的 0 个提交被拒绝了”。分层位置正确（agent 层，只经 @alembic/core/plans、@alembic/core/knowledge 子路径接入 Core）。",
+  "files": [
+    {
+      "path": "src/agent/profiles/index.ts",
+      "lines": 6,
+      "readCompletely": true,
+      "responsibility": "@alembic/agent/profiles 子路径的公开 barrel：再导出编译器、注册表、阶段工厂注册表、BUILTIN_PROFILES 与 preset 三件套。不拥有任何逻辑；cloneRuntimeConfig 刻意不从这里导出。",
+      "interface": [
+        { "name": "AgentProfileCompiler", "kind": "class", "contract": "再导出；见 AgentProfileCompiler.ts" },
+        { "name": "AgentProfileRegistry", "kind": "class", "contract": "再导出；默认注册 BUILTIN_PROFILES，get/list 返回 JSON 快照，含函数/Set/Map 时抛 Error" },
+        { "name": "AgentStageFactoryRegistry", "kind": "class", "contract": "再导出；build(name) 未知工厂抛 Error，结果经 cloneRuntimeConfig 复制" },
+        { "name": "AgentStageFactory / AgentStageFactoryInput", "kind": "type", "contract": "阶段工厂签名 (input:{params,context?}) => stage[]" },
+        { "name": "BUILTIN_PROFILES", "kind": "array", "contract": "经 export * 再导出的可变数组（非冻结）" },
+        { "name": "PRESETS / getPreset / resolveStrategy", "kind": "object/function", "contract": "再导出；见 presets/index.ts" }
+      ],
+      "consumers": [
+        "package.json exports ./profiles → dist/agent/profiles/index.js（公开子路径，签名冻结 7 个绑定）",
+        "../Alembic/lib/http/routes/ai.ts:14（import PRESETS，用于 GET /agent/capabilities 的 preset 投影）",
+        "test/feishu-remote-removal.test.ts、test/contract-surface.test.ts（公开面断言）"
+      ],
+      "dependencies": ["./AgentProfileCompiler.js", "./AgentProfileRegistry.js", "./AgentStageFactoryRegistry.js", "./definitions/index.js", "./presets/index.js"],
+      "failureHandling": "无运行时逻辑；导入时会连带执行 plan.profile.ts 中的 renderPlanPersonaDescription()，Core 渲染抛错会让整个子路径导入失败（属预期的装配期失败）。",
+      "testCoverage": "contract-surface.test.ts 断言 getPreset/resolveStrategy/PRESETS 存在；agent-public-api-signatures.json 冻结 7 个导出名/种类。",
+      "layerFit": "合适：agent 层 barrel，仅聚合同目录。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/agent/profiles/definitions/evolution.profile.ts",
+      "lines": 18,
+      "readCompletely": true,
+      "responsibility": "声明 evolution-audit profile：basePreset=evolution、strategy=preset（沿用 evolution preset 的 evolve→evolution_gate 管线）、无 actionSpace、无记忆；预算不在此声明，而由 AgentProfileCompiler.resolvePolicyDeclarations 按 recipes 数硬编码生成。",
+      "interface": [
+        { "name": "EVOLUTION_PROFILES", "kind": "const AgentProfileDefinition[]", "contract": "仅含 id='evolution-audit' 一条可序列化声明；projection='evolution-audit'" }
+      ],
+      "consumers": [
+        "src/agent/profiles/definitions/index.ts（并入 BUILTIN_PROFILES）",
+        "src/agent/runs/evolution/EvolutionAgentRun.ts:86（profile:{id:'evolution-audit'}）",
+        "../Alembic/bin/cli.ts:1188（CLI 全量进化审计调用 runEvolutionAudit）"
+      ],
+      "dependencies": ["../../service/AgentRunContracts.js（类型）"],
+      "failureHandling": "纯声明；错误由 EvolutionAgentRun 在决策不全时抛 runFailure。",
+      "testCoverage": "无直接测试；evolution gate 回执合同在 agent-surface-floor.test.ts 覆盖，但没有用例断言 evolution-audit 的伸缩预算真正到达 evolve 阶段（见 U52-F2）。",
+      "layerFit": "合适；但预算语义被拆到 AgentProfileCompiler 的按 id 特判里，声明本身看不出预算来源。",
+      "verdict": "needs-fix"
+    },
+    {
+      "path": "src/agent/profiles/definitions/generate.profile.ts",
+      "lines": 41,
+      "readCompletely": true,
+      "responsibility": "声明冷启动 generate-session（按维度 fanout，tiered 并发，环境变量 ALEMBIC_BOOTSTRAP_CONCURRENCY 默认 2）与 generate-dimension（generateDimensionPipeline 阶段工厂）两个 profile。不拥有分区/合并实现（在 AgentRunCoordinator）。",
+      "interface": [
+        { "name": "GENERATE_PROFILES", "kind": "const AgentProfileDefinition[]", "contract": "generate-session：strategy.type='fanout'（编译后为 undefined，由 concurrency 计划驱动协调器）；generate-dimension：strategy pipeline factory='generateDimensionPipeline'" }
+      ],
+      "consumers": [
+        "src/agent/profiles/definitions/index.ts",
+        "src/agent/coordination/AgentRunCoordinator.ts:26-27,349（partitioner/merger 名与默认 childProfile）",
+        "../Alembic/lib/recipe-pipeline/generate/execution/AgentRunInputBuilders.ts:102,193、SessionExecutionBuilder.ts:452、strict/StrictAnalysisRuntime.ts:530（宿主生产路径）"
+      ],
+      "dependencies": ["../../service/AgentRunContracts.js（类型）"],
+      "failureHandling": "纯声明；未知 partitioner/merger 由协调器抛 Error。",
+      "testCoverage": "generate-stage-lookup.test.ts、generate-evolution-handoff.test.ts、strict-production-chain.test.ts、mining-e2e-pipeline.test.ts 经工厂/协调器间接覆盖；abortPolicy 与 strategy 副本无任何测试或读取者。",
+      "layerFit": "合适。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/profiles/definitions/index.ts",
+      "lines": 20,
+      "readCompletely": true,
+      "responsibility": "把 8 个 profile 文件拼成 BUILTIN_PROFILES 数组；顺序无语义（注册表按 id 存 Map，后者覆盖前者）。",
+      "interface": [
+        { "name": "BUILTIN_PROFILES", "kind": "const AgentProfileDefinition[]（可变数组）", "contract": "11 条内置声明；AgentProfileRegistry 构造时逐条 JSON 快照，之后对数组的修改不影响已建注册表，但会影响此后 new AgentProfileRegistry() 的默认集合" }
+      ],
+      "consumers": [
+        "src/agent/profiles/AgentProfileRegistry.ts:2,7（默认参数）",
+        "src/agent/profiles/index.ts:5（公开再导出）",
+        "../Alembic/lib/injection/modules/AgentModule.ts:85、PcvStageNodeMap.ts:659（宿主 new AgentProfileRegistry() 间接使用）",
+        "test/module-mining-agent-run.test.ts:35、test/feishu-remote-removal.test.ts"
+      ],
+      "dependencies": ["各 *.profile.ts", "../../service/AgentRunContracts.js"],
+      "failureHandling": "无；重复 id 会被注册表静默覆盖（当前无重复）。",
+      "testCoverage": "module-mining-agent-run.test.ts 查找 module-mining-dimension；无重复 id 守护测试。",
+      "layerFit": "合适。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/agent/profiles/definitions/plan.profile.ts",
+      "lines": 33,
+      "readCompletely": true,
+      "responsibility": "声明 plan-selection profile：basePreset=chat、无能力/工具、2 轮/4096 tokens/120s 预算，persona.description 由 Core renderPlanPersonaDescription() 单源渲染（与宿主 plan-tool 同源）。",
+      "interface": [
+        { "name": "PLAN_PROFILES", "kind": "const AgentProfileDefinition[]", "contract": "plan-selection，strategy single，projection json-object；persona.description 在模块加载时一次性渲染" }
+      ],
+      "consumers": [
+        "src/agent/runs/plan/PlanAgentRun.ts:58,154",
+        "../Alembic/lib/recipe-pipeline/plan/PlanSelectionGate.ts:101（runPlanAgent）",
+        "../Alembic/lib/recipe-pipeline/generate/strict/StrictPrivateCorpusRuntime.ts:1208"
+      ],
+      "dependencies": ["@alembic/core/plans（renderPlanPersonaDescription）", "../../service/AgentRunContracts.js"],
+      "failureHandling": "Core 渲染在 import 时执行，抛错即导入失败（装配期失败，合理）。",
+      "testCoverage": "plan-agent-run.test.ts:51+ 断言注册表中的 plan-selection 声明；Core 侧有字节等价守护。",
+      "layerFit": "合适：确定性规则经 Core 子路径接入。memory:{enabled:false} 与其它 profile 一样无读取者（见 U52-F4）。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/agent/profiles/definitions/relation.profile.ts",
+      "lines": 27,
+      "readCompletely": true,
+      "responsibility": "声明 relation-discovery profile：basePreset=insight、relationsPipeline 阶段工厂（explore→synthesize）、预算 28 轮/8192/420s。",
+      "interface": [
+        { "name": "RELATION_PROFILES", "kind": "const AgentProfileDefinition[]", "contract": "relation-discovery；policies 中只有 timeoutMs 实际生效（作为 AgentRuntime.execute 的整体期限），maxIterations/maxTokens 被阶段预算遮蔽" }
+      ],
+      "consumers": [
+        "src/agent/runs/relation/RelationAgentRun.ts:18",
+        "../Alembic/lib/http/routes/recipes.ts:154（runRelationDiscovery，结果写入关系图）"
+      ],
+      "dependencies": ["../../service/AgentRunContracts.js"],
+      "failureHandling": "整体超时由 AgentRuntime 抛 AgentExecutionTimeoutError，RelationAgentRun 把非 success 转为 runFailure。",
+      "testCoverage": "无用例断言 profile 整体期限覆盖 explore+synthesize 两阶段窗口（见 U52-F3）。",
+      "layerFit": "合适。",
+      "verdict": "needs-fix"
+    },
+    {
+      "path": "src/agent/profiles/definitions/scan.profile.ts",
+      "lines": 39,
+      "readCompletely": true,
+      "responsibility": "声明 scan-extract 与 scan-summarize 两个共享 scanDefaults 的 profile（scanPipeline 工厂、3600s 整体期限）；task 参数由编译器 defaultParamsForProfile 按 id 注入。",
+      "interface": [
+        { "name": "SCAN_PROFILES", "kind": "const AgentProfileDefinition[]", "contract": "两条声明共享同一 scanDefaults 字面量对象；注册表 JSON 快照后不再共享引用" }
+      ],
+      "consumers": [
+        "src/agent/runs/scan/ScanAgentRun.ts:62",
+        "../Alembic/lib/http/routes/ai.ts:425、extract.ts:37、lib/cli/AiScanService.ts:142、lib/service/module/ModuleService.ts:993（runScanAgentTask）"
+      ],
+      "dependencies": ["../../service/AgentRunContracts.js"],
+      "failureHandling": "纯声明。",
+      "testCoverage": "agent-surface-floor.test.ts 'does not let a compiled profile mutate the next compilation'；scan-run-projection.test.ts。",
+      "layerFit": "合适。memory:{enabled:false} 实际不关闭 ScanAgentRun 创建的工作记忆注入（见 U52-F4）。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/profiles/definitions/signal.profile.ts",
+      "lines": 21,
+      "readCompletely": true,
+      "responsibility": "声明 signal-analysis profile（basePreset=chat，single）；编译器对其 params.mode==='auto' 特判授予 suggest_skills/create_skill 工具。",
+      "interface": [
+        { "name": "SIGNAL_PROFILES", "kind": "const AgentProfileDefinition[]", "contract": "signal-analysis；本仓与宿主均无调用者" }
+      ],
+      "consumers": [
+        "src/agent/profiles/definitions/index.ts（仅注册）",
+        "src/agent/profiles/AgentProfileCompiler.ts:210（按 id 特判）",
+        "宿主 ../Alembic/lib、bin 无引用"
+      ],
+      "dependencies": ["../../service/AgentRunContracts.js"],
+      "failureHandling": "纯声明。",
+      "testCoverage": "无任何测试。",
+      "layerFit": "放置合适，但为死声明（见 U52-F6）。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/profiles/definitions/translation.profile.ts",
+      "lines": 29,
+      "readCompletely": true,
+      "responsibility": "声明 translation-json profile：chat 基块、单轮无工具、persona 要求输出纯 JSON {summaryEn, usageGuideEn}，projection json-object。",
+      "interface": [
+        { "name": "TRANSLATION_PROFILES", "kind": "const AgentProfileDefinition[]", "contract": "translation-json；1 轮/4096/120s" }
+      ],
+      "consumers": [
+        "src/agent/runs/translation/TranslationAgentRun.ts:26",
+        "../Alembic/lib/http/routes/ai.ts:463（runTranslationJson）"
+      ],
+      "dependencies": ["../../service/AgentRunContracts.js"],
+      "failureHandling": "纯声明；JSON 解析失败在 TranslationAgentRun 处理。",
+      "testCoverage": "agent-surface-floor.test.ts 的 translation 解析用例（onParseError 观察者失败仍返回结果）。",
+      "layerFit": "合适。",
+      "verdict": "healthy"
+    },
+    {
+      "path": "src/agent/profiles/definitions/module-mining/ScopedModuleMiningProfile.ts",
+      "lines": 51,
+      "readCompletely": true,
+      "responsibility": "声明 ProjectIndex scoped module mining 的 session（按 params.modules fanout）与 child（复用 generateDimensionPipeline）两个 profile，并以 persona.system 写下模块边界约束。模块边界的真实落实在 AgentRunCoordinator.partitionProjectIndexScopedModules。",
+      "interface": [
+        { "name": "SCOPED_MODULE_MINING_PROFILES", "kind": "const AgentProfileDefinition[]", "contract": "module-mining-session（fanout，ALEMBIC_MODULE_MINING_CONCURRENCY 默认 2）与 module-mining-dimension（pipeline generateDimensionPipeline）" }
+      ],
+      "consumers": [
+        "src/agent/runs/module-mining/ScopedModuleMiningAgentRun.ts:42",
+        "src/agent/coordination/AgentRunCoordinator.ts:28-29,428",
+        "../Alembic/lib/recipe-pipeline/RecipePipelineFacade.ts:78 → ModuleMiningWorkflow（宿主经 runModuleMining）"
+      ],
+      "dependencies": ["../../../service/AgentRunContracts.js"],
+      "failureHandling": "纯声明；空 modules 由 partitioner 抛 Error。",
+      "testCoverage": "module-mining-agent-run.test.ts 覆盖分区/合并与 child profile id；没有用例检查 persona.system 是否进入模型输入（实际不进入，见 U52-F5）。",
+      "layerFit": "目录位置合适；persona.system 字段无读取者。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/profiles/presets/chatPreset.ts",
+      "lines": 31,
+      "readCompletely": true,
+      "responsibility": "chat 运行时默认块：conversation+code_analysis 能力、single 策略、BudgetPolicy 工厂（8 轮/4096/0.7/120s）、assistant persona、memory 声明。",
+      "interface": [
+        { "name": "CHAT_PRESET", "kind": "const object", "contract": "经 PRESETS.chat 公开；policies[0] 为 (config?:PolicyFactoryConfig)=>BudgetPolicy，每次构建新实例" }
+      ],
+      "consumers": [
+        "src/agent/profiles/presets/index.ts:13（PRESETS.chat）",
+        "AgentRuntimeBuilder.build 经 getPreset('chat') 使用（plan-selection/translation-json/signal-analysis 与宿主 {preset:'chat'}）",
+        "../Alembic/lib/http/routes/ai.ts:87（profile:{preset:'chat'}）、ai.ts:731（capabilities 投影读取 description/capabilities/strategy.type）"
+      ],
+      "dependencies": ["../../policies/index.js（BudgetPolicy）", "./types.js"],
+      "failureHandling": "无；预算越界由 BudgetPolicy 在循环中返回 stop。",
+      "testCoverage": "agent-surface-floor.test.ts 'owns the preset runtime configuration...' 覆盖快照隔离与 policy 工厂身份保留。",
+      "layerFit": "合适；memory 块（enabled/mode/tiers）无读取者（见 U52-F4）。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/profiles/presets/evolutionPreset.ts",
+      "lines": 101,
+      "readCompletely": true,
+      "responsibility": "evolution 运行时默认块：evolve 执行阶段（静态 EVOLVER_BUDGET+0.3/180s、decisionOnlyOnRetry）+ evolution_gate（累计工具调用、最多 8 次重试）以及决策补写重试提示 buildEvolutionRetryPrompt。",
+      "interface": [
+        { "name": "EVOLUTION_PRESET", "kind": "const object", "contract": "strategy.stages 的阶段名 'evolve'/EVOLUTION_GATE_STAGE 是 AgentStageFactoryRegistry 的取用契约；retryPromptBuilder 读取 gate artifact.pendingIds 与上一轮 evolve.reply（截 3000 字）" }
+      ],
+      "consumers": [
+        "src/agent/profiles/presets/index.ts:14（PRESETS.evolution）",
+        "src/agent/profiles/AgentStageFactoryRegistry.ts:189-195（按名取 evolve/evolution_gate 拼入 generate-dimension）",
+        "evolution-audit 经 getPreset('evolution') 直接以 preset 策略运行（EvolutionAgentRun → ../Alembic/bin/cli.ts:1188）"
+      ],
+      "dependencies": ["../../evaluation/gateEvaluators.js", "../../policies/index.js", "../../prompts/insightEvolver.js", "./types.js"],
+      "failureHandling": "gate artifact 解析失败时提示退化为“按原始清单逐条补齐”（有提示文本，无诊断事件）；预算/超时由 PipelineStrategy 与 BudgetPolicy 处理。",
+      "testCoverage": "generate-stage-lookup.test.ts（按名取阶段）、generate-evolution-handoff.test.ts（gate 产物交接）、agent-surface-floor.test.ts 'evolution gate receipt contracts'；缺少 evolution-audit 规模化预算与外层期限的用例。",
+      "layerFit": "合适；但 evolve 阶段的静态预算让 evolution-audit 的按规模预算失效（见 U52-F2）。",
+      "verdict": "needs-fix"
+    },
+    {
+      "path": "src/agent/profiles/presets/index.ts",
+      "lines": 129,
+      "readCompletely": true,
+      "responsibility": "PRESETS 注册（浅冻结）、resolveStrategy（single/pipeline/fan_out 声明→Strategy 实例）、getPreset（preset 与 overrides 合并后经 cloneRuntimeConfig 快照并附 strategyInstance）与内部 cloneRuntimeConfig（复制普通对象/数组，保留函数与类实例身份，处理环）。",
+      "interface": [
+        { "name": "PRESETS", "kind": "const object（Object.freeze 浅冻结）", "contract": "{chat, insight, evolution}；嵌套对象仍可变，AgentStageFactoryRegistry 直接读取其 stages" },
+        { "name": "resolveStrategy", "kind": "function", "contract": "(StrategyConfig|null|undefined)=>Strategy；null→SingleStrategy；未知 type 抛 Error('Unknown strategy type: ...')；只认 'fan_out' 拼写" },
+        { "name": "getPreset", "kind": "function", "contract": "(presetName, overrides={})=>Record；未知/继承名（__proto__ 等）抛 Error；capabilities/policies/strategy 用 overrides||preset，persona/memory 浅合并；返回值含 strategyInstance" },
+        { "name": "cloneRuntimeConfig", "kind": "function（内部，不经 facade）", "contract": "深复制普通数据容器，非普通原型对象原样返回，WeakMap 处理循环引用" },
+        { "name": "default", "kind": "object", "contract": "{PRESETS, resolveStrategy, getPreset}；无消费者" }
+      ],
+      "consumers": [
+        "src/agent/service/AgentRuntimeBuilder.ts:10,78（getPreset）",
+        "src/agent/profiles/AgentStageFactoryRegistry.ts:13,63,99,189（PRESETS、cloneRuntimeConfig）",
+        "src/agent/index.ts:21、src/agent/profiles/index.ts:6（公开再导出）",
+        "../Alembic/lib/http/routes/ai.ts:731（PRESETS 投影）"
+      ],
+      "dependencies": ["../../strategies/index.js", "../../strategies/PipelineStrategy.js", "./chatPreset.js", "./evolutionPreset.js", "./insightPreset.js", "./types.js"],
+      "failureHandling": "未知 preset/strategy 抛 Error 实例；无 fallback 分支需要日志。",
+      "testCoverage": "agent-surface-floor.test.ts（继承名拒绝、快照隔离、strategy:undefined 保留 preset 策略）、contract-surface.test.ts；resolveStrategy 的 fan_out 分支无测试。",
+      "layerFit": "合适。",
+      "verdict": "minor-issues"
+    },
+    {
+      "path": "src/agent/profiles/presets/insightPreset.ts",
+      "lines": 183,
+      "readCompletely": true,
+      "responsibility": "insight 运行时默认块：analyze→quality_gate→produce→rejection_gate 四阶段（各自 systemPrompt、promptBuilder、retryPromptBuilder、预算）与 BudgetPolicy/QualityGatePolicy 工厂；阶段名是 generateDimensionPipeline 的取用契约。analyze 提示按阶段名读取进化门产物。",
+      "interface": [
+        { "name": "INSIGHT_PRESET", "kind": "const object", "contract": "stages 名 analyze/quality_gate/produce/rejection_gate；produce.retryBudget={5轮,0.3,300s}；produce.retryPromptBuilder 忽略 retryCtx，只按 prev.produce 的被拒提交数生成修复提示；QualityGatePolicy 默认阈值取 Core DIMENSION_COMPLETION_FLOOR" }
+      ],
+      "consumers": [
+        "src/agent/profiles/presets/index.ts:15（PRESETS.insight）",
+        "src/agent/profiles/AgentStageFactoryRegistry.ts:99-186（按名取阶段并覆盖 promptBuilder/budget）",
+        "generate-dimension / module-mining-dimension / scan-* / relation-discovery 以 basePreset=insight 经 getPreset 取 policies/persona"
+      ],
+      "dependencies": ["@alembic/core/knowledge", "../../evaluation/gateEvaluators.js", "../../policies/index.js", "../../prompts/insightAnalyst.js", "../../prompts/insightGate.js", "../../prompts/insightProducer.js", "../../prompts/producerRetry.js", "../../runtime/DiagnosticsCollector.js（类型）"],
+      "failureHandling": "记忆读取诊断经 onDiagnostic 写入 DiagnosticsCollector.warn；取消经 abortSignal 透传给 buildAnalystPrompt；重试提示无诊断。",
+      "testCoverage": "analysis-quality-gates.test.ts:206、agent-surface-floor.test.ts:1026（produce 被拒重试提示）、generate-evolution-handoff.test.ts、generate-stage-lookup.test.ts；缺少“硬超时 0 工具快速重试”下 produce 提示内容的用例（见 U52-F1）。",
+      "layerFit": "合适；头部注释有多处过期（见 U52-F8）。",
+      "verdict": "needs-fix"
+    },
+    {
+      "path": "src/agent/profiles/presets/types.ts",
+      "lines": 45,
+      "readCompletely": true,
+      "responsibility": "preset 层共享类型：PolicyFactoryConfig、MinimalStage、StrategyMergeResult、StrategyConfig（resolveStrategy 输入）。",
+      "interface": [
+        { "name": "PolicyFactoryConfig", "kind": "interface", "contract": "policy 工厂可选覆盖项（预算与质量门阈值）" },
+        { "name": "MinimalStage", "kind": "interface", "contract": "{name, [k]:unknown}" },
+        { "name": "StrategyMergeResult", "kind": "interface", "contract": "fan_out merge 的返回结构" },
+        { "name": "StrategyConfig", "kind": "interface", "contract": "{type, stages?, maxRetries?, itemStrategy?, tiers?, merge?, single?, pipeline?, fanOut?}；后三者无读取者" }
+      ],
+      "consumers": [
+        "src/agent/profiles/presets/index.ts:16",
+        "chatPreset.ts/evolutionPreset.ts/insightPreset.ts（PolicyFactoryConfig）"
+      ],
+      "dependencies": [],
+      "failureHandling": "纯类型。",
+      "testCoverage": "tsc 类型检查。",
+      "layerFit": "合适。",
+      "verdict": "minor-issues"
+    }
+  ],
+  "findings": [
+    {
+      "id": "U52-F1",
+      "file": "src/agent/profiles/presets/insightPreset.ts",
+      "line": 135,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "produce 的 retryPromptBuilder 劫持“硬超时 0 工具快速重试”，上下文被清空后只给模型一句“你的 0 个提交被拒绝了”",
+      "evidence": "insightPreset.ts:134-143 `retryBudget: { maxIterations: 5, temperature: 0.3, timeoutMs: PRODUCER_RETRY_TIMEOUT_MS }, retryPromptBuilder: (retryCtx, _origPrompt, prev) => { return buildProducerRetryPrompt(prev.produce ...); }`（忽略 retryCtx）。PipelineStrategy.ts:1082-1088 快速重试时 `const prompt = fastRetry ? stage.retryPromptBuilder ? stage.retryPromptBuilder({ reason: 'Stage hard timeout with 0 tool calls', artifact: null }, message.content, phaseResults) : stagePrompt`，且 1099-1100 `if (ctxWin && (fastRetry || ...)) { ctxWin.resetForNewStage(); }`；ContextWindow.ts:960-964 resetForNewStage 清空全部消息。此时 phaseResults.produce 尚未写入（PipelineStrategy.ts:1153 才写），producerRetry.ts:8 输出 `你的 ${rejected} 个提交被拒绝了。请根据拒绝原因改进后重新提交`。只读探针：对 generateDimensionPipeline 的 produce 阶段调用 retryPromptBuilder({reason:'Stage hard timeout with 0 tool calls'}, ..., {}) 得到“你的 0 个提交被拒绝了。请根据拒绝原因改进后重新提交，确保:”。",
+      "failureScenario": "非 strict 的 generate-dimension / module-mining-dimension：produce 首次尝试因 provider 卡顿在 900s+60s 内 0 次工具调用而硬超时（attempt.ts:220 canFastRetry 成立，produce 有 retryBudget）→ 快速重试清空上下文窗口，新提示里没有 quality_gate 的 AnalysisArtifact、维度配置和项目信息，只有“0 个提交被拒绝”的修复清单 → 生产者无分析可依，要么空转结束（rejection_gate 判 0 拒绝/0 成功为 pass，维度以 0 候选“完成”），要么凭空编造提交。没有对应原因的诊断事件，只有 pipeline_stage_fast_retry 进度事件。",
+      "suggestedFix": "推荐在 PipelineStrategy 快速重试分支（另一单元）改为复用已构建的 stagePrompt，并在前面追加一句“上一次尝试超时且未调用任何工具，请直接开始提交”；retryPromptBuilder 只服务于门重试（存在 _retryContext 时）。若只改本文件，则让 produce.retryPromptBuilder 在 `prev.produce` 不存在时返回明确标记，由策略回退到 stagePrompt。同时在 test/ 加一条 fake runtime 用例：produce 首次超时 0 工具 → 断言第二次 reactLoop 收到的 prompt 含 gate artifact 内容。不改变公开导出，只改变模型可见的重试提示。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U52-F2",
+      "file": "src/agent/profiles/presets/evolutionPreset.ts",
+      "line": 63,
+      "severity": "medium",
+      "category": "correctness",
+      "title": "evolution-audit 按 recipe 数伸缩的预算被 evolve 阶段静态预算遮蔽，gate 的 8 次补写重试也被 600s 外层期限截断",
+      "evidence": "evolutionPreset.ts:63-67 `budget: { ...EVOLVER_BUDGET, temperature: 0.3, timeoutMs: 180_000 }`（EVOLVER_BUDGET.maxIterations=20, maxSubmits=8）；79-80 `useCumulativeToolCalls: true, maxRetries: 8`。AgentProfileCompiler.ts:220-229 为 evolution-audit 计算 `maxIterations: Math.min(recipes.length * 4 + 10, 120) ... timeoutMs: 600_000`，但 evolution.profile.ts:15 `strategy: { type: 'preset' }` 使阶段直接取 preset 的静态预算；PipelineStrategy.ts:1048-1051 `isRetry && stage.retryBudget ? stage.retryBudget : stage.budget || computedBudget` 让阶段预算整体覆盖策略预算，AgentRuntime.ts:689 `budgetOverride || this.policies.getBudget()`。只读探针（30 条 recipe）：policy 为 BudgetPolicy，而 evolve stage budget = {maxIterations:20,...,maxSubmits:8,softSubmitLimit:8,timeoutMs:180000}。",
+      "failureScenario": "宿主 CLI 全量进化审计（../Alembic/bin/cli.ts:1188 → runEvolutionAudit，dimensionId='all'）传入 30 条衰退 recipe：编译器算出 120 轮预算，但 evolve 阶段只有 20 轮/240s；每次 gate 重试同样 20 轮/240s，600s 外层期限内最多容纳约 2.5 次阶段尝试，gate 声明的 8 次补写不可达 → 外层超时或决策不全，EvolutionAgentRun.ts 抛 `Evolution audit incomplete: decisions x/30`。recipes 越多越必然失败，编译器的伸缩公式实际是死值。",
+      "suggestedFix": "参照 AgentStageFactoryRegistry 对 analyze 的 _computedBudget 合并做法：为 evolution-audit 增加 pipeline 工厂（如 'evolutionAuditPipeline'），按名取 evolve/evolution_gate 后把编译出的 maxIterations/timeoutMs 合并进 evolve.budget，并把外层期限设为 ≥(1+gate.maxRetries)×(阶段期限+60s) 或下调 gate.maxRetries 使其与外层期限自洽；evolution.profile.ts 的 strategy 改为该 pipeline。补 RED 用例：编译 30 条 recipe 的 evolution-audit 后断言 evolve 阶段 maxIterations 随规模变化。不改变公开导出名，改变宿主可见的审计预算行为。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U52-F3",
+      "file": "src/agent/profiles/definitions/relation.profile.ts",
+      "line": 18,
+      "severity": "medium",
+      "category": "cancellation-timeout",
+      "title": "relation-discovery 整体期限 420s 小于 explore+synthesize 两阶段窗口之和 480s，maxIterations=28 也被阶段预算遮蔽",
+      "evidence": "relation.profile.ts:14-18 `type: 'budget', maxIterations: 28, maxTokens: 8192, temperature: 0.3, timeoutMs: 420_000`。stageBuilders.ts:368-371 explore `maxIterations: exploreMaxIter(20) ... timeoutMs: 300_000`，379-382 synthesize `maxIterations: 4 ... timeoutMs: 60_000`；PipelineStrategy.ts:1071 每阶段实际期限为 `timeoutMs + 60_000`（360s + 120s）。AgentRuntime.ts:346 `const timeoutMs = readPositiveBudgetNumber(opts.timeoutMs) ?? budget?.timeoutMs ?? 300_000` 以 profile 的 420s 作为整次执行期限；RelationAgentRun.ts 未传 execution.timeoutMs。",
+      "failureScenario": "知识库较大时 explore 阶段跑满 300s 并进入 60s forced-summary 缓冲（共约 360s），synthesize 只剩约 60s，而它自身窗口是 120s；只要 synthesize 的 LLM 输出超过剩余时间，AgentRuntime 抛 AgentExecutionTimeoutError，RelationAgentRun 转成 runFailure，../Alembic/lib/http/routes/recipes.ts:154 的关系发现整批失败，explore 已完成的探索结果被丢弃。",
+      "suggestedFix": "把 relation.profile.ts 的 timeoutMs 提到 ≥ 480_000（如 540_000 留余量），或让 relationsPipeline 的阶段期限之和小于 profile 期限；maxIterations=28 没有作用，改成与阶段一致的值或删去并注释“迭代上限由阶段预算决定”。补一条用例断言 profile 期限 ≥ Σ(阶段 timeoutMs+60s)。不改变公开导出，宿主可见行为是关系发现的最长时长变化。",
+      "confidence": "medium",
+      "scope": "module"
+    },
+    {
+      "id": "U52-F4",
+      "file": "src/agent/profiles/presets/chatPreset.ts",
+      "line": 26,
+      "severity": "medium",
+      "category": "contract-drift",
+      "title": "所有 preset/profile 的 memory 声明（enabled/mode/tiers）都没有读取者，memory:{enabled:false} 并不关闭记忆注入",
+      "evidence": "chatPreset.ts:26-30 `memory: { enabled: true, mode: 'user', tiers: ['working', 'episodic', 'semantic'] }`；insightPreset.ts:180-182 `memory: { enabled: false, // 无状态 worker }`；scan.profile.ts:14、plan.profile.ts:27 等 `memory: { enabled: false }`。全仓 rg `memory\\??\\.enabled|\\.tiers` 无运行时读取者；唯一读取是 SystemPromptBuilder.ts:125 `memoryMode: this.#memoryConfig?.mode` 传给能力 buildContext，而 Conversation.buildContext（toolsets/Conversation.ts:64-80）并不使用它。记忆实际由上下文驱动：AgentRuntime.ts:982 `if (ctx.isSystem && ctx.memoryCoordinator) { ... buildDynamicMemoryPrompt(...) }`，SystemRunContextFactory.ts:41 为 scan 运行无条件创建 MemoryCoordinator。只读探针：plan-selection 合并后 memory={enabled:false, mode:'user', tiers:[...]}（getPreset 浅合并把 chat 的 mode/tiers 带了进来）。",
+      "failureScenario": "scan-extract 声明 memory:{enabled:false}，但 ScanAgentRun 经 SystemRunContextFactory 注入 MemoryCoordinator，每轮仍把工作记忆拼进动态系统提示；反过来，后续 profile 作者把 memory 设为 {enabled:true, tiers:[...]} 期望获得跨轮/用户记忆，运行时不会有任何变化也没有诊断。声明层与执行面不一致，排查记忆相关问题时会被误导。",
+      "suggestedFix": "二选一并补测试：(a) 在 AgentService 构建运行上下文时尊重 compiled.memory.enabled===false（不向循环传 memoryCoordinator，并发 diagnostics 说明跳过原因）；(b) 删除 preset/profile 中无效的 memory 块，在 AgentRunContracts 的 memory 字段注释“记忆由运行上下文的 memoryCoordinator 决定”。(b) 会改变 PRESETS 各值的对象形状（导出名/种类不变），与待决事项②公开面收窄相关，需用户决定；(a) 会改变 scan/plan 等系统运行的提示内容。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U52-F5",
+      "file": "src/agent/profiles/definitions/module-mining/ScopedModuleMiningProfile.ts",
+      "line": 44,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "module-mining 两个 profile 的 persona.system 从未进入模型输入，且其“不得写 repository”与 produce 阶段提交候选相矛盾",
+      "evidence": "ScopedModuleMiningProfile.ts:13-16 与 43-46 `persona: { system: '你是单模块分析 child。...不得写 repository、ledger 或共享状态。' }`。persona 唯一读取点 SystemPromptBuilder.ts:100-101 只读 `this.#persona?.description`；且管线阶段带 systemPrompt 时 AgentRuntime.ts:673 `systemPromptOverride || this.#promptBuilder.build(...)` 完全绕过 persona。只读探针：module-mining-dimension 合并后 persona={role:'analyst', description:'高级软件架构师 + 知识管理专家', system:'你是单模块分析 child...'}，system 键无人消费。",
+      "failureScenario": "维护者以为模块边界约束由 persona.system 提示给模型，实际模型看到的是 ANALYST_SYSTEM_PROMPT/PRODUCER_SYSTEM_PROMPT；真正的边界只靠 AgentRunCoordinator 注入的 dimConfig/moduleContext。文本中“不得写 repository”与 module-mining-dimension 复用的 generateDimensionPipeline produce 阶段会提交候选的事实相反，误导后续审阅。",
+      "suggestedFix": "删除两处 persona.system，或改为在 AgentRunCoordinator.partitionProjectIndexScopedModules 生成的 promptContext/dimConfig 中显式表达模块边界；若保留，改成 description 并修正“不得写 repository”措辞。仅内部声明，不改变公开导出；如改为 description 只影响无 systemPrompt 的阶段（当前没有）。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U52-F6",
+      "file": "src/agent/profiles/definitions/signal.profile.ts",
+      "line": 5,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "signal-analysis profile 无任何调用者，编译器为它授予的 suggest_skills/create_skill 工具在目录中不存在",
+      "evidence": "signal.profile.ts:5 `id: 'signal-analysis'`；AgentProfileCompiler.ts:210-211 `if (definition.id === 'signal-analysis' && params.mode === 'auto') { return { mode: 'listed', toolIds: ['suggest_skills', 'create_skill'] }; }`。rg 'signal-analysis' 在 src（除定义与编译器特判）、test、../Alembic/lib、../Alembic/bin 均无结果；rg 'suggest_skills|create_skill' 在 src/tools 无注册。",
+      "failureScenario": "目前无人触发；若有人按声明以 {id:'signal-analysis', params:{mode:'auto'}} 运行，会把两个不存在的工具 id 作为 additionalTools 传入，运行期只能被工具目录裁剪掉，自动模式形同虚设。死声明还让编译器保留按 id 的特判分支。",
+      "suggestedFix": "按 CLAUDE.md 删除规则（扫描结果+替代入口+测试）删除 signal.profile.ts、definitions/index.ts 中的展开以及 AgentProfileCompiler.ts:210-212 特判；BUILTIN_PROFILES 导出名/种类不变，但数组内容减少一条，属公开值变化，可随待决事项②一并处理。",
+      "confidence": "high",
+      "scope": "public-api"
+    },
+    {
+      "id": "U52-F7",
+      "file": "src/agent/profiles/definitions/generate.profile.ts",
+      "line": 25,
+      "severity": "low",
+      "category": "contract-drift",
+      "title": "fanout profile 的 abortPolicy:'finish-tier' 与 strategy 内的 childProfile/partitioner/merge 副本均无读取者，且实际取消语义是 cancel-running",
+      "evidence": "generate.profile.ts:13-26 与 ScopedModuleMiningProfile.ts:18-31 同时在 strategy 与 concurrency 中重复声明 childProfile/partitioner/merge，并写 `abortPolicy: 'finish-tier'`。AgentProfileCompiler.ts:176-177 `if (... strategy.type === 'fanout') { return undefined; }` 丢弃 strategy 副本；AgentRunCoordinator.ts:49-58 只读 `profile.concurrency.partitioner/merge`；rg 'abortPolicy' 仅命中两处声明与 AgentRunContracts.ts:57 类型。partition 函数把 `execution: input.execution`（含父 abortSignal）原样传给每个 child，父取消会直接取消正在运行的 child。",
+      "failureScenario": "宿主冷启动会话取消时，正在跑的维度 child 被同一 abortSignal 立即取消，而 profile 声明的是“完成当前 tier”；读声明推断取消行为会得出错误结论。若有人只修改 strategy.partitioner 而不改 concurrency.partitioner，修改不会生效且无报错。",
+      "suggestedFix": "删除 strategy 中的 childProfile/partitioner/merge 副本（保留 {type:'fanout'} 作为标记）并删除 abortPolicy，或在协调器中真正实现 abortPolicy 并加测试；同时在 AgentRunContracts 注释 fanout 编排只读 concurrency。仅内部声明与类型，不改变公开导出名。",
+      "confidence": "high",
+      "scope": "module"
+    },
+    {
+      "id": "U52-F8",
+      "file": "src/agent/profiles/presets/insightPreset.ts",
+      "line": 36,
+      "severity": "low",
+      "category": "doc-drift",
+      "title": "insight/presets 注释与当前实现不符：门动作不止三态、profile 名已改、无人按维度注入 stage.onToolCall、宿主行号漂移",
+      "evidence": "insightPreset.ts:36 `Quality Gate 使用自定义 evaluator (三态: pass/retry/degrade)`，而 PipelineStrategy 已处理 summary_rewrite/analysis_retry/degraded_budget_exhausted 等动作；:40 `bootstrap-dimension profile 通过 AgentStageFactoryRegistry 按需覆盖`，当前 profile id 为 generate-dimension；:41 与 :99 `onToolCall 由 orchestrator 按维度注入`，rg 显示没有任何代码设置 stage.onToolCall（PipelineStrategy.ts:1074 只读取）。presets/index.ts:8-9 `主体 HTTP 投影 ai.ts:716+`，实际在 ../Alembic/lib/http/routes/ai.ts:731；presets/index.ts:68-69 JSDoc `@returns }` 残缺。",
+      "failureScenario": "维护者按注释去找 bootstrap-dimension profile 或 orchestrator 的 onToolCall 注入点会找不到；按“三态”理解门动作会漏掉 summary_rewrite 与预算耗尽降级路径。",
+      "suggestedFix": "更新注释：列出当前门动作集合、改为 generate-dimension/module-mining-dimension、删除 onToolCall 注入说明（或指向真正的 runtime 级 onToolCall）、去掉宿主文件行号改为符号名，修复 getPreset 的 @returns。纯注释，不影响公开面。",
+      "confidence": "high",
+      "scope": "local"
+    },
+    {
+      "id": "U52-F9",
+      "file": "src/agent/profiles/presets/types.ts",
+      "line": 42,
+      "severity": "low",
+      "category": "dead-code",
+      "title": "StrategyConfig.single/pipeline/fanOut 字段无读取者；resolveStrategy 只认 'fan_out'，与 profile 模板的 'fanout' 拼写不一致",
+      "evidence": "types.ts:42-44 `single?: StrategyConfig; pipeline?: StrategyConfig; fanOut?: StrategyConfig;`，rg 无读取。presets/index.ts:49 `case 'fan_out':`，而 AgentRunContracts.ts:49 的模板拼写为 `{ type: 'fanout'; ... }`；AgentProfileCompiler.ts:61-92 #compileOverride 把 profileOverride.strategy 原样传入 getPreset。",
+      "failureScenario": "调用方以 AgentProfileOverride {basePreset:'insight', strategy:{type:'fanout', ...}} 构建运行时会在 resolveStrategy 抛 `Unknown strategy type: fanout`（显式失败，无静默错误）；当前生产调用方未走此路径。",
+      "suggestedFix": "删除 types.ts 的三个无用字段；在 resolveStrategy 对 'fanout' 抛出更明确的错误（说明 fanout 由 AgentRunCoordinator 的 concurrency 计划处理，不能作为 preset 策略），或在 #compileOverride 拒绝 fanout 模板。类型收窄不改变运行时导出。",
+      "confidence": "medium",
+      "scope": "module"
+    }
+  ],
+  "crossFileNotes": [
+    "预算来源有三层且互相遮蔽：profile.defaults.policies（经编译器变 BudgetPolicy，只在无阶段预算时生效，否则只剩 timeoutMs 作外层期限）、preset 阶段 budget（PipelineStrategy 中整体覆盖）、strategyContext._computedBudget（仅 analyze 阶段经 AgentStageFactoryRegistry 合并）。U52-F2/F3 是同一类问题；建议在 AgentProfileCompiler 或阶段工厂统一“profile 预算→阶段预算”的合并规则，并加一条守护测试：每个 pipeline profile 的外层 timeoutMs ≥ Σ(阶段 timeoutMs+60s)×可能重试次数。",
+    "scan 管线（src/agent/evaluation/stageBuilders.ts:165-170 的 produce retryBudget+retryPromptBuilder）与 insight produce 共用 buildProducerRetryPrompt，同样会被 PipelineStrategy 的快速重试劫持（U52-F1），修复应放在 PipelineStrategy 快速重试分支，一处覆盖两条管线（属其它单元）。",
+    "insight/evolution preset 的 persona 与 capability promptFragment 对带 systemPrompt 的管线阶段完全不生效（AgentRuntime.ts:673 systemPromptOverride 绕过 SystemPromptBuilder），INSIGHT_PRESET.persona 实际只在非管线调用时有意义；与 U52-F5 同源。",
+    "PRESETS 只做 Object.freeze 浅冻结，嵌套 stages/policies/capabilities 可被公开子路径的消费者原地修改，而 AgentStageFactoryRegistry 直接读取 PRESETS.insight/evolution.strategy.stages（只在输出时 clone）；测试 agent-surface-floor.test.ts:996 和 generate-stage-lookup.test.ts 也依赖原地修改+恢复。若收窄公开面（待决事项②），可考虑深冻结或只导出投影。agent-surface-floor.test.ts:996 的恢复语句仍按下标 stages[1] 写回，与“阶段名是契约”不一致，preset 调序后会恢复到错误阶段。",
+    "直接以 {preset:'evolution'} 运行时，EVOLUTION_PRESET 的 BudgetPolicy 外层期限 180s 等于 evolve 阶段期限，阶段的 +60s 缓冲与 gate 重试都不可达；当前无调用方这样用（evolution-audit 用编译器的 600s），但与 U52-F2 一并修正更稳妥。",
+    "按 id 的特判散落在 AgentProfileCompiler（signal-analysis 工具、evolution-audit 预算、scan-* 默认 task），使声明文件看不出真实运行参数；建议把这些移回声明（例如 defaults.params、预算公式名）或按工厂名登记，属 AgentProfileCompiler 单元。",
+    "lifecycle 字段（generate-*/module-mining-* 标为 experimental 却是宿主生产路径）无任何读取者，只是标签；如保留应与真实使用状态一致。"
+  ]
+}
